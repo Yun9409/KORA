@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   BookmarkPlus,
   Check,
@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Globe,
   Images,
+  Loader2,
   Maximize2,
   Minimize2,
   Monitor,
@@ -19,11 +20,14 @@ import {
 import type { EngineSettings, GeneratedImageItem } from '../types/studio';
 import {
   exportActiveKoreanTagCsv,
-  loadActiveKoreanTagDictionary,
   loadActiveKoreanTagDictionaryAsync,
   searchKoreanTags,
-  type KoreanTagEntry,
 } from '../data/koreanTagCsv';
+import {
+  TagDictionarySelector,
+  TagSuggestionItem,
+  useKoreanTagDictionary,
+} from './TagAutocompletePanel';
 import { isSafeHttpUrl, normalizeUrl } from '../utils/localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
 import {
@@ -135,45 +139,49 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   // Quick Korean CSV tag helper so user can search Korean tags and copy into ComfyUI / Forge WebUI
   const [showTagHelper, setShowTagHelper] = useState(false);
   const [tagQuery, setTagQuery] = useState('');
+  const deferredTagQuery = useDeferredValue(tagQuery);
   const [tagDraft, setTagDraft] = useState('');
   const [copiedTagBar, setCopiedTagBar] = useState(false);
-  const [tagEntries, setTagEntries] = useState<KoreanTagEntry[]>(
-    () => loadActiveKoreanTagDictionary().entries
-  );
+  const {
+    entries: tagEntries,
+    meta: tagDictMeta,
+    presetId: tagDictPresetId,
+    loading: tagDictLoading,
+    hasCustomCsv: tagDictHasCustomCsv,
+    switchPreset: switchTagDictPreset,
+  } = useKoreanTagDictionary(showTagHelper);
 
   useEffect(() => {
     let active = true;
-    void Promise.all([
-      idbGetMany([PERSIST_KEYS.WEBUI_BOOKMARKS, PERSIST_KEYS.WEBUI_PREFS]),
-      loadActiveKoreanTagDictionaryAsync(),
-    ]).then(([stored, dict]) => {
-      if (!active) return;
-      const savedBm = stored[PERSIST_KEYS.WEBUI_BOOKMARKS];
-      if (Array.isArray(savedBm) && savedBm.length > 0) {
-        const safeBookmarks = (savedBm as SavedBookmark[])
-          .map((b) => {
-            const safeUrl = typeof b?.url === 'string' ? normalizeUrl(b.url) : '';
-            return safeUrl && isAllowedWebUiIframeUrl(safeUrl)
-              ? { ...b, url: safeUrl }
-              : null;
-          })
-          .filter((b): b is SavedBookmark => Boolean(b));
-        if (safeBookmarks.length > 0) setBookmarks(safeBookmarks);
-      }
-      const savedPrefs = stored[PERSIST_KEYS.WEBUI_PREFS] as
-        | { desktopMode?: boolean; autoDownloadGallery?: boolean }
-        | undefined;
-      if (savedPrefs) {
-        if (typeof savedPrefs.desktopMode === 'boolean') {
-          setDesktopMode(savedPrefs.desktopMode);
+    void idbGetMany([PERSIST_KEYS.WEBUI_BOOKMARKS, PERSIST_KEYS.WEBUI_PREFS]).then(
+      (stored) => {
+        if (!active) return;
+        const savedBm = stored[PERSIST_KEYS.WEBUI_BOOKMARKS];
+        if (Array.isArray(savedBm) && savedBm.length > 0) {
+          const safeBookmarks = (savedBm as SavedBookmark[])
+            .map((b) => {
+              const safeUrl = typeof b?.url === 'string' ? normalizeUrl(b.url) : '';
+              return safeUrl && isAllowedWebUiIframeUrl(safeUrl)
+                ? { ...b, url: safeUrl }
+                : null;
+            })
+            .filter((b): b is SavedBookmark => Boolean(b));
+          if (safeBookmarks.length > 0) setBookmarks(safeBookmarks);
         }
-        if (typeof savedPrefs.autoDownloadGallery === 'boolean') {
-          setAutoDownloadGallery(savedPrefs.autoDownloadGallery);
+        const savedPrefs = stored[PERSIST_KEYS.WEBUI_PREFS] as
+          | { desktopMode?: boolean; autoDownloadGallery?: boolean }
+          | undefined;
+        if (savedPrefs) {
+          if (typeof savedPrefs.desktopMode === 'boolean') {
+            setDesktopMode(savedPrefs.desktopMode);
+          }
+          if (typeof savedPrefs.autoDownloadGallery === 'boolean') {
+            setAutoDownloadGallery(savedPrefs.autoDownloadGallery);
+          }
         }
+        setPrefsHydrated(true);
       }
-      setTagEntries(dict.entries);
-      setPrefsHydrated(true);
-    });
+    );
     return () => {
       active = false;
     };
@@ -188,9 +196,9 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   }, [desktopMode, autoDownloadGallery, prefsHydrated]);
 
   const tagMatches = useMemo(() => {
-    if (!tagQuery.trim()) return [];
-    return searchKoreanTags(tagEntries, tagQuery, 10);
-  }, [tagEntries, tagQuery]);
+    if (!deferredTagQuery.trim()) return [];
+    return searchKoreanTags(tagEntries, deferredTagQuery, 12);
+  }, [tagEntries, deferredTagQuery]);
 
   const recentGallery = useMemo(() => gallery.slice(0, 8), [gallery]);
 
@@ -331,7 +339,11 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
     }
 
     try {
-      const csvText = exportActiveKoreanTagCsv(tagEntries);
+      const entriesForBrowser =
+        tagEntries.length > 0
+          ? tagEntries
+          : (await loadActiveKoreanTagDictionaryAsync()).entries;
+      const csvText = exportActiveKoreanTagCsv(entriesForBrowser, 10000);
       await KoraOnDevice.openWebUiBrowser({
         url: normalized,
         title:
@@ -595,12 +607,20 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
         {/* Optional Quick Korean CSV Tag Copy Bar */}
         {showTagHelper && (
           <div className="pt-2.5 border-t border-white/40 dark:border-white/[0.08] space-y-2">
+            <TagDictionarySelector
+              presetId={tagDictPresetId}
+              onChange={switchTagDictPreset}
+              loading={tagDictLoading}
+              count={tagDictMeta.count}
+              hasCustomCsv={tagDictHasCustomCsv}
+              compact
+            />
             <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={tagQuery}
                 onChange={(e) => setTagQuery(e.target.value)}
-                placeholder="한국어로 태그 검색 (예: 긴머리, 파란눈, 교복, 노을, 홍조)..."
+                placeholder="한글 키워드·부연설명 또는 영문 태그 검색 (예: 긴머리, 감상자, 교복)..."
                 className="kora-input flex-1 min-w-0 h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
               />
               <button
@@ -613,24 +633,24 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                 {copiedTagBar ? '복사됨' : '조합 복사'}
               </button>
             </div>
-            {tagMatches.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {tagMatches.map((entry) => (
-                  <button
-                    key={entry.tag}
-                    type="button"
-                    onClick={() => handleAppendTag(entry.tag)}
-                    className="kora-btn-glass px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-center gap-1.5"
-                  >
-                    <span className="font-mono text-[#3B9EFF] font-medium">{entry.tag}</span>
-                    {entry.ko && (
-                      <span className="text-slate-500 dark:text-slate-400 text-[11px]">
-                        {entry.ko}
-                      </span>
-                    )}
-                  </button>
-                ))}
+            {tagDictLoading && tagQuery.trim() && tagMatches.length === 0 ? (
+              <div className="py-3 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                <span>태그 사전 불러오는 중...</span>
               </div>
+            ) : (
+              tagMatches.length > 0 && (
+                <div className="max-h-60 overflow-y-auto space-y-1.5 pr-0.5">
+                  {tagMatches.map((entry) => (
+                    <TagSuggestionItem
+                      key={entry.rawTag || entry.tag}
+                      entry={entry}
+                      dense
+                      onSelect={(selected) => handleAppendTag(selected.tag)}
+                    />
+                  ))}
+                </div>
+              )
             )}
             {tagDraft && (
               <div className="flex items-center gap-2">

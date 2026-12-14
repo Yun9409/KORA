@@ -23,3 +23,6 @@ graphify-out/
 # Local unpacked Layla mini-app staging folder
 _layla_imports/
 
+# Local tag CSV import staging folder
+_tag_imports/
+

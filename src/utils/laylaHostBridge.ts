@@ -32,6 +32,7 @@ import {
 } from './laylaMiniAppStore';
 import {
   deleteTag as deleteDictionaryTag,
+  ensureLaylaTagDictionaryLoaded,
   getTag as getDictionaryTag,
   getTagDictionaries,
   getTags as getDictionaryTags,
@@ -1562,6 +1563,7 @@ export function createLaylaHostBridge(
 
         case 'image_gen_tag_get_tags': {
           const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
+          await ensureLaylaTagDictionaryLoaded(fn);
           const res = getDictionaryTags(fn, {
             offset: typeof dataObj.offset === 'number' ? dataObj.offset : 0,
             limit: typeof dataObj.limit === 'number' ? dataObj.limit : 50,
@@ -1574,6 +1576,7 @@ export function createLaylaHostBridge(
         case 'image_gen_tag_get_tag': {
           const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
           const english = typeof dataObj.english === 'string' ? dataObj.english : '';
+          await ensureLaylaTagDictionaryLoaded(fn);
           postEvent(
             'on_image_gen_tag_get_tag_response',
             { dictionary_filename: fn, tag: getDictionaryTag(fn, english) },
@@ -1586,6 +1589,7 @@ export function createLaylaHostBridge(
           const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
           const tag = dataObj.tag as LaylaImageGenTag;
           const replacing = typeof dataObj.replacing === 'string' ? dataObj.replacing : null;
+          await ensureLaylaTagDictionaryLoaded(fn);
           const saved = upsertDictionaryTag(fn, tag, replacing);
           postEvent(
             'on_image_gen_tag_upsert_tag_response',
@@ -1598,6 +1602,7 @@ export function createLaylaHostBridge(
         case 'image_gen_tag_delete_tag': {
           const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
           const english = typeof dataObj.english === 'string' ? dataObj.english : '';
+          await ensureLaylaTagDictionaryLoaded(fn);
           const deleted = deleteDictionaryTag(fn, english);
           postEvent(
             'on_image_gen_tag_delete_tag_response',
@@ -1610,6 +1615,7 @@ export function createLaylaHostBridge(
         case 'image_gen_tag_search_tags': {
           const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
           const query = typeof dataObj.query === 'string' ? dataObj.query : '';
+          await ensureLaylaTagDictionaryLoaded(fn);
           const res = searchDictionaryTags(fn, query, {
             mode: dataObj.mode === 'prefix' ? 'prefix' : 'name',
             offset: typeof dataObj.offset === 'number' ? dataObj.offset : 0,
@@ -1624,6 +1630,7 @@ export function createLaylaHostBridge(
           const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
           const query = typeof dataObj.query === 'string' ? dataObj.query : '';
           const limit = typeof dataObj.limit === 'number' ? dataObj.limit : 40;
+          await ensureLaylaTagDictionaryLoaded(fn);
           const suggestions = suggestDictionaryTags(fn, query, { limit });
           postEvent(
             'on_image_gen_tag_suggest_tags_response',

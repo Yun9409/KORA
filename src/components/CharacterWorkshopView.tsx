@@ -114,6 +114,10 @@ import {
 } from '../utils/unifiedRagEngine';
 import { RagContextBadge } from './RagContextBadge';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
+import {
+  PromptTagAutocompleteDropdown,
+  useTagInputFocus,
+} from './TagAutocompletePanel';
 import { PresetSamplingEditor } from './PresetSamplingEditor';
 import { WorkshopLorebookList } from './WorkshopLorebookList';
 import { WorkshopCopilotTab } from './WorkshopCopilotTab';
@@ -656,6 +660,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const [userBgOverride, setUserBgOverride] = useState('');
   const [userVisualExtra, setUserVisualExtra] = useState('');
   const [composedImagePrompt, setComposedImagePrompt] = useState('');
+  const {
+    focusedField: tagFocusField,
+    setFocusedField: setTagFocusField,
+    handleFocus: handleTagFocus,
+    handleBlur: handleTagBlur,
+    markDropdownInteraction: markTagDropdownInteraction,
+  } = useTagInputFocus<'appearance' | 'composed'>();
   const [lastVisualComposition, setLastVisualComposition] =
     useState<WorkshopImagePromptResult | null>(null);
   const [generatingWorkshopImg, setGeneratingWorkshopImg] = useState(false);
@@ -3814,10 +3825,19 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 </label>
                 <textarea
                   value={activeChar.visualAppearance || ''}
+                  onFocus={() => handleTagFocus('appearance')}
+                  onBlur={() => handleTagBlur('appearance')}
                   onChange={(e) => updateCharField({ visualAppearance: e.target.value })}
                   rows={3}
                   placeholder="예: silver long hair, crimson eyes, slender build, calm expression (영문/태그 권장)"
                   className="kora-input w-full rounded-xl p-3 text-sm text-slate-900 dark:text-slate-100"
+                />
+                <PromptTagAutocompleteDropdown
+                  value={activeChar.visualAppearance || ''}
+                  onChange={(next) => updateCharField({ visualAppearance: next })}
+                  active={tagFocusField === 'appearance'}
+                  onInteract={markTagDropdownInteraction}
+                  onClose={() => setTagFocusField(null)}
                 />
               </div>
 
@@ -4225,9 +4245,18 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <textarea
                     rows={3}
                     value={composedImagePrompt}
+                    onFocus={() => handleTagFocus('composed')}
+                    onBlur={() => handleTagBlur('composed')}
                     onChange={(e) => setComposedImagePrompt(e.target.value)}
                     placeholder="[RAG 프롬프트 조합]을 누르거나 한글 장면 초안을 입력한 뒤 [AI 다듬기 & 영문 번역]을 눌러 보세요."
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  />
+                  <PromptTagAutocompleteDropdown
+                    value={composedImagePrompt}
+                    onChange={setComposedImagePrompt}
+                    active={tagFocusField === 'composed'}
+                    onInteract={markTagDropdownInteraction}
+                    onClose={() => setTagFocusField(null)}
                   />
                   {lastVisualComposition && (
                     <div className="flex flex-wrap gap-1.5 text-[10px]">

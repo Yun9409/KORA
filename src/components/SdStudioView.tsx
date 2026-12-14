@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -26,7 +26,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { loadActiveKoreanTagDictionary, type KoreanTagEntry } from '../data/koreanTagCsv';
+import { searchKoreanTags } from '../data/koreanTagCsv';
+import {
+  PromptTagAutocompleteDropdown,
+  TagDictionarySelector,
+  TagSuggestionItem,
+  useKoreanTagDictionary,
+  useTagInputFocus,
+} from './TagAutocompletePanel';
 import type {
   ActiveLoraItem,
   CharacterCard,
@@ -188,6 +195,22 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [editingIsNew, setEditingIsNew] = useState(false);
   const [tagDictOpen, setTagDictOpen] = useState(false);
   const [tagSearch, setTagSearch] = useState('');
+  const deferredTagSearch = useDeferredValue(tagSearch);
+  const {
+    focusedField: promptFocusField,
+    setFocusedField: setPromptFocusField,
+    handleFocus: handlePromptFocus,
+    handleBlur: handlePromptBlur,
+    markDropdownInteraction: markPromptDropdownInteraction,
+  } = useTagInputFocus<'positive' | 'negative'>();
+  const {
+    entries: modalDictEntries,
+    meta: modalDictMeta,
+    presetId: modalDictPresetId,
+    loading: modalDictLoading,
+    hasCustomCsv: modalHasCustomCsv,
+    switchPreset: switchModalDictPreset,
+  } = useKoreanTagDictionary(tagDictOpen);
   const [loraPickerOpen, setLoraPickerOpen] = useState(false);
   const [newLoraInput, setNewLoraInput] = useState('');
   const [newLoraFilePath, setNewLoraFilePath] = useState('');
@@ -314,21 +337,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     return null;
   }, [selectedModel, settings.sdModelName, galleryLatestByModel, galleryItems]);
 
-  const tagDictEntries = useMemo<KoreanTagEntry[]>(() => {
+  const tagDictEntries = useMemo(() => {
     if (!tagDictOpen) return [];
-    const { entries } = loadActiveKoreanTagDictionary();
-    const q = tagSearch.trim().toLowerCase();
-    const qNoSpace = q.replace(/\s+/g, '');
-    if (!q) return entries.slice(0, 80);
-    return entries
-      .filter(
-        (e) =>
-          e.searchEn.includes(q) ||
-          e.searchKo.includes(qNoSpace) ||
-          e.ko.toLowerCase().includes(q)
-      )
-      .slice(0, 80);
-  }, [tagDictOpen, tagSearch]);
+    const q = deferredTagSearch.trim();
+    if (!q) return modalDictEntries.slice(0, 80);
+    return searchKoreanTags(modalDictEntries, q, 80);
+  }, [tagDictOpen, deferredTagSearch, modalDictEntries]);
 
   const appendTagToPrompt = (tag: string) => {
     const cur = settings.imgPositivePrompt.trim();
@@ -885,9 +899,18 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   <textarea
                     rows={3}
                     value={settings.imgPositivePrompt}
+                    onFocus={() => handlePromptFocus('positive')}
+                    onBlur={() => handlePromptBlur('positive')}
                     onChange={(e) => onUpdateSettings({ imgPositivePrompt: e.target.value })}
                     placeholder="한글로 대충 입력한 뒤 [AI 다듬기 & 영문 번역]을 누르거나 영문 태그를 직접 입력하세요..."
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
+                  />
+                  <PromptTagAutocompleteDropdown
+                    value={settings.imgPositivePrompt}
+                    onChange={(next) => onUpdateSettings({ imgPositivePrompt: next })}
+                    active={promptFocusField === 'positive'}
+                    onInteract={markPromptDropdownInteraction}
+                    onClose={() => setPromptFocusField(null)}
                   />
                 </div>
 
@@ -899,9 +922,18 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   <textarea
                     rows={2}
                     value={settings.imgNegativePrompt}
+                    onFocus={() => handlePromptFocus('negative')}
+                    onBlur={() => handlePromptBlur('negative')}
                     onChange={(e) => onUpdateSettings({ imgNegativePrompt: e.target.value })}
                     placeholder="제외할 요소 (lowres, worst quality...)"
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 leading-relaxed"
+                  />
+                  <PromptTagAutocompleteDropdown
+                    value={settings.imgNegativePrompt}
+                    onChange={(next) => onUpdateSettings({ imgNegativePrompt: next })}
+                    active={promptFocusField === 'negative'}
+                    onInteract={markPromptDropdownInteraction}
+                    onClose={() => setPromptFocusField(null)}
                   />
                 </div>
 
@@ -3172,31 +3204,41 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-3 border-b border-slate-200/60 dark:border-white/[0.06]">
+            <div className="p-3 border-b border-slate-200/60 dark:border-white/[0.06] space-y-2">
+              <TagDictionarySelector
+                presetId={modalDictPresetId}
+                onChange={switchModalDictPreset}
+                loading={modalDictLoading}
+                count={modalDictMeta.count}
+                hasCustomCsv={modalHasCustomCsv}
+              />
               <input
                 type="text"
                 value={tagSearch}
                 onChange={(e) => setTagSearch(e.target.value)}
-                placeholder="한국어 또는 영문 태그 검색 (예: 긴머리, 야간, backlight)"
+                placeholder="한국어 키워드·부연설명 또는 영문 태그 검색 (예: 긴머리, 감상자, backlight)"
                 className="kora-input w-full h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
               />
             </div>
             <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
-              {tagDictEntries.map((entry) => (
-                <button
-                  key={`${entry.rawTag}-${entry.ko}`}
-                  type="button"
-                  onClick={() => appendTagToPrompt(entry.tag)}
-                  className="w-full text-left px-3 py-2 rounded-xl kora-glass-tile hover:border-[#3B9EFF]/55 flex items-center justify-between gap-2"
-                >
-                  <span className="text-xs font-mono font-semibold text-slate-900 dark:text-white truncate">
-                    {entry.tag}
-                  </span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {entry.ko}
-                  </span>
-                </button>
-              ))}
+              {modalDictLoading && tagDictEntries.length === 0 ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#3B9EFF]" />
+                  <span>태그 사전 불러오는 중...</span>
+                </div>
+              ) : tagDictEntries.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  검색 결과가 없습니다.
+                </p>
+              ) : (
+                tagDictEntries.map((entry) => (
+                  <TagSuggestionItem
+                    key={entry.rawTag || entry.tag}
+                    entry={entry}
+                    onSelect={(selected) => appendTagToPrompt(selected.tag)}
+                  />
+                ))
+              )}
             </div>
           </div>
         </div>

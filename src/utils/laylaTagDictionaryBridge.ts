@@ -1,4 +1,13 @@
-import { loadActiveKoreanTagDictionary } from '../data/koreanTagCsv';
+import {
+  getActiveTagDictionaryPresetId,
+  getCachedTagDictionaryPreset,
+  loadActiveKoreanTagDictionary,
+  loadActiveKoreanTagDictionaryAsync,
+  loadTagDictionaryPresetAsync,
+  parseKoreanTagRichText,
+  type KoreanTagEntry,
+  type TagDictionaryPresetId,
+} from '../data/koreanTagCsv';
 import { normalizeMiniAppRelativePath } from './laylaMiniAppStore';
 
 export interface LaylaImageGenTag {
@@ -19,6 +28,8 @@ export interface LaylaImageGenTagSuggestion {
 }
 
 const DEFAULT_DICTIONARY_FILENAME = 'danbooru/tags.csv';
+const BETTERWAIFU_DICTIONARY_FILENAME = 'betterwaifu/tags_kr.csv';
+const DANBOORU_FULL_DICTIONARY_FILENAME = 'danbooru/tags_kr_full.csv';
 const CUSTOM_DICTS_STORAGE_KEY = 'kora_layla_tag_dicts_v1';
 
 interface StoredDictEntry {
@@ -26,40 +37,66 @@ interface StoredDictEntry {
   translations: Record<string, string>;
 }
 
-let inMemoryFallbackDicts: Record<string, StoredDictEntry> | null = null;
+const builtEntryViewCache = new WeakMap<KoreanTagEntry[], StoredDictEntry>();
+let inMemoryCustomDicts: Record<string, StoredDictEntry> | null = null;
 
 function normalizeTagToken(raw: string): string {
   return raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
 }
 
-function buildDefaultDictionary(): StoredDictEntry {
-  const { entries } = loadActiveKoreanTagDictionary();
+function buildDictFromKoreanEntries(entries: KoreanTagEntry[]): StoredDictEntry {
+  const cached = builtEntryViewCache.get(entries);
+  if (cached) return cached;
+
   const tags: LaylaImageGenTag[] = [];
   const translations: Record<string, string> = {};
   const seen = new Set<string>();
 
-  entries.forEach((item, idx) => {
+  for (let idx = 0; idx < entries.length; idx++) {
+    const item = entries[idx];
     const canonical = normalizeTagToken(item.rawTag || item.tag);
-    if (!canonical || seen.has(canonical)) return;
+    if (!canonical || seen.has(canonical)) continue;
     seen.add(canonical);
     const aliases =
       item.tag && normalizeTagToken(item.tag) !== canonical ? [item.tag] : [];
     tags.push({
       english: canonical,
-      category: 0,
-      post_count: Math.max(10, 50000 - idx * 50),
+      category: item.tagCategory ?? 0,
+      post_count: item.postCount ?? Math.max(10, 50000 - idx * 50),
       aliases,
     });
     if (item.ko) {
       translations[canonical] = item.ko;
     }
-  });
+  }
 
-  return { tags, translations };
+  const built: StoredDictEntry = { tags, translations };
+  builtEntryViewCache.set(entries, built);
+  return built;
 }
 
-function loadDictsMap(): Record<string, StoredDictEntry> {
-  if (inMemoryFallbackDicts) return inMemoryFallbackDicts;
+function resolveBuiltinPresetForFilename(key: string): TagDictionaryPresetId | null {
+  if (key === DEFAULT_DICTIONARY_FILENAME) return getActiveTagDictionaryPresetId();
+  if (key === BETTERWAIFU_DICTIONARY_FILENAME) return 'betterwaifu_kr';
+  if (key === DANBOORU_FULL_DICTIONARY_FILENAME) return 'danbooru_kr';
+  return null;
+}
+
+export async function ensureLaylaTagDictionaryLoaded(
+  dictionaryFilename: string = DEFAULT_DICTIONARY_FILENAME
+): Promise<void> {
+  const key = validateDictFilename(dictionaryFilename || DEFAULT_DICTIONARY_FILENAME);
+  const preset = resolveBuiltinPresetForFilename(key);
+  if (!preset) return;
+  if (key === DEFAULT_DICTIONARY_FILENAME) {
+    await loadActiveKoreanTagDictionaryAsync();
+  } else {
+    await loadTagDictionaryPresetAsync(preset);
+  }
+}
+
+function loadCustomDictsMap(): Record<string, StoredDictEntry> {
+  if (inMemoryCustomDicts) return inMemoryCustomDicts;
   let stored: Record<string, StoredDictEntry> = {};
   try {
     if (typeof localStorage !== 'undefined') {
@@ -72,15 +109,12 @@ function loadDictsMap(): Record<string, StoredDictEntry> {
   } catch {
     stored = {};
   }
-  if (!stored[DEFAULT_DICTIONARY_FILENAME]) {
-    stored[DEFAULT_DICTIONARY_FILENAME] = buildDefaultDictionary();
-  }
-  inMemoryFallbackDicts = stored;
+  inMemoryCustomDicts = stored;
   return stored;
 }
 
-function persistDictsMap(map: Record<string, StoredDictEntry>): void {
-  inMemoryFallbackDicts = map;
+function persistCustomDictsMap(map: Record<string, StoredDictEntry>): void {
+  inMemoryCustomDicts = map;
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(CUSTOM_DICTS_STORAGE_KEY, JSON.stringify(map));
@@ -91,7 +125,7 @@ function persistDictsMap(map: Record<string, StoredDictEntry>): void {
 }
 
 export function resetLaylaTagDictionariesForTest(): void {
-  inMemoryFallbackDicts = null;
+  inMemoryCustomDicts = null;
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(CUSTOM_DICTS_STORAGE_KEY);
@@ -105,19 +139,43 @@ function validateDictFilename(filename: string): string {
   return normalizeMiniAppRelativePath(filename, false);
 }
 
-function requireDict(filename: string): { key: string; dict: StoredDictEntry; map: Record<string, StoredDictEntry> } {
-  const key = validateDictFilename(filename);
-  const map = loadDictsMap();
-  const dict = map[key];
-  if (!dict) {
-    throw new Error(`Tag dictionary not found: ${key}`);
+function getBuiltinDictEntrySync(key: string): StoredDictEntry | null {
+  const preset = resolveBuiltinPresetForFilename(key);
+  if (!preset) return null;
+  const cached = getCachedTagDictionaryPreset(preset);
+  if (cached) return buildDictFromKoreanEntries(cached.entries);
+  if (key === DEFAULT_DICTIONARY_FILENAME) {
+    return buildDictFromKoreanEntries(loadActiveKoreanTagDictionary().entries);
   }
-  return { key, dict, map };
+  return buildDictFromKoreanEntries(loadActiveKoreanTagDictionary().entries);
+}
+
+function requireDict(filename: string): {
+  key: string;
+  dict: StoredDictEntry;
+  customMap: Record<string, StoredDictEntry>;
+} {
+  const key = validateDictFilename(filename);
+  const customMap = loadCustomDictsMap();
+  if (customMap[key]) {
+    return { key, dict: customMap[key], customMap };
+  }
+  const builtin = getBuiltinDictEntrySync(key);
+  if (builtin) {
+    return { key, dict: builtin, customMap };
+  }
+  throw new Error(`Tag dictionary not found: ${key}`);
 }
 
 export function getTagDictionaries(): Array<{ dictionary_filename: string }> {
-  const map = loadDictsMap();
-  return Object.keys(map).map((dictionary_filename) => ({ dictionary_filename }));
+  const customMap = loadCustomDictsMap();
+  const names = new Set<string>([
+    DEFAULT_DICTIONARY_FILENAME,
+    BETTERWAIFU_DICTIONARY_FILENAME,
+    DANBOORU_FULL_DICTIONARY_FILENAME,
+    ...Object.keys(customMap),
+  ]);
+  return Array.from(names).map((dictionary_filename) => ({ dictionary_filename }));
 }
 
 export function getTags(
@@ -174,10 +232,18 @@ export function upsertTag(
       : [],
   };
 
-  const map = loadDictsMap();
+  const customMap = loadCustomDictsMap();
   if (replacing !== null && replacing !== undefined) {
-    const dict = map[key];
-    if (!dict) throw new Error(`Tag dictionary not found: ${key}`);
+    let dict = customMap[key];
+    if (!dict) {
+      const builtin = getBuiltinDictEntrySync(key);
+      if (!builtin) throw new Error(`Tag dictionary not found: ${key}`);
+      dict = {
+        tags: [...builtin.tags],
+        translations: { ...builtin.translations },
+      };
+      customMap[key] = dict;
+    }
     const idx = dict.tags.findIndex((t) => t.english === replacing);
     if (idx < 0) throw new Error(`Replacement target tag not found: ${replacing}`);
     if (
@@ -191,29 +257,39 @@ export function upsertTag(
       delete dict.translations[replacing];
     }
     dict.tags[idx] = cleanTag;
-    persistDictsMap(map);
+    persistCustomDictsMap(customMap);
     return cleanTag;
   }
 
-  if (!map[key]) {
-    map[key] = { tags: [], translations: {} };
+  if (!customMap[key]) {
+    const builtin = getBuiltinDictEntrySync(key);
+    customMap[key] = builtin
+      ? { tags: [...builtin.tags], translations: { ...builtin.translations } }
+      : { tags: [], translations: {} };
   }
-  const dict = map[key];
+  const dict = customMap[key];
   if (dict.tags.some((t) => t.english === cleanTag.english)) {
     throw new Error(`Duplicate tag name: ${cleanTag.english}`);
   }
   dict.tags.unshift(cleanTag);
-  persistDictsMap(map);
+  persistCustomDictsMap(customMap);
   return cleanTag;
 }
 
 export function deleteTag(dictionaryFilename: string, english: string): boolean {
-  const { dict, map } = requireDict(dictionaryFilename);
+  const { key, dict, customMap } = requireDict(dictionaryFilename);
   const idx = dict.tags.findIndex((t) => t.english === english);
   if (idx < 0) return false;
-  dict.tags.splice(idx, 1);
-  delete dict.translations[english];
-  persistDictsMap(map);
+  if (!customMap[key]) {
+    customMap[key] = {
+      tags: [...dict.tags],
+      translations: { ...dict.translations },
+    };
+  }
+  const target = customMap[key];
+  target.tags.splice(idx, 1);
+  delete target.translations[english];
+  persistCustomDictsMap(customMap);
   return true;
 }
 
@@ -287,6 +363,16 @@ function fuzzySubsequenceScore(candidate: string, query: string): number {
   return 25 + best * 10 - Math.min(20, candidate.length - query.length);
 }
 
+function formatTranslationSecondaryText(rawTr: string): string | undefined {
+  if (!rawTr) return undefined;
+  const rich = parseKoreanTagRichText(rawTr);
+  const parts: string[] = [];
+  if (rich.category) parts.push(`[${rich.category}]`);
+  if (rich.keywords) parts.push(rich.keywords);
+  if (rich.description) parts.push(`— ${rich.description}`);
+  return parts.length > 0 ? parts.join(' ') : rawTr;
+}
+
 export function suggestTags(
   dictionaryFilename: string,
   query: string,
@@ -307,14 +393,22 @@ export function suggestTags(
     const normEn = normalizeTagToken(t.english);
     let score = 0;
     let matchType: LaylaImageGenTagSuggestion['match_type'] = 'fuzzy';
-    let secondary: string | undefined = tr || undefined;
+    let secondary: string | undefined = formatTranslationSecondaryText(tr);
 
-    if (hasNonAscii) {
+    if (hasNonAscii && tr) {
       const compactTr = tr.toLowerCase().replace(/\s+/g, '');
-      if (compactTr && compactTr.includes(compactQuery)) {
+      if (compactTr.includes(compactQuery)) {
+        const rich = parseKoreanTagRichText(tr);
+        const compactKw = (rich.keywords || '').toLowerCase().replace(/\s+/g, '');
         matchType = 'translation';
-        score = compactTr === compactQuery ? 200 : 120;
-        secondary = tr;
+        score =
+          compactKw === compactQuery
+            ? 210
+            : compactKw.includes(compactQuery)
+              ? 165
+              : compactTr === compactQuery
+                ? 200
+                : 120;
       }
     }
 
@@ -334,7 +428,7 @@ export function suggestTags(
           if (normAl === normQuery || normAl.startsWith(normQuery) || normAl.includes(normQuery)) {
             score = normAl === normQuery ? 170 : 110;
             matchType = 'alias';
-            secondary = alias;
+            secondary = secondary || alias;
             break;
           }
         }

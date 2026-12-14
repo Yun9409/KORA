@@ -7,17 +7,59 @@ import {
 
 /**
  * 한국어 Danbooru 태그 CSV 사전 엔진
- * - 기본 내장 한국어 Danbooru 태그 350+개 자동 탑재
+ * - 2종 내장 프리셋 사전 지연 로딩(Lazy Load) 및 캐싱 지원:
+ *   1) BetterWaifu 실전 압축 (9,212개 · 기본값)
+ *   2) Danbooru KR 전체 통합본 (15만+ · 최신판)
+ * - 4번째 컬럼 `[대분류 > 소분류] 부연설명. <키워드> 유의어...` 구조 파싱
  * - 사용자 커스텀 CSV 가져오기 (UTF-8 / BOM / Windows 한국어 CP949·EUC-KR 자동 디코딩)
- * - 컬럼 순서 자동 판별: (영문태그,한국어설명) 또는 (한국어설명,영문태그) 모두 지원
- * - 띄어쓰기 무시 한국어 검색 ("긴머리" -> "긴 머리" -> "long hair") + 영문 태그 검색
+ * - 띄어쓰기 무시 한국어(<키워드> + 부연설명 + 분류) & 영문 태그 검색
  */
+
+export type TagDictionaryPresetId = 'betterwaifu_kr' | 'danbooru_kr' | 'custom';
+
+export interface TagDictionaryPresetInfo {
+  id: Exclude<TagDictionaryPresetId, 'custom'>;
+  label: string;
+  shortLabel: string;
+  assetUrl: string;
+  fileName: string;
+  approxCount: number;
+}
+
+export const TAG_DICTIONARY_PRESETS: readonly TagDictionaryPresetInfo[] = [
+  {
+    id: 'betterwaifu_kr',
+    label: 'BetterWaifu 실전 압축 (9,212개 · 빠름/추천)',
+    shortLabel: 'BetterWaifu 압축 (9,212)',
+    assetUrl: '/tags/betterwaifu_tags_kr.csv',
+    fileName: 'betterwaifu_tags_kr.csv',
+    approxCount: 9212,
+  },
+  {
+    id: 'danbooru_kr',
+    label: 'Danbooru KR 전체 통합본 (20만+ · 최신판)',
+    shortLabel: 'Danbooru KR 전체 (15만+)',
+    assetUrl: '/tags/danbooru-tags-kr-2026-11-10.csv',
+    fileName: 'danbooru-tags-kr-2026-11-10.csv',
+    approxCount: 152801,
+  },
+];
+
+export const DEFAULT_TAG_DICTIONARY_PRESET: Exclude<TagDictionaryPresetId, 'custom'> =
+  'betterwaifu_kr';
+export const TAG_DICTIONARY_CHANGED_EVENT = 'kora:tag-dict-changed';
 
 export interface KoreanTagEntry {
   tag: string; // e.g. "long hair"
   rawTag: string; // e.g. "long_hair"
-  ko: string; // e.g. "긴 머리"
-  searchKo: string; // lowercased, space-stripped Korean for instant matching
+  ko: string; // raw Korean column text
+  category?: string; // e.g. "패션 > 헤어스타일"
+  keywords?: string; // e.g. "긴 머리, 장발"
+  description?: string; // e.g. "어깨를 넘어 허리까지 오는 길이의 머리임."
+  tagCategory?: number; // Danbooru numeric category (0~5)
+  postCount?: number; // Danbooru post count
+  searchKo: string; // lowercased, space-stripped full Korean (keywords + description + category)
+  searchKw?: string; // lowercased, space-stripped keywords only (ranking priority)
   searchEn: string; // lowercased English with spaces/underscores normalized
 }
 
@@ -25,10 +67,17 @@ export interface KoreanTagDictionaryMeta {
   count: number;
   isCustom: boolean;
   fileName: string;
+  presetId?: TagDictionaryPresetId;
+}
+
+export interface LoadedKoreanTagDictionary {
+  entries: KoreanTagEntry[];
+  meta: KoreanTagDictionaryMeta;
 }
 
 const STORAGE_KEY_CUSTOM_CSV = 'kora_korean_tag_csv_v1';
 const STORAGE_KEY_CUSTOM_META = 'kora_korean_tag_csv_meta_v1';
+const STORAGE_KEY_ACTIVE_PRESET = 'kora_korean_tag_preset_v1';
 
 export const BUILTIN_KOREAN_DANBOORU_CSV = `masterpiece,걸작 / 마스터피스
 best_quality,최고 화질 / 고품질
@@ -435,60 +484,206 @@ export function decodeKoreanCsvBytes(buffer: ArrayBuffer): string {
   }
 }
 
+export interface ParsedKoreanTagRichText {
+  category?: string;
+  description?: string;
+  keywords?: string;
+}
+
+/**
+ * Parses rich Korean tag column formatted as:
+ * `[대분류 > 소분류] 부연설명. <키워드> 유의어1, 유의어2.`
+ * Falls back cleanly for plain Korean descriptions (e.g. `긴 머리 / 장발`).
+ */
+export function parseKoreanTagRichText(
+  rawKo: string,
+  categoryIntern?: Map<string, string>
+): ParsedKoreanTagRichText {
+  const trimmed = rawKo.trim();
+  if (!trimmed) return {};
+
+  let rest = trimmed;
+  let category: string | undefined;
+
+  if (rest.startsWith('[')) {
+    const closeIdx = rest.indexOf(']');
+    if (closeIdx > 1) {
+      const rawCat = rest.slice(1, closeIdx).trim();
+      if (rawCat) {
+        if (categoryIntern) {
+          let interned = categoryIntern.get(rawCat);
+          if (interned === undefined) {
+            interned = rawCat;
+            categoryIntern.set(rawCat, interned);
+          }
+          category = interned;
+        } else {
+          category = rawCat;
+        }
+      }
+      rest = rest.slice(closeIdx + 1).trim();
+    }
+  }
+
+  const kwMarker = '<키워드>';
+  const kwIdx = rest.indexOf(kwMarker);
+  let description: string | undefined;
+  let keywords: string | undefined;
+
+  if (kwIdx !== -1) {
+    const beforeKw = rest.slice(0, kwIdx).trim();
+    const afterKw = rest
+      .slice(kwIdx + kwMarker.length)
+      .trim()
+      .replace(/\.+$/, '')
+      .trim();
+    if (beforeKw) description = beforeKw;
+    if (afterKw) keywords = afterKw;
+  } else if (rest) {
+    if (category) {
+      description = rest;
+    } else {
+      keywords = rest;
+    }
+  }
+
+  return {
+    ...(category ? { category } : {}),
+    ...(description ? { description } : {}),
+    ...(keywords ? { keywords } : {}),
+  };
+}
+
+function isAsciiDigits(str: string): boolean {
+  if (!str) return false;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
 export function parseKoreanTagCsv(csvText: string): KoreanTagEntry[] {
   const cleaned = csvText.replace(/^\uFEFF/, '');
   const lines = cleaned.split(/\r?\n/);
   const seen = new Map<string, KoreanTagEntry>();
+  const categoryIntern = new Map<string, string>();
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i].trim();
     if (!raw || raw.startsWith('#')) continue;
-    const cols = splitCsvRow(raw);
-    if (cols.length === 0) continue;
-
-    // Skip obvious header line
-    if (
-      i === 0 &&
-      /^(tag|english|en|name|키워드|태그)$/i.test(cols[0]) &&
-      cols.length >= 2 &&
-      /^(ko|kr|korean|translation|meaning|한국어|번역|뜻|설명|category)$/i.test(cols[1])
-    ) {
-      continue;
-    }
 
     let rawEn = '';
     let ko = '';
+    let tagCategory: number | undefined;
+    let postCount: number | undefined;
+    let parsedFast = false;
 
-    if (cols.length === 1) {
-      rawEn = cols[0];
-    } else {
-      // Handle Danbooru 4-col format: tag,category,post_count,aliases/korean
-      const isDanbooruNumeric =
-        cols.length >= 4 && /^\d+$/.test(cols[1]) && /^\d+$/.test(cols[2]);
-      if (isDanbooruNumeric) {
+    // Fast path for standard 4-col Danbooru rows: tag,category,post_count,col4
+    if (raw.charCodeAt(0) !== 34) {
+      const c1 = raw.indexOf(',');
+      if (c1 > 0) {
+        const c2 = raw.indexOf(',', c1 + 1);
+        const c3 = c2 > c1 ? raw.indexOf(',', c2 + 1) : -1;
+        if (c3 > c2) {
+          const col1 = raw.slice(c1 + 1, c2).trim();
+          const col2 = raw.slice(c2 + 1, c3).trim();
+          if (isAsciiDigits(col1) && isAsciiDigits(col2)) {
+            const col4Raw = raw.slice(c3 + 1).trim();
+            if (!col4Raw.startsWith('"')) {
+              rawEn = raw.slice(0, c1).trim();
+              tagCategory = Number(col1);
+              postCount = Number(col2);
+              ko = col4Raw;
+              parsedFast = true;
+            } else if (
+              col4Raw.length >= 2 &&
+              col4Raw.endsWith('"') &&
+              !col4Raw.slice(1, -1).includes('"')
+            ) {
+              rawEn = raw.slice(0, c1).trim();
+              tagCategory = Number(col1);
+              postCount = Number(col2);
+              ko = col4Raw.slice(1, -1).trim();
+              parsedFast = true;
+            }
+          }
+        }
+      }
+    }
+
+    if (!parsedFast) {
+      const cols = splitCsvRow(raw);
+      if (cols.length === 0) continue;
+
+      // Skip obvious header line
+      if (
+        i === 0 &&
+        /^(tag|english|en|name|키워드|태그)$/i.test(cols[0]) &&
+        cols.length >= 2 &&
+        /^(ko|kr|korean|translation|meaning|한국어|번역|뜻|설명|category)$/i.test(cols[1])
+      ) {
+        continue;
+      }
+
+      if (cols.length === 1) {
         rawEn = cols[0];
-        ko = cols.slice(3).join(', ').trim();
-      } else if (hasHangul(cols[0]) && !hasHangul(cols[1])) {
-        // Reversed format: 한국어,english_tag
-        ko = cols[0];
-        rawEn = cols[1];
       } else {
-        // Standard format: english_tag,한국어 설명
-        rawEn = cols[0];
-        ko = cols[1];
+        // Handle Danbooru 4-col format: tag,category,post_count,aliases/korean
+        const isDanbooruNumeric =
+          cols.length >= 4 && /^\d+$/.test(cols[1]) && /^\d+$/.test(cols[2]);
+        if (isDanbooruNumeric) {
+          rawEn = cols[0];
+          tagCategory = Number(cols[1]);
+          postCount = Number(cols[2]);
+          ko = cols.slice(3).join(', ').trim();
+        } else if (hasHangul(cols[0]) && !hasHangul(cols[1])) {
+          // Reversed format: 한국어,english_tag
+          ko = cols[0];
+          rawEn = cols[1];
+        } else {
+          // Standard format: english_tag,한국어 설명
+          rawEn = cols[0];
+          ko = cols[1];
+        }
       }
     }
 
     const rawTag = rawEn.trim();
     if (!rawTag) continue;
-    const tag = rawTag.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    const normTag = (rawTag.includes('_') ? rawTag.replace(/_/g, ' ') : rawTag)
+      .replace(/\s+/g, ' ')
+      .trim();
+    const tag = normTag === rawTag ? rawTag : normTag;
     const key = tag.toLowerCase();
+    const rawLower = rawTag.toLowerCase();
+    const searchEn = rawLower === key ? key : `${key} ${rawLower}`;
+    const koTrimmed = ko.trim();
+    const rich = koTrimmed ? parseKoreanTagRichText(koTrimmed, categoryIntern) : {};
+    const searchKw = rich.keywords
+      ? rich.keywords.toLowerCase().replace(/\s+/g, '')
+      : undefined;
+    const hasExtraRich = Boolean(rich.description || rich.category);
+    const searchKo = koTrimmed
+      ? hasExtraRich
+        ? `${rich.keywords || ''} ${rich.description || ''} ${rich.category || ''}`
+            .toLowerCase()
+            .replace(/\s+/g, '')
+        : searchKw ?? koTrimmed.toLowerCase().replace(/\s+/g, '')
+      : '';
+
     const entry: KoreanTagEntry = {
       tag,
       rawTag,
-      ko: ko.trim(),
-      searchKo: ko.trim().toLowerCase().replace(/\s+/g, ''),
-      searchEn: `${key} ${rawTag.toLowerCase()}`,
+      ko: koTrimmed,
+      ...(rich.category ? { category: rich.category } : {}),
+      ...(rich.keywords ? { keywords: rich.keywords } : {}),
+      ...(rich.description ? { description: rich.description } : {}),
+      ...(tagCategory !== undefined ? { tagCategory } : {}),
+      ...(postCount !== undefined ? { postCount } : {}),
+      searchKo,
+      ...(searchKw ? { searchKw } : {}),
+      searchEn,
     };
     seen.set(key, entry);
   }
@@ -501,32 +696,105 @@ interface StoredKoreanCsvRecord {
   fileName: string;
 }
 
-export async function loadActiveKoreanTagDictionaryAsync(): Promise<{
-  entries: KoreanTagEntry[];
-  meta: KoreanTagDictionaryMeta;
-}> {
-  const fromIdb = await idbGetValue<StoredKoreanCsvRecord>(PERSIST_KEYS.KOREAN_TAG_CSV);
-  if (fromIdb?.csvText && fromIdb.csvText.trim()) {
-    const parsed = parseKoreanTagCsv(fromIdb.csvText);
-    if (parsed.length > 0) {
-      return {
-        entries: parsed,
-        meta: {
-          count: parsed.length,
-          isCustom: true,
-          fileName: fromIdb.fileName || '사용자_한국어_태그.csv',
-        },
-      };
-    }
+let betterwaifuCache: LoadedKoreanTagDictionary | null = null;
+let danbooruCache: LoadedKoreanTagDictionary | null = null;
+let customCache: LoadedKoreanTagDictionary | null = null;
+let builtinFallbackCache: LoadedKoreanTagDictionary | null = null;
+const inFlightPresetLoads = new Map<
+  TagDictionaryPresetId,
+  Promise<LoadedKoreanTagDictionary>
+>();
+
+function getBuiltinFallbackDictionary(): LoadedKoreanTagDictionary {
+  if (!builtinFallbackCache) {
+    const entries = parseKoreanTagCsv(BUILTIN_KOREAN_DANBOORU_CSV);
+    builtinFallbackCache = {
+      entries,
+      meta: {
+        count: entries.length,
+        isCustom: false,
+        fileName: 'danbooru_ko.csv (기본 내장)',
+        presetId: DEFAULT_TAG_DICTIONARY_PRESET,
+      },
+    };
   }
-  return loadActiveKoreanTagDictionary();
+  return builtinFallbackCache;
 }
 
-export function loadActiveKoreanTagDictionary(): {
-  entries: KoreanTagEntry[];
-  meta: KoreanTagDictionaryMeta;
-} {
+export function getTagDictionaryPresetInfo(
+  presetId: Exclude<TagDictionaryPresetId, 'custom'>
+): TagDictionaryPresetInfo {
+  return (
+    TAG_DICTIONARY_PRESETS.find((p) => p.id === presetId) || TAG_DICTIONARY_PRESETS[0]
+  );
+}
+
+export function hasCustomKoreanTagCsvSync(): boolean {
+  if (customCache) return true;
   try {
+    if (typeof localStorage === 'undefined') return false;
+    return Boolean(
+      localStorage.getItem(STORAGE_KEY_CUSTOM_META) ||
+        localStorage.getItem(STORAGE_KEY_CUSTOM_CSV)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getActiveTagDictionaryPresetId(): TagDictionaryPresetId {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(STORAGE_KEY_ACTIVE_PRESET);
+      if (
+        saved === 'betterwaifu_kr' ||
+        saved === 'danbooru_kr' ||
+        saved === 'custom'
+      ) {
+        return saved;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_TAG_DICTIONARY_PRESET;
+}
+
+function dispatchTagDictionaryChanged(presetId: TagDictionaryPresetId): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent(TAG_DICTIONARY_CHANGED_EVENT, { detail: { presetId } })
+    );
+  }
+}
+
+export function setActiveTagDictionaryPresetId(presetId: TagDictionaryPresetId): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY_ACTIVE_PRESET, presetId);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  // Free ~27MB parsed Danbooru dictionary immediately when switching back to lightweight preset
+  if (presetId !== 'danbooru_kr') {
+    danbooruCache = null;
+  }
+  dispatchTagDictionaryChanged(presetId);
+}
+
+export function getCachedTagDictionaryPreset(
+  presetId: TagDictionaryPresetId
+): LoadedKoreanTagDictionary | null {
+  if (presetId === 'betterwaifu_kr') return betterwaifuCache;
+  if (presetId === 'danbooru_kr') return danbooruCache;
+  return customCache;
+}
+
+function loadCustomDictionarySyncIfSmall(): LoadedKoreanTagDictionary | null {
+  if (customCache) return customCache;
+  try {
+    if (typeof localStorage === 'undefined') return null;
     const customCsv = localStorage.getItem(STORAGE_KEY_CUSTOM_CSV);
     const metaRaw = localStorage.getItem(STORAGE_KEY_CUSTOM_META);
     if (customCsv && customCsv.trim()) {
@@ -541,27 +809,116 @@ export function loadActiveKoreanTagDictionary(): {
             // ignore
           }
         }
-        return {
+        customCache = {
           entries: parsed,
-          meta: { count: parsed.length, isCustom: true, fileName },
+          meta: { count: parsed.length, isCustom: true, fileName, presetId: 'custom' },
         };
+        return customCache;
       }
     }
   } catch {
     // ignore storage errors
   }
+  return null;
+}
 
-  const builtin = parseKoreanTagCsv(BUILTIN_KOREAN_DANBOORU_CSV);
-  return {
-    entries: builtin,
-    meta: { count: builtin.length, isCustom: false, fileName: 'danbooru_ko.csv (기본 내장)' },
-  };
+export async function loadTagDictionaryPresetAsync(
+  presetId: TagDictionaryPresetId
+): Promise<LoadedKoreanTagDictionary> {
+  const cached = getCachedTagDictionaryPreset(presetId);
+  if (cached) return cached;
+
+  const existingLoad = inFlightPresetLoads.get(presetId);
+  if (existingLoad) return existingLoad;
+
+  const task = (async (): Promise<LoadedKoreanTagDictionary> => {
+    if (presetId === 'custom') {
+      const fromIdb = await idbGetValue<StoredKoreanCsvRecord>(
+        PERSIST_KEYS.KOREAN_TAG_CSV
+      );
+      if (fromIdb?.csvText && fromIdb.csvText.trim()) {
+        const parsed = parseKoreanTagCsv(fromIdb.csvText);
+        if (parsed.length > 0) {
+          const dict: LoadedKoreanTagDictionary = {
+            entries: parsed,
+            meta: {
+              count: parsed.length,
+              isCustom: true,
+              fileName: fromIdb.fileName || '사용자_한국어_태그.csv',
+              presetId: 'custom',
+            },
+          };
+          customCache = dict;
+          return dict;
+        }
+      }
+      const syncCustom = loadCustomDictionarySyncIfSmall();
+      if (syncCustom) return syncCustom;
+      return loadTagDictionaryPresetAsync(DEFAULT_TAG_DICTIONARY_PRESET);
+    }
+
+    const preset = getTagDictionaryPresetInfo(presetId);
+    try {
+      if (typeof fetch !== 'function') {
+        return getBuiltinFallbackDictionary();
+      }
+      const res = await fetch(preset.assetUrl);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const buffer = await res.arrayBuffer();
+      const text = decodeKoreanCsvBytes(buffer);
+      const parsed = parseKoreanTagCsv(text);
+      if (parsed.length === 0) {
+        throw new Error('Empty tag CSV');
+      }
+      const dict: LoadedKoreanTagDictionary = {
+        entries: parsed,
+        meta: {
+          count: parsed.length,
+          isCustom: false,
+          fileName: preset.fileName,
+          presetId: preset.id,
+        },
+      };
+      if (preset.id === 'betterwaifu_kr') {
+        betterwaifuCache = dict;
+      } else {
+        danbooruCache = dict;
+      }
+      return dict;
+    } catch {
+      return getBuiltinFallbackDictionary();
+    }
+  })().finally(() => {
+    inFlightPresetLoads.delete(presetId);
+  });
+
+  inFlightPresetLoads.set(presetId, task);
+  return task;
+}
+
+export async function loadActiveKoreanTagDictionaryAsync(): Promise<LoadedKoreanTagDictionary> {
+  return loadTagDictionaryPresetAsync(getActiveTagDictionaryPresetId());
+}
+
+export function loadActiveKoreanTagDictionary(): LoadedKoreanTagDictionary {
+  const presetId = getActiveTagDictionaryPresetId();
+  const cached = getCachedTagDictionaryPreset(presetId);
+  if (cached) return cached;
+
+  if (presetId === 'custom') {
+    const syncCustom = loadCustomDictionarySyncIfSmall();
+    if (syncCustom) return syncCustom;
+  }
+
+  return getBuiltinFallbackDictionary();
 }
 
 export function saveCustomKoreanTagCsv(
   csvText: string,
   fileName: string
-): { entries: KoreanTagEntry[]; meta: KoreanTagDictionaryMeta } {
+): LoadedKoreanTagDictionary {
   const entries = parseKoreanTagCsv(csvText);
   if (entries.length === 0) {
     throw new Error('CSV에서 유효한 태그를 찾지 못했습니다. (예: long_hair,긴 머리)');
@@ -583,32 +940,37 @@ export function saveCustomKoreanTagCsv(
   } catch {
     // IndexedDB holds the complete file safely
   }
-  return {
+  const dict: LoadedKoreanTagDictionary = {
     entries,
-    meta: { count: entries.length, isCustom: true, fileName },
+    meta: { count: entries.length, isCustom: true, fileName, presetId: 'custom' },
   };
+  customCache = dict;
+  setActiveTagDictionaryPresetId('custom');
+  return dict;
 }
 
-export function resetKoreanTagDictionary(): {
-  entries: KoreanTagEntry[];
-  meta: KoreanTagDictionaryMeta;
-} {
+export function resetKoreanTagDictionary(): LoadedKoreanTagDictionary {
   void idbDeleteValue(PERSIST_KEYS.KOREAN_TAG_CSV);
+  customCache = null;
   try {
     localStorage.removeItem(STORAGE_KEY_CUSTOM_CSV);
     localStorage.removeItem(STORAGE_KEY_CUSTOM_META);
   } catch {
     // ignore
   }
-  const builtin = parseKoreanTagCsv(BUILTIN_KOREAN_DANBOORU_CSV);
-  return {
-    entries: builtin,
-    meta: { count: builtin.length, isCustom: false, fileName: 'danbooru_ko.csv (기본 내장)' },
-  };
+  setActiveTagDictionaryPresetId(DEFAULT_TAG_DICTIONARY_PRESET);
+  return betterwaifuCache || getBuiltinFallbackDictionary();
 }
 
-export function exportActiveKoreanTagCsv(entries: KoreanTagEntry[]): string {
-  const lines = entries.map((e) => {
+export function exportActiveKoreanTagCsv(
+  entries: KoreanTagEntry[],
+  maxEntries?: number
+): string {
+  const target =
+    typeof maxEntries === 'number' && maxEntries > 0 && entries.length > maxEntries
+      ? entries.slice(0, maxEntries)
+      : entries;
+  const lines = target.map((e) => {
     const safeTag = e.rawTag.includes(',') ? `"${e.rawTag.replace(/"/g, '""')}"` : e.rawTag;
     const safeKo = e.ko.includes(',') ? `"${e.ko.replace(/"/g, '""')}"` : e.ko;
     return safeKo ? `${safeTag},${safeKo}` : safeTag;
@@ -635,7 +997,8 @@ export function extractActiveTagToken(text: string): {
 
 /**
  * Searches the active Korean CSV tag dictionary with space-insensitive Korean matching
- * and prefix-prioritized English tag matching.
+ * (prioritizing `<키워드>` tokens over description/category text) and prefix-prioritized
+ * English tag matching.
  */
 export function searchKoreanTags(
   entries: KoreanTagEntry[],
@@ -645,37 +1008,67 @@ export function searchKoreanTags(
   const q = rawQuery.trim().toLowerCase();
   if (!q) return [];
   const qCompact = q.replace(/\s+/g, '');
+  const qSpace = q.replace(/_/g, ' ').replace(/\s+/g, ' ');
   const queryIsKorean = hasHangul(q);
 
   const exactMatches: KoreanTagEntry[] = [];
   const prefixMatches: KoreanTagEntry[] = [];
   const containsMatches: KoreanTagEntry[] = [];
+  const descMatches: KoreanTagEntry[] = [];
 
   for (let i = 0; i < entries.length; i++) {
     const item = entries[i];
     if (queryIsKorean) {
       if (!item.searchKo) continue;
-      if (item.searchKo === qCompact) {
-        exactMatches.push(item);
-      } else if (item.searchKo.startsWith(qCompact)) {
-        prefixMatches.push(item);
-      } else if (item.searchKo.includes(qCompact)) {
-        containsMatches.push(item);
+      const kw = item.searchKw;
+      if (kw) {
+        let pos = kw.indexOf(qCompact);
+        if (pos !== -1) {
+          let matchedExact = false;
+          let matchedPrefix = false;
+          while (pos !== -1) {
+            const prevCh = pos > 0 ? kw.charCodeAt(pos - 1) : 44;
+            const nextIdx = pos + qCompact.length;
+            const nextCh = nextIdx < kw.length ? kw.charCodeAt(nextIdx) : 44;
+            const atStart = prevCh === 44 || prevCh === 47; // ',' or '/'
+            const atEnd = nextCh === 44 || nextCh === 47;
+            if (atStart && atEnd) {
+              matchedExact = true;
+              break;
+            }
+            if (atStart) matchedPrefix = true;
+            pos = kw.indexOf(qCompact, pos + 1);
+          }
+          if (matchedExact) exactMatches.push(item);
+          else if (matchedPrefix) prefixMatches.push(item);
+          else containsMatches.push(item);
+          if (exactMatches.length + prefixMatches.length >= limit * 2) break;
+          continue;
+        }
+      }
+      if (item.searchKo.includes(qCompact)) {
+        descMatches.push(item);
       }
     } else {
       const enLower = item.tag.toLowerCase();
-      if (enLower === q || item.rawTag.toLowerCase() === q) {
+      const rawLower = item.rawTag.toLowerCase();
+      if (enLower === qSpace || rawLower === q) {
         exactMatches.push(item);
-      } else if (enLower.startsWith(q) || item.rawTag.toLowerCase().startsWith(q)) {
+      } else if (enLower.startsWith(qSpace) || rawLower.startsWith(q)) {
         prefixMatches.push(item);
-      } else if (item.searchEn.includes(q) || item.searchKo.includes(qCompact)) {
+      } else if (item.searchEn.includes(qSpace) || item.searchEn.includes(q)) {
         containsMatches.push(item);
+      } else if (item.searchKo && item.searchKo.includes(qCompact)) {
+        descMatches.push(item);
       }
+      if (exactMatches.length + prefixMatches.length >= limit * 2) break;
     }
-    if (exactMatches.length + prefixMatches.length >= limit * 2) break;
   }
 
-  return [...exactMatches, ...prefixMatches, ...containsMatches].slice(0, limit);
+  return [...exactMatches, ...prefixMatches, ...containsMatches, ...descMatches].slice(
+    0,
+    limit
+  );
 }
 
 /**

@@ -17,6 +17,10 @@ import type {
 } from '../types/studio';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import {
+  PromptTagAutocompleteDropdown,
+  useTagInputFocus,
+} from './TagAutocompletePanel';
+import {
   ALL_IMAGE_SAMPLERS,
   ALL_IMAGE_SCHEDULERS,
   appendActiveLorasToPrompt,
@@ -120,6 +124,13 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
   useOverlayBackHandler(isOpen && Boolean(meta), onClose);
 
   const [positive, setPositive] = useState('');
+  const {
+    focusedField: tagFocusField,
+    setFocusedField: setTagFocusField,
+    handleFocus: handleTagFocus,
+    handleBlur: handleTagBlur,
+    markDropdownInteraction: markTagDropdownInteraction,
+  } = useTagInputFocus<'positive'>();
   const [negative, setNegative] = useState('');
   const [width, setWidth] = useState(832);
   const [height, setHeight] = useState(1216);
@@ -334,8 +345,18 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
               <textarea
                 rows={4}
                 value={positive}
+                onFocus={() => handleTagFocus('positive')}
+                onBlur={() => handleTagBlur('positive')}
                 onChange={(e) => setPositive(e.target.value)}
                 className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
+              />
+              <PromptTagAutocompleteDropdown
+                value={positive}
+                onChange={setPositive}
+                active={tagFocusField === 'positive'}
+                onInteract={markTagDropdownInteraction}
+                onClose={() => setTagFocusField(null)}
+                className="mt-1.5"
               />
             </div>
 
