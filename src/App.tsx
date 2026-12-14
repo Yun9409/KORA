@@ -2557,6 +2557,35 @@ export default function App() {
                 pack={activeCustomPack}
                 settings={settings}
                 models={models}
+                characters={characters}
+                activeCharId={activeCharId}
+                sessionsByChar={sessionsByChar}
+                activeSessionByChar={activeSessionByChar}
+                personas={personas}
+                activePersonaId={activePersonaId}
+                ltmMemories={ltmMemories}
+                onUpsertLtmMemories={(nodes) =>
+                  setLtmMemories((prev) => {
+                    const byId = new Map(prev.map((m) => [m.id, m]));
+                    for (const n of nodes) byId.set(n.id, n);
+                    return Array.from(byId.values());
+                  })
+                }
+                onDeleteLtmMemories={(ids) => {
+                  const idSet = new Set(ids);
+                  setLtmMemories((prev) => prev.filter((m) => !idSet.has(m.id)));
+                }}
+                onUpdateCharacter={persistCharacterUpdate}
+                onAddCharacter={handleAddCharacter}
+                onSaveChatMessage={(charId, sessionId, msg, replaceMsgId) =>
+                  handlePatchSession(charId, sessionId, (sess) => ({
+                    ...sess,
+                    updatedAt: msg.createdAt,
+                    messages: replaceMsgId
+                      ? sess.messages.map((m) => (m.id === replaceMsgId ? msg : m))
+                      : [...sess.messages, msg],
+                  }))
+                }
                 onOpenModelsApp={() => navigateToTab('models')}
                 onOpenSettingsApp={() => navigateToTab('settings')}
               />

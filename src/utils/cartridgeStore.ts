@@ -5,6 +5,11 @@ import type {
   KoraPackManifest,
 } from '../types/cartridge';
 import { boundedUnzipBytes } from './fileParsers';
+import {
+  deleteLaylaMiniAppData,
+  detectAndParseLaylaZip,
+  saveLaylaBundleToIdb,
+} from './laylaMiniAppStore';
 import { isSafeHttpUrl, normalizeUrl } from './localBackends';
 
 function isAllowedExternalEndpoint(url: string): boolean {
@@ -366,6 +371,7 @@ export async function deleteWebAppBundleFromIdb(packId: string): Promise<void> {
   } finally {
     db.close();
   }
+  await deleteLaylaMiniAppData(packId).catch(() => undefined);
 }
 
 function guessMime(filePath: string): string {
@@ -578,6 +584,72 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
     }
 
     const manifestKey = fileKeys.find((k) => /(^|\/)kora-pack\.json$/i.test(k));
+    if (!manifestKey) {
+      const laylaParsed = detectAndParseLaylaZip(entries, baseName);
+      if (laylaParsed) {
+        const laylaPackId = resolveSafeCustomPackId(
+          `pack-layla-${laylaParsed.slug}`,
+          'pack-layla'
+        );
+        if (laylaParsed.entryType === 'url' && laylaParsed.entryUrl) {
+          const cartridge: KoraCartridge = {
+            id: laylaPackId,
+            name: laylaParsed.metadata.title || baseName,
+            subtitle:
+              laylaParsed.metadata.tagline ||
+              laylaParsed.entryUrl.replace(/^https?:\/\//, ''),
+            description: laylaParsed.metadata.description,
+            version: '1.0',
+            author: 'Layla Mini-App',
+            kind: 'custom_endpoint',
+            miniAppFormat: 'layla',
+            icon: 'sparkles',
+            accent: '#8B5CF6',
+            iconDataUrl: laylaParsed.iconDataUrl,
+            mounted: true,
+            builtin: false,
+            endpointUrl: laylaParsed.entryUrl,
+            openInNativeBrowser: false,
+            desktopMode: false,
+            createdAt: new Date().toISOString().slice(0, 10),
+          };
+          return {
+            cartridge,
+            notice: `"${cartridge.name}" Layla URL 미니앱을 장착했습니다.`,
+          };
+        }
+
+        await saveLaylaBundleToIdb({
+          ...laylaParsed,
+          packId: laylaPackId,
+          updatedAt: new Date().toISOString(),
+        });
+        await saveWebAppBundleToIdb(laylaPackId, laylaParsed.entryHtml);
+
+        const cartridge: KoraCartridge = {
+          id: laylaPackId,
+          name: laylaParsed.metadata.title || baseName,
+          subtitle: laylaParsed.metadata.tagline || 'Layla 미니앱',
+          description: laylaParsed.metadata.description,
+          version: '1.0',
+          author: 'Layla Mini-App',
+          kind: 'custom_webapp',
+          miniAppFormat: 'layla',
+          icon: 'sparkles',
+          accent: '#8B5CF6',
+          iconDataUrl: laylaParsed.iconDataUrl,
+          mounted: true,
+          builtin: false,
+          entryPath: laylaParsed.entryPath,
+          createdAt: new Date().toISOString().slice(0, 10),
+        };
+        return {
+          cartridge,
+          notice: `"${cartridge.name}" Layla 미니앱을 장착했습니다.`,
+        };
+      }
+    }
+
     let manifest: Partial<KoraPackManifest> = {};
     if (manifestKey) {
       try {

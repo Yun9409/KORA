@@ -1,8 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Globe, RefreshCw } from 'lucide-react';
+import { ExternalLink, Globe, RefreshCw, Square } from 'lucide-react';
 import type { KoraCartridge } from '../types/cartridge';
-import type { EngineSettings, LocalModel } from '../types/studio';
+import type {
+  CharacterCard,
+  ChatMessage,
+  ChatSession,
+  EngineSettings,
+  LocalModel,
+  LtmMemoryNode,
+  UserPersona,
+} from '../types/studio';
 import { loadWebAppBundleFromIdb } from '../utils/cartridgeStore';
+import { buildLaylaBootstrapScript } from '../utils/laylaBridgeBootstrap';
+import {
+  createLaylaHostBridge,
+  type LaylaHostBridgeController,
+} from '../utils/laylaHostBridge';
+import {
+  buildLaylaSandboxedSrcDoc,
+  loadLaylaBundleFromIdb,
+  type LaylaMiniAppBundle,
+} from '../utils/laylaMiniAppStore';
 import { isSafeHttpUrl, normalizeUrl, sendLocalLlmChat } from '../utils/localBackends';
 import { runWithLocalLlmLifecycle } from '../utils/onDeviceLifecycle';
 import {
@@ -16,6 +34,23 @@ interface CustomPackRunnerProps {
   pack: KoraCartridge;
   settings: EngineSettings;
   models?: LocalModel[];
+  characters?: CharacterCard[];
+  activeCharId?: string;
+  sessionsByChar?: Record<string, ChatSession[]>;
+  activeSessionByChar?: Record<string, string>;
+  personas?: UserPersona[];
+  activePersonaId?: string;
+  ltmMemories?: LtmMemoryNode[];
+  onUpsertLtmMemories?: (nodes: LtmMemoryNode[]) => void;
+  onDeleteLtmMemories?: (ids: string[]) => void;
+  onUpdateCharacter?: (card: CharacterCard) => void;
+  onAddCharacter?: (card: CharacterCard) => void;
+  onSaveChatMessage?: (
+    charId: string,
+    sessionId: string,
+    msg: ChatMessage,
+    replaceMsgId?: string
+  ) => void;
   onOpenModelsApp: () => void;
   onOpenSettingsApp: () => void;
 }
@@ -24,15 +59,36 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   pack,
   settings,
   models = [],
+  characters = [],
+  activeCharId = '',
+  sessionsByChar = {},
+  activeSessionByChar = {},
+  personas = [],
+  activePersonaId = '',
+  ltmMemories = [],
+  onUpsertLtmMemories,
+  onDeleteLtmMemories,
+  onUpdateCharacter,
+  onAddCharacter,
+  onSaveChatMessage,
   onOpenModelsApp,
   onOpenSettingsApp,
 }) => {
   const isNative = isNativeAndroidApp();
+  const isLaylaMiniApp =
+    pack.kind === 'custom_webapp' && pack.miniAppFormat === 'layla';
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const laylaBundleRef = useRef<LaylaMiniAppBundle | null>(null);
+  const laylaBridgeRef = useRef<LaylaHostBridgeController | null>(null);
   const [htmlDoc, setHtmlDoc] = useState<string | null>(null);
   const [loading, setLoading] = useState(pack.kind === 'custom_webapp');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [contextCharId, setContextCharId] = useState<string>('');
+  const [laylaActivity, setLaylaActivity] = useState<{ active: boolean; label: string }>({
+    active: false,
+    label: '',
+  });
 
   const rawNormalizedUrl = pack.endpointUrl ? normalizeUrl(pack.endpointUrl) : '';
   const normalizedUrl = (() => {
@@ -48,22 +104,59 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   })();
 
   useEffect(() => {
+    setContextCharId('');
+  }, [pack.id]);
+
+  useEffect(() => {
     if (pack.kind !== 'custom_webapp') {
+      laylaBundleRef.current = null;
       setLoading(false);
       return;
     }
     let active = true;
     setLoading(true);
     setErrorMsg(null);
-    loadWebAppBundleFromIdb(pack.id)
-      .then((bundle) => {
-        if (!active) return;
-        if (!bundle?.entryHtml) {
-          setErrorMsg('모듈 데이터를 찾을 수 없습니다. 모듈 관리에서 다시 불러와 주세요.');
-        } else {
-          setHtmlDoc(bundle.entryHtml);
+    const loadApp = async () => {
+      if (isLaylaMiniApp) {
+        let laylaBundle = await loadLaylaBundleFromIdb(pack.id);
+        if (!laylaBundle) {
+          const fallback = await loadWebAppBundleFromIdb(pack.id);
+          if (fallback?.entryHtml) {
+            laylaBundle = {
+              packId: pack.id,
+              slug: pack.id,
+              metadata: { title: pack.name, tagline: pack.subtitle, description: pack.description },
+              entryType: 'html',
+              entryPath: pack.entryPath || 'index.html',
+              entryHtml: fallback.entryHtml,
+              files: {},
+              updatedAt: fallback.updatedAt,
+            };
+          }
         }
-      })
+        if (!active) return;
+        if (!laylaBundle?.entryHtml) {
+          setErrorMsg('Layla 미니앱 데이터를 찾을 수 없습니다. 앱 관리에서 다시 불러와 주세요.');
+          return;
+        }
+        laylaBundleRef.current = laylaBundle;
+        const bootstrap = buildLaylaBootstrapScript({
+          bundledPaths: Object.keys(laylaBundle.files || {}),
+        });
+        setHtmlDoc(buildLaylaSandboxedSrcDoc(laylaBundle, bootstrap));
+        return;
+      }
+
+      laylaBundleRef.current = null;
+      const bundle = await loadWebAppBundleFromIdb(pack.id);
+      if (!active) return;
+      if (!bundle?.entryHtml) {
+        setErrorMsg('모듈 데이터를 찾을 수 없습니다. 모듈 관리에서 다시 불러와 주세요.');
+      } else {
+        setHtmlDoc(bundle.entryHtml);
+      }
+    };
+    loadApp()
       .catch((err) => {
         if (active) {
           setErrorMsg(err instanceof Error ? err.message : '팩 로드 중 오류가 발생했습니다.');
@@ -75,12 +168,36 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     return () => {
       active = false;
     };
-  }, [pack.id, pack.kind, reloadNonce]);
+  }, [pack.id, pack.kind, pack.name, pack.subtitle, pack.description, pack.entryPath, isLaylaMiniApp, reloadNonce]);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const modelsRef = useRef(models);
   modelsRef.current = models;
+  const charactersRef = useRef(characters);
+  charactersRef.current = characters;
+  const contextCharIdRef = useRef(contextCharId);
+  contextCharIdRef.current = contextCharId || (activeCharId ? '' : '');
+  const sessionsByCharRef = useRef(sessionsByChar);
+  sessionsByCharRef.current = sessionsByChar;
+  const activeSessionByCharRef = useRef(activeSessionByChar);
+  activeSessionByCharRef.current = activeSessionByChar;
+  const personasRef = useRef(personas);
+  personasRef.current = personas;
+  const activePersonaIdRef = useRef(activePersonaId);
+  activePersonaIdRef.current = activePersonaId;
+  const ltmMemoriesRef = useRef(ltmMemories);
+  ltmMemoriesRef.current = ltmMemories;
+  const onUpsertLtmRef = useRef(onUpsertLtmMemories);
+  onUpsertLtmRef.current = onUpsertLtmMemories;
+  const onDeleteLtmRef = useRef(onDeleteLtmMemories);
+  onDeleteLtmRef.current = onDeleteLtmMemories;
+  const onUpdateCharacterRef = useRef(onUpdateCharacter);
+  onUpdateCharacterRef.current = onUpdateCharacter;
+  const onAddCharacterRef = useRef(onAddCharacter);
+  onAddCharacterRef.current = onAddCharacter;
+  const onSaveChatMessageRef = useRef(onSaveChatMessage);
+  onSaveChatMessageRef.current = onSaveChatMessage;
   const onOpenModelsAppRef = useRef(onOpenModelsApp);
   onOpenModelsAppRef.current = onOpenModelsApp;
   const onOpenSettingsAppRef = useRef(onOpenSettingsApp);
@@ -91,9 +208,50 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     llmConsentRef.current = 'unknown';
   }, [pack.id]);
 
+  // Layla SDK (`window.layla` / `ReactNativeWebView`) Host Bridge
+  useEffect(() => {
+    if (!isLaylaMiniApp) return;
+    const controller = createLaylaHostBridge({
+      packId: pack.id,
+      getIframeWindow: () => iframeRef.current?.contentWindow || null,
+      getBundle: () => laylaBundleRef.current,
+      getSettings: () => settingsRef.current,
+      getModels: () => modelsRef.current,
+      getCharacters: () => charactersRef.current,
+      getContextualSelection: () => {
+        const cid = contextCharIdRef.current || null;
+        if (!cid) return { characterId: null, sessionId: null };
+        const sessions = sessionsByCharRef.current[cid] || [];
+        const sid = activeSessionByCharRef.current[cid] || sessions[0]?.id || null;
+        return { characterId: cid, sessionId: sid };
+      },
+      getSessionsByChar: () => sessionsByCharRef.current,
+      getPersonas: () => personasRef.current,
+      getActivePersonaId: () => activePersonaIdRef.current,
+      getLtmMemories: () => ltmMemoriesRef.current,
+      onUpsertLtmMemories: (nodes) => onUpsertLtmRef.current?.(nodes),
+      onDeleteLtmMemories: (ids) => onDeleteLtmRef.current?.(ids),
+      onUpdateCharacter: (card) => onUpdateCharacterRef.current?.(card),
+      onAddCharacter: (card) => onAddCharacterRef.current?.(card),
+      onSaveChatMessage: (charId, sessionId, msg, replaceMsgId) =>
+        onSaveChatMessageRef.current?.(charId, sessionId, msg, replaceMsgId),
+      onActivityChange: (act) => setLaylaActivity(act),
+    });
+    laylaBridgeRef.current = controller;
+    window.addEventListener('message', controller.handleMessage);
+    return () => {
+      window.removeEventListener('message', controller.handleMessage);
+      controller.dispose();
+      if (laylaBridgeRef.current === controller) {
+        laylaBridgeRef.current = null;
+      }
+      setLaylaActivity({ active: false, label: '' });
+    };
+  }, [pack.id, isLaylaMiniApp, reloadNonce]);
+
   // Lightweight offline Kora Pack Bridge (`window.postMessage`) for local .zip / .kpack.json mini-apps
   useEffect(() => {
-    if (pack.kind !== 'custom_webapp') return;
+    if (pack.kind !== 'custom_webapp' || isLaylaMiniApp) return;
     const activeControllers = new Set<AbortController>();
     const recentCallTimestamps: number[] = [];
     const safeReply = (target: Window, payload: unknown) => {
@@ -215,7 +373,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       }
       activeControllers.clear();
     };
-  }, [pack.id, pack.kind, pack.name]);
+  }, [pack.id, pack.kind, pack.name, isLaylaMiniApp]);
 
   const handleOpenNativeBrowser = async () => {
     if (!normalizedUrl) return;
@@ -268,6 +426,35 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {isLaylaMiniApp && laylaActivity.active && (
+            <button
+              type="button"
+              onClick={() => laylaBridgeRef.current?.abortAll()}
+              className="kora-press h-8 px-2.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+              title="진행 중인 Layla 브릿지 요청 중단"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              <span className="max-w-[120px] truncate">{laylaActivity.label || '중단'}</span>
+            </button>
+          )}
+          {isLaylaMiniApp && characters.length > 0 && (
+            <select
+              aria-label="Layla 실행 컨텍스트"
+              value={contextCharId}
+              onChange={(e) => {
+                setContextCharId(e.target.value);
+                setReloadNonce((n) => n + 1);
+              }}
+              className="kora-input h-8 max-w-[140px] px-2 rounded-lg text-xs text-slate-700 dark:text-slate-200"
+            >
+              <option value="">독립 실행</option>
+              {characters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
           {pack.kind === 'custom_endpoint' && isNative && normalizedUrl && (
             <button
               type="button"

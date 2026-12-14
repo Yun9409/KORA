@@ -358,10 +358,18 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                       className="flex-1 text-left p-4 sm:p-5 flex flex-col justify-between min-h-[152px] sm:min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#A8C7FA] disabled:cursor-default"
                     >
                       <div
-                        className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center text-white shrink-0"
+                        className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center text-white shrink-0 overflow-hidden"
                         style={{ backgroundColor: badge.bg }}
                       >
-                        <CartridgeIcon icon={pack.icon} className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
+                        {pack.iconDataUrl ? (
+                          <img
+                            src={pack.iconDataUrl}
+                            alt=""
+                            className="w-full h-full object-cover rounded-2xl"
+                          />
+                        ) : (
+                          <CartridgeIcon icon={pack.icon} className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
+                        )}
                       </div>
 
                       <div className="mt-3.5 sm:mt-4 space-y-1 min-w-0">

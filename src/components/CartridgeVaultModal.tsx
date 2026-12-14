@@ -770,7 +770,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
 
                   <div className="kora-glass-tile rounded-xl p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-300">
                     <p className="font-semibold text-slate-800 dark:text-slate-100">
-                      로컬 팩 규격 (kora-pack.json)
+                      지원 포맷: KORA 팩 · Layla 미니앱 (.zip)
                     </p>
                     <pre className="text-[11px] font-mono overflow-x-auto text-slate-600 dark:text-slate-400 leading-relaxed">{`{
   "schema": "kora-pack-v1",
@@ -781,7 +781,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   "accent": "#3B9EFF"
 }`}</pre>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      ZIP 내 <code className="font-mono">index.html</code>을 자동 인식합니다.
+                      <code className="font-mono">app.json</code> + <code className="font-mono">index.html</code>(또는 <code className="font-mono">index.url</code>) 구조의 Layla 미니앱 <code className="font-mono">.zip</code>도 자동 인식해 <code className="font-mono">window.layla</code> SDK 브릿지로 실행합니다.
                     </p>
                   </div>
                 </div>
