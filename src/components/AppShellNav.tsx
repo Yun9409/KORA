@@ -38,6 +38,8 @@ export function getWorkspaceBadgeMeta(
       return { bg: '#4285F4', meta: '캐릭터 채팅' };
     case 'builtin_aicore':
       return { bg: '#0284C7', meta: '온디바이스 AI' };
+    case 'builtin_presets':
+      return { bg: '#0D9488', meta: '프롬프트 · 샘플링' };
     case 'builtin_agents':
       return { bg: '#7C3AED', meta: '에이전트 · 스킬' };
     case 'builtin_chat':
@@ -75,6 +77,8 @@ export function isCartridgeTabActive(
       return activeTab === 'risu';
     case 'builtin_aicore':
       return activeTab === 'aicore';
+    case 'builtin_presets':
+      return activeTab === 'presets';
     case 'builtin_agents':
       return activeTab === 'agents';
     case 'builtin_chat':
@@ -110,6 +114,7 @@ interface NavigationDrawerProps {
   cartridges: KoraCartridge[];
   theme: AppThemeMode;
   mlKitGenAi?: MlKitGenAiSettings;
+  presetSummary?: string;
   onClose: () => void;
   onSelectHome: () => void;
   onLaunchCartridge: (pack: KoraCartridge) => void;
@@ -129,6 +134,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
     cartridges,
     theme,
     mlKitGenAi,
+    presetSummary,
     onClose,
     onSelectHome,
     onLaunchCartridge,
@@ -365,7 +371,11 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                         <div className="min-w-0 flex-1">
                           <p className="text-[13px] font-semibold truncate">{pack.name}</p>
                           <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6] truncate tabular-nums">
-                            {pack.kind === 'builtin_aicore' ? aiCoreDrawerSubtitle : pack.subtitle}
+                            {pack.kind === 'builtin_aicore'
+                              ? aiCoreDrawerSubtitle
+                              : pack.kind === 'builtin_presets' && presetSummary
+                                ? presetSummary
+                                : pack.subtitle}
                           </p>
                         </div>
                       </button>

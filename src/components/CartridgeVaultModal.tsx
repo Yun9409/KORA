@@ -371,9 +371,9 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="kora-module-icon-box w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border overflow-hidden">
-                          {pack.iconDataUrl || pack.iconAssetUrl ? (
+                          {pack.iconDataUrl ? (
                             <img
-                              src={pack.iconDataUrl || pack.iconAssetUrl}
+                              src={pack.iconDataUrl}
                               alt=""
                               className="w-full h-full object-cover"
                             />

@@ -435,8 +435,14 @@ deformed,변형 / 일그러짐 (네거티브)
 mutation,기형 (네거티브)
 out_of_frame,프레임 벗어남 (네거티브)`;
 
-function hasHangul(str: string): boolean {
-  return /[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(str);
+export function hasHangul(str: string): boolean {
+  return /[가-힣ㄱ-ㅎㅏ-ㅣ\u3131-\u318E\uAC00-\uD7A3]/.test(str);
+}
+
+export function meetsAutocompleteMinLength(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed) return false;
+  return hasHangul(trimmed) ? trimmed.length >= 1 : trimmed.length >= 2;
 }
 
 function splitCsvRow(line: string): string[] {
@@ -862,11 +868,24 @@ export async function loadTagDictionaryPresetAsync(
       if (typeof fetch !== 'function') {
         return getBuiltinFallbackDictionary();
       }
-      const res = await fetch(preset.assetUrl);
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+      const candidateUrls = Array.from(
+        new Set([preset.assetUrl, `./tags/${preset.fileName}`, `tags/${preset.fileName}`])
+      );
+      let buffer: ArrayBuffer | null = null;
+      for (const candidateUrl of candidateUrls) {
+        try {
+          const res = await fetch(candidateUrl);
+          if (res.ok) {
+            buffer = await res.arrayBuffer();
+            break;
+          }
+        } catch {
+          // try next relative candidate
+        }
       }
-      const buffer = await res.arrayBuffer();
+      if (!buffer) {
+        throw new Error('Failed to fetch tag CSV');
+      }
       const text = decodeKoreanCsvBytes(buffer);
       const parsed = parseKoreanTagCsv(text);
       if (parsed.length === 0) {
@@ -979,19 +998,44 @@ export function exportActiveKoreanTagCsv(
 }
 
 /**
- * Extracts the active comma-delimited token right before the cursor (or end of prompt).
+ * Extracts the active comma-delimited token right before `cursorPos` (or end of prompt).
  */
-export function extractActiveTagToken(text: string): {
+export function extractActiveTagToken(
+  text: string,
+  cursorPos?: number
+): {
   prefix: string;
   token: string;
+  suffix: string;
+  startIndex: number;
+  endIndex: number;
 } {
-  const lastComma = Math.max(text.lastIndexOf(','), text.lastIndexOf('\n'));
-  if (lastComma === -1) {
-    return { prefix: '', token: text.trim() };
+  const pos =
+    typeof cursorPos === 'number' && Number.isFinite(cursorPos)
+      ? Math.max(0, Math.min(text.length, Math.trunc(cursorPos)))
+      : text.length;
+  const beforeCursor = text.slice(0, pos);
+  const lastComma = Math.max(beforeCursor.lastIndexOf(','), beforeCursor.lastIndexOf('\n'));
+  const startIndex = lastComma + 1;
+
+  const afterCursor = text.slice(pos);
+  const nextCommaOffset = afterCursor.indexOf(',');
+  const nextNlOffset = afterCursor.indexOf('\n');
+  let endIndex = text.length;
+  if (nextCommaOffset !== -1 && nextNlOffset !== -1) {
+    endIndex = pos + Math.min(nextCommaOffset, nextNlOffset);
+  } else if (nextCommaOffset !== -1) {
+    endIndex = pos + nextCommaOffset;
+  } else if (nextNlOffset !== -1) {
+    endIndex = pos + nextNlOffset;
   }
+
   return {
-    prefix: text.slice(0, lastComma + 1),
-    token: text.slice(lastComma + 1).trim(),
+    prefix: text.slice(0, startIndex),
+    token: text.slice(startIndex, pos).trim(),
+    suffix: text.slice(endIndex),
+    startIndex,
+    endIndex,
   };
 }
 
@@ -1072,13 +1116,29 @@ export function searchKoreanTags(
 }
 
 /**
+ * Replaces the active token at `cursorPos` (or trailing token) with the selected English tag + ", ".
+ */
+export function applySelectedTagAtCursor(
+  currentText: string,
+  selectedTag: string,
+  cursorPos?: number
+): { text: string; cursorPos: number } {
+  const { prefix, suffix } = extractActiveTagToken(currentText, cursorPos);
+  const cleanPrefix = prefix.trimEnd();
+  const lead = cleanPrefix ? `${cleanPrefix} ${selectedTag}, ` : `${selectedTag}, `;
+  const nextCursorPos = lead.length;
+  const cleanSuffix = suffix.replace(/^,\s*/, '').trimStart();
+  const fullText = cleanSuffix ? `${lead}${cleanSuffix}` : lead;
+  return { text: fullText, cursorPos: nextCursorPos };
+}
+
+/**
  * Replaces the trailing partial token with the selected English Danbooru tag + ", ".
  */
-export function applySelectedTagToPrompt(currentText: string, selectedTag: string): string {
-  const { prefix } = extractActiveTagToken(currentText);
-  const cleanPrefix = prefix.trimEnd();
-  if (!cleanPrefix) {
-    return `${selectedTag}, `;
-  }
-  return `${cleanPrefix} ${selectedTag}, `;
+export function applySelectedTagToPrompt(
+  currentText: string,
+  selectedTag: string,
+  cursorPos?: number
+): string {
+  return applySelectedTagAtCursor(currentText, selectedTag, cursorPos).text;
 }

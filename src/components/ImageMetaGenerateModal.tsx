@@ -127,10 +127,13 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
   const {
     focusedField: tagFocusField,
     setFocusedField: setTagFocusField,
+    cursorPos: tagCursorPos,
+    setCursorPos: setTagCursorPos,
+    syncCursor: syncTagCursor,
     handleFocus: handleTagFocus,
     handleBlur: handleTagBlur,
     markDropdownInteraction: markTagDropdownInteraction,
-  } = useTagInputFocus<'positive'>();
+  } = useTagInputFocus<'positive' | 'negative'>();
   const [negative, setNegative] = useState('');
   const [width, setWidth] = useState(832);
   const [height, setHeight] = useState(1216);
@@ -345,15 +348,23 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
               <textarea
                 rows={4}
                 value={positive}
-                onFocus={() => handleTagFocus('positive')}
+                onFocus={(e) => handleTagFocus('positive', e.currentTarget)}
                 onBlur={() => handleTagBlur('positive')}
-                onChange={(e) => setPositive(e.target.value)}
+                onClick={(e) => syncTagCursor(e.currentTarget)}
+                onKeyUp={(e) => syncTagCursor(e.currentTarget)}
+                onSelect={(e) => syncTagCursor(e.currentTarget)}
+                onChange={(e) => {
+                  syncTagCursor(e.currentTarget);
+                  setPositive(e.target.value);
+                }}
                 className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
               />
               <PromptTagAutocompleteDropdown
                 value={positive}
                 onChange={setPositive}
                 active={tagFocusField === 'positive'}
+                cursorPos={tagCursorPos}
+                onCursorAdvance={setTagCursorPos}
                 onInteract={markTagDropdownInteraction}
                 onClose={() => setTagFocusField(null)}
                 className="mt-1.5"
@@ -367,8 +378,26 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
               <textarea
                 rows={2}
                 value={negative}
-                onChange={(e) => setNegative(e.target.value)}
+                onFocus={(e) => handleTagFocus('negative', e.currentTarget)}
+                onBlur={() => handleTagBlur('negative')}
+                onClick={(e) => syncTagCursor(e.currentTarget)}
+                onKeyUp={(e) => syncTagCursor(e.currentTarget)}
+                onSelect={(e) => syncTagCursor(e.currentTarget)}
+                onChange={(e) => {
+                  syncTagCursor(e.currentTarget);
+                  setNegative(e.target.value);
+                }}
                 className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 leading-relaxed"
+              />
+              <PromptTagAutocompleteDropdown
+                value={negative}
+                onChange={setNegative}
+                active={tagFocusField === 'negative'}
+                cursorPos={tagCursorPos}
+                onCursorAdvance={setTagCursorPos}
+                onInteract={markTagDropdownInteraction}
+                onClose={() => setTagFocusField(null)}
+                className="mt-1.5"
               />
             </div>
           </div>

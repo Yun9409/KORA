@@ -107,6 +107,9 @@ const LocaleEmulatorView = lazy(() =>
 const AiCoreHubView = lazy(() =>
   import('./components/AiCoreHubView').then((m) => ({ default: m.AiCoreHubView }))
 );
+const PresetManagerView = lazy(() =>
+  import('./components/PresetManagerView').then((m) => ({ default: m.PresetManagerView }))
+);
 const AgentHubView = lazy(() =>
   import('./components/AgentHubView').then((m) => ({ default: m.AgentHubView }))
 );
@@ -317,6 +320,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   locale: '언어 복구',
   models: '설정',
   aicore: 'AI Core',
+  presets: '프리셋',
   agents: '에이전트',
   settings: '설정',
 };
@@ -1520,6 +1524,9 @@ export default function App() {
         case 'builtin_aicore':
           navigateToTab('aicore');
           return;
+        case 'builtin_presets':
+          navigateToTab('presets');
+          return;
         case 'builtin_agents':
           navigateToTab('agents');
           return;
@@ -2088,6 +2095,7 @@ export default function App() {
     locale: t('app.locale'),
     models: t('app.settings'),
     aicore: 'AI Core',
+    presets: t('app.presets'),
     agents: '에이전트',
     settings: t('app.settings'),
   };
@@ -2263,6 +2271,8 @@ export default function App() {
               models={models}
               settings={settings}
               cartridges={cartridges}
+              activePresetName={presets.find((p) => p.id === activePresetId)?.name}
+              presetCount={presets.length}
               isLaunching={homeLaunching}
               onUpdateSettings={updateSettings}
               onOpenApp={(app, origin, accent) =>
@@ -2635,6 +2645,25 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'presets' && (
+              <PresetManagerView
+                presets={presets}
+                activePresetId={activePresetId}
+                onSelectPreset={setActivePresetId}
+                onAddPreset={handleAddPreset}
+                onUpdatePreset={handleUpdatePreset}
+                onDeletePreset={(id) => {
+                  setPresets((prev) => {
+                    const next = prev.filter((x) => x.id !== id);
+                    if (activePresetId === id) setActivePresetId(next[0]?.id || '');
+                    return next;
+                  });
+                }}
+                settings={settings}
+                onUpdateSettings={updateSettings}
+              />
+            )}
+
             {activeTab === 'agents' && (
               <AgentHubView
                 settings={settings}
@@ -2698,18 +2727,6 @@ export default function App() {
                 onDeleteModel={(id) =>
                   setModels((prev) => prev.filter((x) => x.id !== id))
                 }
-                presets={presets}
-                activePresetId={activePresetId}
-                onSelectPreset={setActivePresetId}
-                onAddPreset={handleAddPreset}
-                onUpdatePreset={handleUpdatePreset}
-                onDeletePreset={(id) => {
-                  setPresets((prev) => {
-                    const next = prev.filter((x) => x.id !== id);
-                    if (activePresetId === id) setActivePresetId(next[0]?.id || '');
-                    return next;
-                  });
-                }}
                 personas={personas}
                 activePersonaId={activePersonaId}
                 onSelectPersona={setActivePersonaId}
@@ -2763,7 +2780,6 @@ export default function App() {
                 onOpenChat={() => navigateToTab('chat')}
                 onOpenImageStudio={() => navigateToTab('image')}
                 onOpenSdStudio={() => navigateToTab('sd_studio')}
-                onOpenAiCore={() => navigateToTab('aicore')}
                 wallpaperDataUrl={wallpaper.dataUrl}
                 wallpaperDim={wallpaper.dim}
                 onChangeWallpaper={handleChangeWallpaper}
@@ -2793,6 +2809,12 @@ export default function App() {
         cartridges={cartridges}
         theme={settings.theme}
         mlKitGenAi={settings.mlKitGenAi}
+        presetSummary={
+          (() => {
+            const active = presets.find((p) => p.id === activePresetId);
+            return active ? `활성: ${active.name} · ${presets.length}개` : `미사용 · 보유 ${presets.length}개`;
+          })()
+        }
         onClose={() => setDrawerOpen(false)}
         onSelectHome={() => navigateToTab('home')}
         onLaunchCartridge={(pack) => void handleLaunchCartridge(pack)}

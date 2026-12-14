@@ -1,0 +1,894 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  Copy,
+  Download,
+  FileText,
+  Layers,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+  Sliders,
+  SlidersHorizontal,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import type {
+  EngineSettings,
+  RisuPreset,
+  RisuPromptBlock,
+} from '../types/studio';
+import { parseRisuPresetFile } from '../utils/fileParsers';
+import { downloadBlobCrossPlatform } from '../utils/nativeFileDownload';
+import { resolveActivePreset } from '../utils/presetUtils';
+import { NumericInput } from './NumericInput';
+import { formatSamplingSummary, PresetSamplingEditor } from './PresetSamplingEditor';
+import {
+  PresetRegexControlList,
+  PresetToggleControlList,
+} from './PresetToggleControlList';
+
+interface PresetManagerViewProps {
+  presets: RisuPreset[];
+  activePresetId: string;
+  onSelectPreset: (id: string) => void;
+  onAddPreset: (preset: RisuPreset) => void;
+  onUpdatePreset: (preset: RisuPreset) => void;
+  onDeletePreset: (id: string) => void;
+  settings: EngineSettings;
+  onUpdateSettings: (patch: Partial<EngineSettings>) => void;
+}
+
+type PresetManagerTab = 'sampling' | 'blocks' | 'toggles' | 'regex' | 'rules';
+
+export const PresetManagerView: React.FC<PresetManagerViewProps> = ({
+  presets,
+  activePresetId,
+  onSelectPreset,
+  onAddPreset,
+  onUpdatePreset,
+  onDeletePreset,
+  settings,
+  onUpdateSettings,
+}) => {
+  const [activeTab, setActiveTab] = useState<PresetManagerTab>('sampling');
+  const [filterQuery, setFilterQuery] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activePreset = useMemo(
+    () => resolveActivePreset(presets, activePresetId),
+    [presets, activePresetId]
+  );
+
+  const interactiveToggleCount = useMemo(
+    () =>
+      (activePreset?.toggles || []).filter(
+        (t) => t.kind !== 'divider' && t.kind !== 'group' && t.kind !== 'caption'
+      ).length,
+    [activePreset]
+  );
+
+  const activeRegexCount = useMemo(
+    () => (activePreset?.regexScripts || []).filter((r) => r.enabled).length,
+    [activePreset]
+  );
+
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    setError(null);
+  };
+
+  const handleImportPreset = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const parsed = await parseRisuPresetFile(file);
+      onAddPreset(parsed);
+      onSelectPreset(parsed.id);
+      showNotice(`"${parsed.name}" 프리셋을 가져와 활성화했습니다.`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : '프리셋(.risup / JSON) 파일을 읽지 못했습니다.'
+      );
+      setNotice(null);
+    }
+  };
+
+  const handleCreatePreset = () => {
+    const fresh: RisuPreset = {
+      id: `preset-${Date.now()}`,
+      name: `사용자 프리셋 ${presets.length + 1}`,
+      sourceFormat: 'json',
+      description: '대화·그룹 채팅·캐릭터 공방 공용 프리셋',
+      systemTemplate: '',
+      postHistory: '',
+      toggles: [],
+      promptBlocks: [],
+      regexScripts: [],
+    };
+    onAddPreset(fresh);
+    onSelectPreset(fresh.id);
+    showNotice(`새 프리셋 "${fresh.name}"을 만들었습니다.`);
+  };
+
+  const handleDuplicatePreset = () => {
+    if (!activePreset) return;
+    const cloned: RisuPreset = {
+      ...activePreset,
+      id: `preset-${Date.now()}-copy`,
+      name: `${activePreset.name} (복제)`,
+      toggles: activePreset.toggles.map((t) => ({ ...t })),
+      toggleValues: activePreset.toggleValues ? { ...activePreset.toggleValues } : undefined,
+      promptBlocks: activePreset.promptBlocks?.map((b) => ({ ...b })),
+      regexScripts: activePreset.regexScripts.map((r) => ({ ...r })),
+      samplingOverrides: activePreset.samplingOverrides
+        ? { ...activePreset.samplingOverrides }
+        : undefined,
+      originalSamplingOverrides: activePreset.originalSamplingOverrides
+        ? { ...activePreset.originalSamplingOverrides }
+        : undefined,
+    };
+    onAddPreset(cloned);
+    onSelectPreset(cloned.id);
+    showNotice(`"${cloned.name}" 프리셋으로 복제했습니다.`);
+  };
+
+  const handleExportPresetJson = () => {
+    if (!activePreset) return;
+    const safeName = activePreset.name.replace(/[^\w\uAC00-\uD7A3.-]+/g, '_') || 'preset';
+    const blob = new Blob([JSON.stringify(activePreset, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    void downloadBlobCrossPlatform(blob, `${safeName}.json`);
+    showNotice(`"${activePreset.name}.json" 파일로 내보냈습니다.`);
+  };
+
+  const handleUpdateToggle = (
+    toggleId: string,
+    patch: Partial<RisuPreset['toggles'][number]>
+  ) => {
+    if (!activePreset) return;
+    const nextList = activePreset.toggles.map((item) =>
+      item.id === toggleId ? { ...item, ...patch } : item
+    );
+    const nextVals: Record<string, string> = {
+      ...(activePreset.toggleValues || {}),
+    };
+    const changed = nextList.find((item) => item.id === toggleId);
+    if (changed) {
+      if (
+        changed.kind === 'select' ||
+        changed.kind === 'text' ||
+        changed.kind === 'number'
+      ) {
+        nextVals[changed.key] = changed.value ?? '0';
+      } else {
+        nextVals[changed.key] = changed.enabled ? '1' : '0';
+      }
+    }
+    let nextBlocks = activePreset.promptBlocks;
+    if (changed && Array.isArray(activePreset.promptBlocks)) {
+      const targetBlockId = changed.promptBlockId;
+      const targetLabel = changed.label;
+      const canMatchByLabel = !activePreset.customToggleSpec;
+      nextBlocks = activePreset.promptBlocks.map((b) => {
+        if (targetBlockId && b.id === targetBlockId) {
+          return { ...b, enabled: Boolean(changed.enabled) };
+        }
+        if (!targetBlockId && canMatchByLabel && b.name === targetLabel) {
+          return { ...b, enabled: Boolean(changed.enabled) };
+        }
+        return b;
+      });
+    }
+    onUpdatePreset({
+      ...activePreset,
+      toggles: nextList,
+      toggleValues: nextVals,
+      ...(nextBlocks ? { promptBlocks: nextBlocks } : {}),
+    });
+  };
+
+  const handleSyncBlockEnabled = (block: RisuPromptBlock, nextEnabled: boolean) => {
+    if (!activePreset) return;
+    const blocks = activePreset.promptBlocks || [];
+    const nextBlocks = blocks.map((b) =>
+      b.id === block.id ? { ...b, enabled: nextEnabled } : b
+    );
+    const nextVals = { ...(activePreset.toggleValues || {}) };
+    const canMatchByLabel = !activePreset.customToggleSpec;
+    const nextToggles = (activePreset.toggles || []).map((t) => {
+      const match =
+        t.promptBlockId === block.id ||
+        (!t.promptBlockId && canMatchByLabel && t.label === block.name);
+      if (match) {
+        nextVals[t.key] = nextEnabled ? '1' : '0';
+        return { ...t, enabled: nextEnabled };
+      }
+      return t;
+    });
+    onUpdatePreset({
+      ...activePreset,
+      promptBlocks: nextBlocks,
+      toggles: nextToggles,
+      toggleValues: nextVals,
+    });
+  };
+
+  const handleMoveBlock = (index: number, delta: -1 | 1) => {
+    if (!activePreset?.promptBlocks) return;
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= activePreset.promptBlocks.length) return;
+    const copy = [...activePreset.promptBlocks];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(nextIdx, 0, moved);
+    onUpdatePreset({ ...activePreset, promptBlocks: copy });
+  };
+
+  const handleAddPromptBlock = () => {
+    if (!activePreset) return;
+    const prev = activePreset.promptBlocks || [];
+    const nextBlock: RisuPromptBlock = {
+      id: `block-${Date.now()}`,
+      name: `프롬프트 블록 ${prev.length + 1}`,
+      role: 'system',
+      type: 'plain',
+      content: '',
+      enabled: true,
+    };
+    onUpdatePreset({
+      ...activePreset,
+      promptBlocks: [...prev, nextBlock],
+    });
+  };
+
+  const handleApplySamplingGlobally = () => {
+    const ov = activePreset?.samplingOverrides;
+    if (!ov) return;
+    onUpdateSettings({
+      ...(ov.temperature !== undefined ? { temperature: ov.temperature } : {}),
+      ...(ov.topP !== undefined ? { topP: ov.topP } : {}),
+      ...(ov.topK !== undefined ? { topK: ov.topK } : {}),
+      ...(ov.minP !== undefined ? { minP: ov.minP } : {}),
+      ...(ov.repeatPenalty !== undefined && ov.repeatPenalty > 0
+        ? { repeatPenalty: ov.repeatPenalty }
+        : {}),
+      ...(ov.frequencyPenalty !== undefined
+        ? { frequencyPenalty: ov.frequencyPenalty }
+        : {}),
+      ...(ov.presencePenalty !== undefined
+        ? { presencePenalty: ov.presencePenalty }
+        : {}),
+      ...(ov.maxTokens !== undefined ? { maxTokens: ov.maxTokens } : {}),
+    });
+    showNotice('프리셋 샘플링 값을 전역 샘플링 설정에 반영했습니다.');
+  };
+
+  return (
+    <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-4 pb-12 space-y-5">
+        {/* Header Card */}
+        <section className="kora-surface rounded-3xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div
+                className="w-11 h-11 rounded-2xl flex items-center justify-center text-white shrink-0"
+                style={{ backgroundColor: '#0D9488' }}
+              >
+                <SlidersHorizontal className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                    프리셋 스튜디오
+                  </h1>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                      activePreset
+                        ? 'bg-teal-500/15 text-teal-600 dark:text-teal-300'
+                        : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {activePreset
+                      ? `활성: ${activePreset.name}`
+                      : `사용 안 함 · 보유 ${presets.length}개`}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  1:1 채팅 · 그룹 채팅 · 캐릭터 공방에 공용 적용되는 프롬프트 블록, 샘플링, 정규식, 출력 규칙을 통합 관리합니다.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".risup,.risupreset,.json"
+            onChange={(e) => void handleImportPreset(e)}
+            className="hidden"
+          />
+
+          {/* Selector + CRUD toolbar */}
+          <div className="space-y-2.5">
+            <select
+              value={activePreset?.id || ''}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                onSelectPreset(nextId);
+                showNotice(
+                  nextId
+                    ? '활성 프리셋을 변경했습니다.'
+                    : '프리셋 적용을 해제했습니다 (컨텍스트 절약).'
+                );
+              }}
+              aria-label="활성 프리셋 선택"
+              className="kora-input w-full h-11 px-3 rounded-xl text-sm text-slate-900 dark:text-slate-100"
+            >
+              <option value="">프리셋 사용 안 함 (끄기 · 컨텍스트 절약)</option>
+              {presets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.sourceFormat})
+                </option>
+              ))}
+            </select>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                .risup / JSON 가져오기
+              </button>
+              <button
+                type="button"
+                onClick={handleCreatePreset}
+                className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                새로 만들기
+              </button>
+              {activePreset && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDuplicatePreset}
+                    className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    복제
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportPresetJson}
+                    className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    JSON 내보내기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectPreset('');
+                      showNotice('프리셋 적용을 껐습니다.');
+                    }}
+                    className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-amber-600 dark:text-amber-300"
+                  >
+                    끄기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeletePreset(activePreset.id);
+                      showNotice(`"${activePreset.name}" 프리셋을 삭제했습니다.`);
+                    }}
+                    className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-rose-500 flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    삭제
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {notice && (
+            <div className="px-3.5 py-2 rounded-xl bg-emerald-500/12 border border-emerald-500/25 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{notice}</span>
+            </div>
+          )}
+          {error && (
+            <div className="px-3.5 py-2 rounded-xl bg-rose-500/12 border border-rose-500/25 text-xs text-rose-600 dark:text-rose-300">
+              {error}
+            </div>
+          )}
+        </section>
+
+        {/* Global Context & Sampling Card (Always accessible even when preset is off) */}
+        <section className="kora-surface rounded-3xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                컨텍스트 한도 · 전역 출력 길이
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                현재 컨텍스트 {settings.contextSize.toLocaleString()} 토큰 · 최대 출력{' '}
+                {settings.maxTokens.toLocaleString()} 토큰
+              </p>
+            </div>
+            {activePreset?.samplingOverrides && (
+              <button
+                type="button"
+                onClick={handleApplySamplingGlobally}
+                className="kora-btn-glass h-9 px-3 rounded-xl border-[#3B9EFF]/40 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                프리셋 샘플링 전역 반영
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="kora-glass-tile rounded-xl p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  컨텍스트 한도 (Context Size)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  1024 ~ 131072 토큰
+                </p>
+              </div>
+              <NumericInput
+                value={settings.contextSize}
+                min={1024}
+                max={131072}
+                onChange={(val) => onUpdateSettings({ contextSize: val })}
+                className="kora-input w-24 h-9 px-2.5 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div className="kora-glass-tile rounded-xl p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  기본 최대 출력 토큰 (Max Tokens)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  64 ~ 32768 토큰
+                </p>
+              </div>
+              <NumericInput
+                value={settings.maxTokens}
+                min={64}
+                max={32768}
+                onChange={(val) => onUpdateSettings({ maxTokens: val })}
+                className="kora-input w-24 h-9 px-2.5 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Active Preset Detail Workspace */}
+        {!activePreset ? (
+          <section className="kora-surface rounded-3xl p-6 text-center space-y-2">
+            <Sliders className="w-7 h-7 mx-auto text-slate-400" />
+            <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+              선택된 활성 프리셋이 없습니다
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              위 드롭다운에서 프리셋을 고르거나 `.risup` / JSON 파일을 가져와 세부 편집을 시작하세요.
+            </p>
+          </section>
+        ) : (
+          <section className="kora-surface rounded-3xl overflow-hidden">
+            {/* Preset Title + Subtabs */}
+            <div className="p-4 sm:p-5 space-y-3 border-b border-slate-200/70 dark:border-white/[0.08]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    프리셋 이름
+                  </label>
+                  <input
+                    type="text"
+                    value={activePreset.name}
+                    onChange={(e) =>
+                      onUpdatePreset({ ...activePreset, name: e.target.value })
+                    }
+                    className="kora-input w-full h-10 px-3 rounded-xl text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    요약 정보
+                  </label>
+                  <div className="kora-glass-tile h-10 px-3 rounded-xl flex items-center text-[11.5px] font-mono text-slate-600 dark:text-slate-300 truncate">
+                    {activePreset.samplingOverrides
+                      ? formatSamplingSummary(activePreset.samplingOverrides)
+                      : `블록 ${(activePreset.promptBlocks || []).length}개 · 토글 ${interactiveToggleCount}개 · 정규식 ${activeRegexCount}개`}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
+                {(
+                  [
+                    { id: 'sampling', label: '샘플링', icon: Sliders },
+                    {
+                      id: 'blocks',
+                      label: `프롬프트 블록 (${(activePreset.promptBlocks || []).length})`,
+                      icon: Layers,
+                    },
+                    {
+                      id: 'toggles',
+                      label: `토글 (${interactiveToggleCount})`,
+                      icon: CheckCircle2,
+                    },
+                    {
+                      id: 'regex',
+                      label: `정규식 (${activeRegexCount}/${(activePreset.regexScripts || []).length})`,
+                      icon: FileText,
+                    },
+                    { id: 'rules', label: '템플릿 · 출력 규칙', icon: ShieldCheck },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const selected = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                        selected
+                          ? 'bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF] border border-[#3B9EFF]/40'
+                          : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4">
+              {(activeTab === 'toggles' || activeTab === 'regex') && (
+                <input
+                  type="text"
+                  value={filterQuery}
+                  onChange={(e) => setFilterQuery(e.target.value)}
+                  placeholder="이름, 옵션, 정규식 패턴, 키로 필터링..."
+                  className="kora-input w-full h-10 px-3.5 rounded-xl text-xs text-slate-900 dark:text-slate-100"
+                />
+              )}
+
+              {activeTab === 'sampling' && (
+                <PresetSamplingEditor
+                  preset={activePreset}
+                  settings={settings}
+                  onUpdatePreset={onUpdatePreset}
+                  defaultExpanded
+                  onNotice={showNotice}
+                />
+              )}
+
+              {activeTab === 'blocks' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      블록 순서·활성 여부·역할·내용을 편집합니다. (동일 이름/ID 토글과 자동 동기화)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleAddPromptBlock}
+                      className="kora-btn-primary h-8 px-3 rounded-xl text-xs font-semibold flex items-center gap-1 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      블록 추가
+                    </button>
+                  </div>
+
+                  {(activePreset.promptBlocks || []).length === 0 ? (
+                    <div className="kora-glass-tile rounded-xl p-4 text-xs text-slate-500 dark:text-slate-400 text-center">
+                      등록된 프롬프트 블록이 없습니다. [블록 추가]로 직접 구성해 보세요.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {(activePreset.promptBlocks || []).map((block, idx) => (
+                        <div
+                          key={block.id}
+                          className="kora-glass-tile rounded-2xl p-3 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-md bg-slate-900/[0.06] dark:bg-white/[0.08] text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
+                              #{idx + 1}
+                            </span>
+                            <input
+                              type="text"
+                              value={block.name}
+                              onChange={(e) => {
+                                const nextBlocks = (activePreset.promptBlocks || []).map((b) =>
+                                  b.id === block.id ? { ...b, name: e.target.value } : b
+                                );
+                                onUpdatePreset({ ...activePreset, promptBlocks: nextBlocks });
+                              }}
+                              className="kora-input flex-1 min-w-[140px] h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-900 dark:text-white"
+                            />
+                            <select
+                              value={block.role || 'system'}
+                              onChange={(e) => {
+                                const nextBlocks = (activePreset.promptBlocks || []).map((b) =>
+                                  b.id === block.id ? { ...b, role: e.target.value } : b
+                                );
+                                onUpdatePreset({ ...activePreset, promptBlocks: nextBlocks });
+                              }}
+                              aria-label="블록 역할"
+                              className="kora-input h-8 px-2 rounded-lg text-xs font-mono text-slate-800 dark:text-slate-100"
+                            >
+                              <option value="system">system</option>
+                              <option value="user">user</option>
+                              <option value="assistant">assistant</option>
+                            </select>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => handleMoveBlock(idx, -1)}
+                                className="kora-btn-glass h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 disabled:opacity-30"
+                                aria-label="위로 이동"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === (activePreset.promptBlocks || []).length - 1}
+                                onClick={() => handleMoveBlock(idx, 1)}
+                                className="kora-btn-glass h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 disabled:opacity-30"
+                                aria-label="아래로 이동"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={block.enabled}
+                                data-checked={block.enabled ? 'true' : 'false'}
+                                onClick={() => handleSyncBlockEnabled(block, !block.enabled)}
+                                className="kora-toggle shrink-0"
+                                aria-label={`${block.name} 활성화`}
+                              >
+                                <span
+                                  className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                    block.enabled ? 'translate-x-5' : 'translate-x-1'
+                                  }`}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextBlocks = (activePreset.promptBlocks || []).filter(
+                                    (b) => b.id !== block.id
+                                  );
+                                  onUpdatePreset({ ...activePreset, promptBlocks: nextBlocks });
+                                }}
+                                className="h-8 w-8 rounded-lg text-slate-400 hover:text-rose-500 flex items-center justify-center"
+                                aria-label="블록 삭제"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <textarea
+                            rows={3}
+                            value={block.content}
+                            onChange={(e) => {
+                              const nextBlocks = (activePreset.promptBlocks || []).map((b) =>
+                                b.id === block.id ? { ...b, content: e.target.value } : b
+                              );
+                              onUpdatePreset({ ...activePreset, promptBlocks: nextBlocks });
+                            }}
+                            placeholder="프롬프트 블록 본문..."
+                            className="kora-input w-full p-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTab === 'toggles' && (
+                <PresetToggleControlList
+                  toggles={activePreset.toggles || []}
+                  filterQuery={filterQuery}
+                  onUpdateToggle={handleUpdateToggle}
+                />
+              )}
+
+              {activeTab === 'regex' && (
+                <PresetRegexControlList
+                  scripts={activePreset.regexScripts || []}
+                  filterQuery={filterQuery}
+                  onToggleScript={(scriptId) =>
+                    onUpdatePreset({
+                      ...activePreset,
+                      regexScripts: (activePreset.regexScripts || []).map((r) =>
+                        r.id === scriptId ? { ...r, enabled: !r.enabled } : r
+                      ),
+                    })
+                  }
+                />
+              )}
+
+              {activeTab === 'rules' && (
+                <div className="space-y-4">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      시스템 템플릿 (System Prompt)
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={activePreset.systemTemplate}
+                      onChange={(e) => {
+                        const nextTpl = e.target.value;
+                        const nextBlocks = Array.isArray(activePreset.promptBlocks)
+                          ? (() => {
+                              let replaced = false;
+                              return activePreset.promptBlocks.map((b) => {
+                                if (
+                                  !replaced &&
+                                  (b.content.trim() ===
+                                    (activePreset.systemTemplate || '').trim() ||
+                                    b.type === 'plain' ||
+                                    b.type === 'main')
+                                ) {
+                                  replaced = true;
+                                  return { ...b, content: nextTpl };
+                                }
+                                return b;
+                              });
+                            })()
+                          : undefined;
+                        onUpdatePreset({
+                          ...activePreset,
+                          systemTemplate: nextTpl,
+                          ...(nextBlocks ? { promptBlocks: nextBlocks } : {}),
+                        });
+                      }}
+                      placeholder="비워두면 프리셋 프롬프트 블록이나 기본 지침을 사용합니다."
+                      className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      글로벌 노트 · 포스트 히스토리 (Post-History)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={activePreset.postHistory}
+                      onChange={(e) =>
+                        onUpdatePreset({
+                          ...activePreset,
+                          postHistory: e.target.value,
+                        })
+                      }
+                      placeholder="대화 및 생성 지시 끝에 덧붙일 공통 규칙을 입력하세요."
+                      className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
+                    />
+                  </div>
+
+                  {/* Global Output & Formatting Rules */}
+                  <div className="pt-2 space-y-2 border-t border-slate-200/70 dark:border-white/[0.08]">
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      공통 출력 규칙 (전역 채팅 적용)
+                    </p>
+
+                    <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          USER 사칭 방지 지시 자동 주입
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          AI가 사용자의 행동·대사를 대신 서술하지 않도록 시스템 지침을 추가합니다
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.preventUserImpersonation !== false}
+                        data-checked={settings.preventUserImpersonation !== false ? 'true' : 'false'}
+                        onClick={() =>
+                          onUpdateSettings({
+                            preventUserImpersonation: settings.preventUserImpersonation === false,
+                          })
+                        }
+                        className="kora-toggle shrink-0"
+                      >
+                        <span
+                          className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                            settings.preventUserImpersonation !== false
+                              ? 'translate-x-5'
+                              : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          Risu 카드 커스텀 HTML/CSS 출력 서식
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          상태창·정규식 HTML 템플릿을 말풍선 안에 렌더링합니다
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.renderRisuCustomUi}
+                        data-checked={settings.renderRisuCustomUi ? 'true' : 'false'}
+                        onClick={() =>
+                          onUpdateSettings({
+                            renderRisuCustomUi: !settings.renderRisuCustomUi,
+                          })
+                        }
+                        className="kora-toggle shrink-0"
+                      >
+                        <span
+                          className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                            settings.renderRisuCustomUi ? 'translate-x-5' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          추론 과정(Thinking) 활성화
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          추론 지원 모델에서 `&lt;think&gt;` 사고 과정을 생성합니다
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.enableThinking !== false}
+                        data-checked={settings.enableThinking !== false ? 'true' : 'false'}
+                        onClick={() =>
+                          onUpdateSettings({
+                            enableThinking: settings.enableThinking === false,
+                          })
+                        }
+                        className="kora-toggle shrink-0"
+                      >
+                        <span
+                          className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                            settings.enableThinking !== false ? 'translate-x-5' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+};

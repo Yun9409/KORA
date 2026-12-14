@@ -35,6 +35,7 @@ import {
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
 import { extractImageMetadataFromDataUrl } from '../utils/imageMetadataExtractor';
+import { PromptTagAutocompleteDropdown, useTagInputFocus } from './TagAutocompletePanel';
 import {
   clearAllGalleryItemsCompletely,
   computeDataUrlFingerprint,
@@ -376,6 +377,16 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const [remixNegativeDraft, setRemixNegativeDraft] = useState('');
   const [remixSeedDraft, setRemixSeedDraft] = useState('');
   const remixAbortRef = useRef<AbortController | null>(null);
+  const {
+    focusedField: tagFocusField,
+    setFocusedField: setTagFocusField,
+    cursorPos: tagCursorPos,
+    setCursorPos: setTagCursorPos,
+    syncCursor: syncTagCursor,
+    handleFocus: handleTagFocus,
+    handleBlur: handleTagBlur,
+    markDropdownInteraction: markTagDropdownInteraction,
+  } = useTagInputFocus<'remixPositive' | 'remixNegative'>();
 
   // Multi-select state (entered by long-pressing any gallery item)
   const [selectionMode, setSelectionMode] = useState(false);
@@ -1907,9 +1918,26 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                           <textarea
                             rows={4}
                             value={remixPositiveDraft}
-                            onChange={(e) => setRemixPositiveDraft(e.target.value)}
+                            onFocus={(e) => handleTagFocus('remixPositive', e.currentTarget)}
+                            onBlur={() => handleTagBlur('remixPositive')}
+                            onClick={(e) => syncTagCursor(e.currentTarget)}
+                            onKeyUp={(e) => syncTagCursor(e.currentTarget)}
+                            onSelect={(e) => syncTagCursor(e.currentTarget)}
+                            onChange={(e) => {
+                              syncTagCursor(e.currentTarget);
+                              setRemixPositiveDraft(e.target.value);
+                            }}
                             placeholder="긍정 프롬프트를 수정하세요"
                             className="w-full rounded-xl bg-white/80 dark:bg-black/30 border border-slate-200/80 dark:border-white/[0.1] p-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#3B9EFF]/60 resize-y"
+                          />
+                          <PromptTagAutocompleteDropdown
+                            value={remixPositiveDraft}
+                            onChange={setRemixPositiveDraft}
+                            active={tagFocusField === 'remixPositive'}
+                            cursorPos={tagCursorPos}
+                            onCursorAdvance={setTagCursorPos}
+                            onInteract={markTagDropdownInteraction}
+                            onClose={() => setTagFocusField(null)}
                           />
                         </div>
                         <div className="space-y-1">
@@ -1919,9 +1947,26 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                           <textarea
                             rows={2}
                             value={remixNegativeDraft}
-                            onChange={(e) => setRemixNegativeDraft(e.target.value)}
+                            onFocus={(e) => handleTagFocus('remixNegative', e.currentTarget)}
+                            onBlur={() => handleTagBlur('remixNegative')}
+                            onClick={(e) => syncTagCursor(e.currentTarget)}
+                            onKeyUp={(e) => syncTagCursor(e.currentTarget)}
+                            onSelect={(e) => syncTagCursor(e.currentTarget)}
+                            onChange={(e) => {
+                              syncTagCursor(e.currentTarget);
+                              setRemixNegativeDraft(e.target.value);
+                            }}
                             placeholder="부정 프롬프트 (선택)"
                             className="w-full rounded-xl bg-white/80 dark:bg-black/30 border border-slate-200/80 dark:border-white/[0.1] p-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#3B9EFF]/60 resize-y"
+                          />
+                          <PromptTagAutocompleteDropdown
+                            value={remixNegativeDraft}
+                            onChange={setRemixNegativeDraft}
+                            active={tagFocusField === 'remixNegative'}
+                            cursorPos={tagCursorPos}
+                            onCursorAdvance={setTagCursorPos}
+                            onInteract={markTagDropdownInteraction}
+                            onClose={() => setTagFocusField(null)}
                           />
                         </div>
                         <div className="space-y-1">

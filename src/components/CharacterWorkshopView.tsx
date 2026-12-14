@@ -663,10 +663,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const {
     focusedField: tagFocusField,
     setFocusedField: setTagFocusField,
+    cursorPos: tagCursorPos,
+    setCursorPos: setTagCursorPos,
+    syncCursor: syncTagCursor,
     handleFocus: handleTagFocus,
     handleBlur: handleTagBlur,
     markDropdownInteraction: markTagDropdownInteraction,
-  } = useTagInputFocus<'appearance' | 'composed'>();
+  } = useTagInputFocus<string>();
   const [lastVisualComposition, setLastVisualComposition] =
     useState<WorkshopImagePromptResult | null>(null);
   const [generatingWorkshopImg, setGeneratingWorkshopImg] = useState(false);
@@ -3825,9 +3828,15 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 </label>
                 <textarea
                   value={activeChar.visualAppearance || ''}
-                  onFocus={() => handleTagFocus('appearance')}
+                  onFocus={(e) => handleTagFocus('appearance', e.currentTarget)}
                   onBlur={() => handleTagBlur('appearance')}
-                  onChange={(e) => updateCharField({ visualAppearance: e.target.value })}
+                  onClick={(e) => syncTagCursor(e.currentTarget)}
+                  onKeyUp={(e) => syncTagCursor(e.currentTarget)}
+                  onSelect={(e) => syncTagCursor(e.currentTarget)}
+                  onChange={(e) => {
+                    syncTagCursor(e.currentTarget);
+                    updateCharField({ visualAppearance: e.target.value });
+                  }}
                   rows={3}
                   placeholder="예: silver long hair, crimson eyes, slender build, calm expression (영문/태그 권장)"
                   className="kora-input w-full rounded-xl p-3 text-sm text-slate-900 dark:text-slate-100"
@@ -3836,6 +3845,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   value={activeChar.visualAppearance || ''}
                   onChange={(next) => updateCharField({ visualAppearance: next })}
                   active={tagFocusField === 'appearance'}
+                  cursorPos={tagCursorPos}
+                  onCursorAdvance={setTagCursorPos}
                   onInteract={markTagDropdownInteraction}
                   onClose={() => setTagFocusField(null)}
                 />
@@ -3936,7 +3947,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                           </div>
                           <textarea
                             value={outfit.prompt}
+                            onFocus={(e) => handleTagFocus(`outfit-${outfit.id}`, e.currentTarget)}
+                            onBlur={() => handleTagBlur(`outfit-${outfit.id}`)}
+                            onClick={(e) => syncTagCursor(e.currentTarget)}
+                            onKeyUp={(e) => syncTagCursor(e.currentTarget)}
+                            onSelect={(e) => syncTagCursor(e.currentTarget)}
                             onChange={(e) => {
+                              syncTagCursor(e.currentTarget);
                               const next = [...(activeChar.visualOutfits || [])];
                               next[idx] = { ...outfit, prompt: e.target.value };
                               updateCharField({ visualOutfits: next });
@@ -3944,6 +3961,19 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                             rows={2}
                             placeholder="의상 프롬프트 / 태그 (예: navy blazer, pleated skirt, white ribbon)"
                             className="kora-input w-full rounded-xl p-2.5 text-xs text-slate-900 dark:text-slate-100"
+                          />
+                          <PromptTagAutocompleteDropdown
+                            value={outfit.prompt}
+                            onChange={(nextPrompt) => {
+                              const next = [...(activeChar.visualOutfits || [])];
+                              next[idx] = { ...outfit, prompt: nextPrompt };
+                              updateCharField({ visualOutfits: next });
+                            }}
+                            active={tagFocusField === `outfit-${outfit.id}`}
+                            cursorPos={tagCursorPos}
+                            onCursorAdvance={setTagCursorPos}
+                            onInteract={markTagDropdownInteraction}
+                            onClose={() => setTagFocusField(null)}
                           />
                         </div>
                       );
@@ -4245,9 +4275,15 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <textarea
                     rows={3}
                     value={composedImagePrompt}
-                    onFocus={() => handleTagFocus('composed')}
+                    onFocus={(e) => handleTagFocus('composed', e.currentTarget)}
                     onBlur={() => handleTagBlur('composed')}
-                    onChange={(e) => setComposedImagePrompt(e.target.value)}
+                    onClick={(e) => syncTagCursor(e.currentTarget)}
+                    onKeyUp={(e) => syncTagCursor(e.currentTarget)}
+                    onSelect={(e) => syncTagCursor(e.currentTarget)}
+                    onChange={(e) => {
+                      syncTagCursor(e.currentTarget);
+                      setComposedImagePrompt(e.target.value);
+                    }}
                     placeholder="[RAG 프롬프트 조합]을 누르거나 한글 장면 초안을 입력한 뒤 [AI 다듬기 & 영문 번역]을 눌러 보세요."
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
                   />
@@ -4255,6 +4291,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     value={composedImagePrompt}
                     onChange={setComposedImagePrompt}
                     active={tagFocusField === 'composed'}
+                    cursorPos={tagCursorPos}
+                    onCursorAdvance={setTagCursorPos}
                     onInteract={markTagDropdownInteraction}
                     onClose={() => setTagFocusField(null)}
                   />

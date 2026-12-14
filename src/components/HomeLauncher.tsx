@@ -37,6 +37,8 @@ interface HomeLauncherProps {
   models: LocalModel[];
   settings: EngineSettings;
   cartridges: KoraCartridge[];
+  activePresetName?: string;
+  presetCount?: number;
   isLaunching?: boolean;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenApp: (app: AppTab, origin?: LaunchOrigin, accent?: string) => void;
@@ -61,6 +63,8 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
   models,
   settings,
   cartridges,
+  activePresetName,
+  presetCount = 0,
   isLaunching = false,
   onOpenApp,
   onLaunchCartridge,
@@ -341,7 +345,14 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-3.5">
               {otherMountedCartridges.map((pack, idx) => {
                 const badge = getWorkspaceBadgeMeta(pack.kind, pack.accent);
-                const metaLabel = pack.kind === 'builtin_aicore' ? aiCoreMetaText : badge.meta;
+                const metaLabel =
+                  pack.kind === 'builtin_aicore'
+                    ? aiCoreMetaText
+                    : pack.kind === 'builtin_presets'
+                      ? activePresetName
+                        ? `활성: ${activePresetName} · ${presetCount}개`
+                        : `미사용 · 보유 ${presetCount}개`
+                      : badge.meta;
                 return (
                   <motion.div
                     key={pack.id}
@@ -363,9 +374,9 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                         className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center text-white shrink-0 overflow-hidden"
                         style={{ backgroundColor: badge.bg }}
                       >
-                        {pack.iconDataUrl || pack.iconAssetUrl ? (
+                        {pack.iconDataUrl ? (
                           <img
-                            src={pack.iconDataUrl || pack.iconAssetUrl}
+                            src={pack.iconDataUrl}
                             alt=""
                             className="w-full h-full object-cover rounded-2xl"
                           />

@@ -35,6 +35,7 @@ import type {
   EmbeddedNightmareSharedFile,
   SdVaultFileEntry,
 } from '../utils/nativeBridge';
+import { validateSdApiBodyTemplate } from '../utils/imageBackends';
 import {
   autoPairFamilyEncodersAndVae,
   createSdModelConfig,
@@ -379,17 +380,12 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   const handleSaveNewApiPreset = () => {
     const cleanPresetName = newApiPresetName.trim();
     if (!cleanPresetName || !addApiBodyTemplate.trim()) return;
-    try {
-      JSON.parse(
-        addApiBodyTemplate
-          .replace(/"\{\{(width|height|steps|cfg_scale|seed)\}\}"/g, '0')
-          .replace(/\{\{(prompt|negative_prompt|model)\}\}/g, 'x')
-      );
-      setApiTemplateError(null);
-    } catch {
-      setApiTemplateError('유효한 JSON 형식의 본문 템플릿을 입력해 주세요.');
+    const check = validateSdApiBodyTemplate(addApiBodyTemplate);
+    if (!check.ok) {
+      setApiTemplateError(check.error || '유효한 JSON 형식의 본문 템플릿을 입력해 주세요.');
       return;
     }
+    setApiTemplateError(null);
     const createdPreset: SdApiBodyTemplatePreset = {
       id: `sd-tpl-${Date.now()}`,
       name: cleanPresetName,
@@ -415,17 +411,12 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
     const cleanName = addName.trim() || addApiModelName.trim() || addPath.trim();
     if (!cleanName) return;
     if (addKind === 'api' && addApiBodyTemplate.trim()) {
-      try {
-        JSON.parse(
-          addApiBodyTemplate
-            .replace(/"\{\{(width|height|steps|cfg_scale|seed)\}\}"/g, '0')
-            .replace(/\{\{(prompt|negative_prompt|model)\}\}/g, 'x')
-        );
-        setApiTemplateError(null);
-      } catch {
-        setApiTemplateError('본문 템플릿 JSON 문법을 확인해 주세요.');
+      const check = validateSdApiBodyTemplate(addApiBodyTemplate);
+      if (!check.ok) {
+        setApiTemplateError(check.error || '본문 템플릿 JSON 문법을 확인해 주세요.');
         return;
       }
+      setApiTemplateError(null);
     }
     const extraTags = addTagsText
       .split(',')
@@ -465,8 +456,6 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
     setShowAddForm(false);
     onClose();
   };
-
-  const sharedModelFiles = nightmareSharedFiles.filter((f) => f.kind === 'model');
 
   return (
     <div

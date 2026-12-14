@@ -54,6 +54,18 @@ export const CartridgeIcon: React.FC<CartridgeIconProps> = ({
         </svg>
       );
 
+    case 'sliders':
+      // Presets: Precision tuning sliders
+      return (
+        <svg {...shared}>
+          <rect x="3.5" y="4.5" width="17" height="15" rx="4" fill="currentColor" fillOpacity="0.16" stroke="none" />
+          <path d="M4 7.5h10M18 7.5h2M4 12h4M12 12h8M4 16.5h12M20 16.5h0" />
+          <circle cx="16" cy="7.5" r="2" fill="currentColor" fillOpacity="0.22" />
+          <circle cx="10" cy="12" r="2" fill="currentColor" fillOpacity="0.22" />
+          <circle cx="18" cy="16.5" r="2" fill="currentColor" fillOpacity="0.22" />
+        </svg>
+      );
+
     case 'bot':
       // Custom Agents & Skills Hub: Modular agent emblem with neural nodes
       return (

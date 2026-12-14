@@ -3076,7 +3076,30 @@ async function generateViaNightmare(
   }
 }
 
-function buildTemplatedApiPayload(
+const NUMERIC_TEMPLATE_VAR_RE = /^\{\{\s*(width|height|steps|cfg_scale|seed)\s*\}\}$/;
+
+export function validateSdApiBodyTemplate(templateJson: string): {
+  ok: boolean;
+  error?: string;
+} {
+  const trimmed = templateJson.trim();
+  if (!trimmed) return { ok: true };
+  try {
+    const prepped = trimmed
+      .replace(/"\{\{\s*(width|height|steps|cfg_scale|seed)\s*\}\}"/g, '0')
+      .replace(/\{\{\s*(width|height|steps|cfg_scale|seed)\s*\}\}/g, '0')
+      .replace(/\{\{\s*(prompt|negative_prompt|model)\s*\}\}/g, 'x');
+    const parsed = JSON.parse(prepped);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: '최상위 JSON 객체({...}) 형태여야 합니다.' };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: '유효한 JSON 형식의 본문 템플릿을 입력해 주세요.' };
+  }
+}
+
+export function buildTemplatedApiPayload(
   templateJson: string,
   vars: {
     prompt: string;
@@ -3089,22 +3112,33 @@ function buildTemplatedApiPayload(
     model: string;
   }
 ): Record<string, unknown> {
+  const numericByKey: Record<string, number> = {
+    width: vars.width,
+    height: vars.height,
+    steps: vars.steps,
+    cfg_scale: vars.cfgScale,
+    seed: vars.seed,
+  };
+  // Allow unquoted numeric placeholders like `"width": {{width}}` alongside quoted `"width": "{{width}}"`
+  const preppedJson = templateJson.replace(
+    /(:\s*)\{\{\s*(width|height|steps|cfg_scale|seed)\s*\}\}/g,
+    (_m, prefix: string, key: string) => `${prefix}${numericByKey[key] ?? 0}`
+  );
   const replaceDeep = (node: unknown): unknown => {
     if (typeof node === 'string') {
-      if (node === '{{width}}') return vars.width;
-      if (node === '{{height}}') return vars.height;
-      if (node === '{{steps}}') return vars.steps;
-      if (node === '{{cfg_scale}}') return vars.cfgScale;
-      if (node === '{{seed}}') return vars.seed;
+      const exactNum = NUMERIC_TEMPLATE_VAR_RE.exec(node.trim());
+      if (exactNum) {
+        return numericByKey[exactNum[1]] ?? 0;
+      }
       return node
-        .replace(/\{\{prompt\}\}/g, vars.prompt)
-        .replace(/\{\{negative_prompt\}\}/g, vars.negativePrompt)
-        .replace(/\{\{width\}\}/g, String(vars.width))
-        .replace(/\{\{height\}\}/g, String(vars.height))
-        .replace(/\{\{steps\}\}/g, String(vars.steps))
-        .replace(/\{\{cfg_scale\}\}/g, String(vars.cfgScale))
-        .replace(/\{\{seed\}\}/g, String(vars.seed))
-        .replace(/\{\{model\}\}/g, vars.model);
+        .replace(/\{\{\s*prompt\s*\}\}/g, vars.prompt)
+        .replace(/\{\{\s*negative_prompt\s*\}\}/g, vars.negativePrompt)
+        .replace(/\{\{\s*width\s*\}\}/g, String(vars.width))
+        .replace(/\{\{\s*height\s*\}\}/g, String(vars.height))
+        .replace(/\{\{\s*steps\s*\}\}/g, String(vars.steps))
+        .replace(/\{\{\s*cfg_scale\s*\}\}/g, String(vars.cfgScale))
+        .replace(/\{\{\s*seed\s*\}\}/g, String(vars.seed))
+        .replace(/\{\{\s*model\s*\}\}/g, vars.model);
     }
     if (Array.isArray(node)) {
       return node.map(replaceDeep);
@@ -3118,8 +3152,86 @@ function buildTemplatedApiPayload(
     }
     return node;
   };
-  const parsed = JSON.parse(templateJson) as Record<string, unknown>;
+  const parsed = JSON.parse(preppedJson) as Record<string, unknown>;
   return replaceDeep(parsed) as Record<string, unknown>;
+}
+
+const NON_PROMPT_CODE_LANGS = new Set([
+  'json',
+  'html',
+  'htm',
+  'xml',
+  'css',
+  'scss',
+  'less',
+  'js',
+  'javascript',
+  'ts',
+  'typescript',
+  'tsx',
+  'jsx',
+  'py',
+  'python',
+  'java',
+  'kotlin',
+  'swift',
+  'c',
+  'cpp',
+  'csharp',
+  'cs',
+  'go',
+  'rust',
+  'bash',
+  'sh',
+  'zsh',
+  'powershell',
+  'ps1',
+  'sql',
+  'yaml',
+  'yml',
+  'toml',
+  'diff',
+]);
+
+/**
+ * Extracts a usable image generation prompt from fenced code blocks (```...```) in a message.
+ */
+export function extractPromptFromMessageCodeBlock(content: string): string | null {
+  if (!content || !content.includes('```')) return null;
+  const fenceRe = /```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)```/g;
+  const candidates: Array<{ lang: string; body: string }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = fenceRe.exec(content)) !== null) {
+    const lang = (match[1] || '').trim().toLowerCase();
+    const body = (match[2] || '').trim();
+    if (body) candidates.push({ lang, body });
+  }
+  if (candidates.length === 0) return null;
+
+  const preferred = candidates.find(
+    (c) => !c.lang || /^(prompt|prompts|text|txt|tags|sd|en|english|markdown|md)$/i.test(c.lang)
+  );
+  if (preferred) return preferred.body;
+
+  const nonCode = candidates.find((c) => !NON_PROMPT_CODE_LANGS.has(c.lang));
+  if (nonCode) return nonCode.body;
+
+  return null;
+}
+
+const DIRECT_GEN_CMD_EXACT_RE =
+  /^(?:이걸로\s*)?(?:그대로\s*|바로\s*)?(?:이미지\s*)?(?:생성|그려|그리기|뽑아|뽑기|렌더링|만들어)(?:\s*해\s*줘|\s*해주세요|\s*해|\s*줘)?[.!?~]*$/i;
+const DIRECT_GEN_CMD_ALT_RE =
+  /^(?:그대로\s*(?:뽑아|그려|만들어|진행해)(?:\s*줘|\s*주세요)?|(?:이\s*프롬프트로|이걸로)\s*(?:바로\s*)?(?:생성|뽑아|그려|만들어)(?:\s*줘|\s*주세요)?|(?:generate|draw|render)(?:\s+this|\s+image|\s+now)?)[.!?~]*$/i;
+
+/**
+ * Matches only short imperative triggers like "그대로 생성해줘", "이미지 생성", "바로 생성", "이걸로 뽑아줘"
+ * so ordinary conversational prose containing words like "생성" never misfires.
+ */
+export function isDirectImageGenTriggerCommand(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > 36 || trimmed.includes('\n')) return false;
+  return DIRECT_GEN_CMD_EXACT_RE.test(trimmed) || DIRECT_GEN_CMD_ALT_RE.test(trimmed);
 }
 
 /**

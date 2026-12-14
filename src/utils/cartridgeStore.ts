@@ -73,6 +73,19 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     createdAt: 'builtin',
   },
   {
+    id: 'pack-presets',
+    name: '프리셋',
+    subtitle: '프롬프트 블록 · 샘플링 · 출력 규칙',
+    version: 'builtin',
+    author: 'Kora',
+    kind: 'builtin_presets',
+    icon: 'sliders',
+    accent: '#0D9488',
+    mounted: true,
+    builtin: true,
+    createdAt: 'builtin',
+  },
+  {
     id: 'pack-agents',
     name: '에이전트',
     subtitle: '커스텀 에이전트 · 스킬 통합 관리',
@@ -305,10 +318,19 @@ function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
           continue;
         }
       }
-      if (b.id === 'pack-agents') {
+      if (b.id === 'pack-presets') {
         const aiCoreIdx = merged.findIndex((m) => m.id === 'pack-aicore');
         if (aiCoreIdx >= 0) {
           merged.splice(aiCoreIdx + 1, 0, { ...b });
+          continue;
+        }
+      }
+      if (b.id === 'pack-agents') {
+        const presetsIdx = merged.findIndex((m) => m.id === 'pack-presets');
+        const aiCoreIdx = merged.findIndex((m) => m.id === 'pack-aicore');
+        const anchorIdx = presetsIdx >= 0 ? presetsIdx : aiCoreIdx;
+        if (anchorIdx >= 0) {
+          merged.splice(anchorIdx + 1, 0, { ...b });
           continue;
         }
       }

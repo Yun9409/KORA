@@ -12,6 +12,7 @@ export type AppTab =
   | 'locale'
   | 'models'
   | 'aicore'
+  | 'presets'
   | 'agents'
   | 'settings'
   | 'pack';

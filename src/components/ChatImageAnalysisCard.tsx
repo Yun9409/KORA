@@ -30,6 +30,7 @@ import {
   getVisionAspectDimensions,
 } from '../utils/imageVisionAnalyzer';
 import { MlKitImageDescribeButton } from './MlKitAssistWidgets';
+import { PromptTagAutocompleteDropdown, useTagInputFocus } from './TagAutocompletePanel';
 
 interface ChatImageAnalysisCardProps {
   imageDataUrl: string;
@@ -155,6 +156,16 @@ export const ChatImageAnalysisCard: React.FC<ChatImageAnalysisCardProps> = ({
   );
   const [mlKitDesc, setMlKitDesc] = useState<string>('');
   const analyzeAbortRef = useRef<AbortController | null>(null);
+  const {
+    focusedField: tagFocusField,
+    setFocusedField: setTagFocusField,
+    cursorPos: tagCursorPos,
+    setCursorPos: setTagCursorPos,
+    syncCursor: syncTagCursor,
+    handleFocus: handleTagFocus,
+    handleBlur: handleTagBlur,
+    markDropdownInteraction: markTagDropdownInteraction,
+  } = useTagInputFocus<'positive' | 'negative'>();
 
   useEffect(() => {
     setDraftAnalysis(visionAnalysis || null);
@@ -681,12 +692,33 @@ export const ChatImageAnalysisCard: React.FC<ChatImageAnalysisCardProps> = ({
               <textarea
                 rows={3}
                 value={draftAnalysis.positivePrompt}
+                onFocus={(e) => handleTagFocus('positive', e.currentTarget)}
+                onClick={(e) => syncTagCursor(e.currentTarget)}
+                onKeyUp={(e) => syncTagCursor(e.currentTarget)}
+                onSelect={(e) => syncTagCursor(e.currentTarget)}
                 onChange={(e) => {
+                  syncTagCursor(e.currentTarget);
                   const updated = { ...draftAnalysis, positivePrompt: e.target.value };
                   setDraftAnalysis(updated);
                 }}
-                onBlur={() => onVisionAnalyzed(draftAnalysis)}
+                onBlur={() => {
+                  handleTagBlur('positive');
+                  onVisionAnalyzed(draftAnalysis);
+                }}
                 className="kora-input w-full rounded-lg p-2 text-[11px] font-mono text-slate-800 dark:text-slate-100 leading-relaxed"
+              />
+              <PromptTagAutocompleteDropdown
+                value={draftAnalysis.positivePrompt}
+                onChange={(next) => {
+                  const updated = { ...draftAnalysis, positivePrompt: next };
+                  setDraftAnalysis(updated);
+                  onVisionAnalyzed(updated);
+                }}
+                active={tagFocusField === 'positive'}
+                cursorPos={tagCursorPos}
+                onCursorAdvance={setTagCursorPos}
+                onInteract={markTagDropdownInteraction}
+                onClose={() => setTagFocusField(null)}
               />
             </div>
 
@@ -697,12 +729,33 @@ export const ChatImageAnalysisCard: React.FC<ChatImageAnalysisCardProps> = ({
               <textarea
                 rows={2}
                 value={draftAnalysis.negativePrompt}
+                onFocus={(e) => handleTagFocus('negative', e.currentTarget)}
+                onClick={(e) => syncTagCursor(e.currentTarget)}
+                onKeyUp={(e) => syncTagCursor(e.currentTarget)}
+                onSelect={(e) => syncTagCursor(e.currentTarget)}
                 onChange={(e) => {
+                  syncTagCursor(e.currentTarget);
                   const updated = { ...draftAnalysis, negativePrompt: e.target.value };
                   setDraftAnalysis(updated);
                 }}
-                onBlur={() => onVisionAnalyzed(draftAnalysis)}
+                onBlur={() => {
+                  handleTagBlur('negative');
+                  onVisionAnalyzed(draftAnalysis);
+                }}
                 className="kora-input w-full rounded-lg p-2 text-[11px] font-mono text-slate-700 dark:text-slate-200 leading-relaxed"
+              />
+              <PromptTagAutocompleteDropdown
+                value={draftAnalysis.negativePrompt}
+                onChange={(next) => {
+                  const updated = { ...draftAnalysis, negativePrompt: next };
+                  setDraftAnalysis(updated);
+                  onVisionAnalyzed(updated);
+                }}
+                active={tagFocusField === 'negative'}
+                cursorPos={tagCursorPos}
+                onCursorAdvance={setTagCursorPos}
+                onInteract={markTagDropdownInteraction}
+                onClose={() => setTagFocusField(null)}
               />
             </div>
           </div>

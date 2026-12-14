@@ -95,7 +95,10 @@ import {
 import {
   assembleThreeStageImagePrompt,
   buildScenePromptFromChat,
+  combineImagePrompt,
+  extractPromptFromMessageCodeBlock,
   generateStudioImage,
+  isDirectImageGenTriggerCommand,
   testImageBackendConnection,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
@@ -2473,6 +2476,22 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setPendingChatImage(null);
     setPendingChatImageMeta(null);
     setPendingChatVisionAnalysis(null);
+
+    if (!attachedForTurn && isDirectImageGenTriggerCommand(processedInput)) {
+      const latestAssistant = [...messages]
+        .reverse()
+        .find((m) => !m.disabled && m.role === 'assistant');
+      const extractedPrompt = latestAssistant
+        ? extractPromptFromMessageCodeBlock(latestAssistant.content)
+        : null;
+      if (extractedPrompt) {
+        await handleGenerateFromDirectPrompt(extractedPrompt, {
+          appendAssistantMessage: true,
+        });
+        return;
+      }
+    }
+
     await runCompletionForHistory(nextHistory);
   };
 
@@ -2758,6 +2777,148 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       } else {
         setChatError(
           err instanceof Error ? err.message : '대화 장면 이미지 생성에 실패했습니다.'
+        );
+      }
+    } finally {
+      sceneAbortRef.current = null;
+      setGeneratingSceneMsgId(null);
+      setSceneGenStatus(null);
+      setSceneProgress(null);
+    }
+  };
+
+  const handleGenerateFromDirectPrompt = async (
+    rawCodePrompt: string,
+    options?: { targetMessageId?: string; appendAssistantMessage?: boolean }
+  ) => {
+    if (!activeChar || !activeSession || generatingSceneMsgId) return;
+    const cleanPrompt = rawCodePrompt.trim();
+    if (!cleanPrompt) return;
+
+    const targetCharId = activeChar.id;
+    const targetSessionId = activeSession.id;
+    const targetMsgId = options?.targetMessageId;
+    const activeRunKey = targetMsgId || `direct-gen-${Date.now()}`;
+
+    const controller = new AbortController();
+    sceneAbortRef.current = controller;
+    setGeneratingSceneMsgId(activeRunKey);
+    setSceneProgress(null);
+    setChatError(null);
+
+    const handleDirectProgress = (p: ImageGenerationProgress) => {
+      setSceneProgress((prev) => ({
+        ...prev,
+        ...p,
+        previewDataUrl: p.previewDataUrl || prev?.previewDataUrl,
+        accelerator: p.accelerator || prev?.accelerator,
+      }));
+    };
+
+    try {
+      // Preserve extracted prompt as-is (do NOT force character Base appearance); apply user Prefix only if enabled
+      const finalPrompt = settings.imgPromptPrefix?.trim()
+        ? combineImagePrompt(settings.imgPromptPrefix.trim(), cleanPrompt)
+        : cleanPrompt;
+      onUpdateSettings({ imgPositivePrompt: finalPrompt });
+
+      const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
+        sd: '로컬 이미지 (SD)',
+        nightmare: 'Nightmare',
+        comfyui: 'ComfyUI',
+        forge: 'WebUI Forge Neo',
+        openrouter: 'OpenRouter',
+        novelai: 'NovelAI V5',
+        custom_api: '커스텀 API',
+      };
+      const activeToolLabel = toolLabelMap[settings.imageBackend] || settings.imageBackend;
+      setSceneGenStatus(`${activeToolLabel}로 프롬프트 바로 생성 중...`);
+
+      const res = await runWithImageBackendLifecycle(
+        settings,
+        () =>
+          generateStudioImage(settings, {
+            prompt: finalPrompt,
+            negativePrompt: settings.imgNegativePrompt,
+            promptOnly: true,
+            overrideComfyWorkflowJson: activeChar.comfyWorkflowJson?.trim() || undefined,
+            overrideComfyWorkflowName: activeChar.comfyWorkflowName?.trim() || undefined,
+            comfyPromptMode: activeChar.comfyPromptMode || 'append',
+            overrideComfyWorkflowOverrides: activeChar.comfyWorkflowOverrides,
+            signal: controller.signal,
+            onProgress: handleDirectProgress,
+          }),
+        {
+          onStatus: (msg) => setSceneGenStatus(`${activeToolLabel} · ${msg}`),
+          signal: controller.signal,
+          activityLabel: `${activeToolLabel} 바로 생성 중…`,
+        }
+      );
+
+      if (controller.signal.aborted) return;
+
+      if (targetMsgId && !options?.appendAssistantMessage) {
+        patchTargetSession(targetCharId, targetSessionId, (sess) => ({
+          ...sess,
+          messages: sess.messages.map((m) =>
+            m.id === targetMsgId ? { ...m, attachedImage: res.dataUrl } : m
+          ),
+          updatedAt: nowTimeStamp(),
+        }));
+      } else {
+        const assistantImageMsg: ChatMessage = {
+          id: `msg-${Date.now()}-a-gen`,
+          role: 'assistant',
+          content: `프롬프트를 바탕으로 이미지를 생성했습니다.\n\n\`\`\`prompt\n${finalPrompt}\n\`\`\``,
+          attachedImage: res.dataUrl,
+          createdAt: new Date().toLocaleTimeString('ko-KR', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+        };
+        patchTargetSession(targetCharId, targetSessionId, (sess) => ({
+          ...sess,
+          messages: [...sess.messages, assistantImageMsg],
+          updatedAt: nowTimeStamp(),
+        }));
+      }
+
+      const dims = await probeImageDimensions(res.dataUrl);
+      await saveGalleryImageToIdb(
+        {
+          id: `chat-direct-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          dataUrl: res.dataUrl,
+          mediaType: 'image',
+          prompt: finalPrompt,
+          negativePrompt: settings.imgNegativePrompt,
+          width: dims.width,
+          height: dims.height,
+          steps: settings.imgSteps,
+          cfgScale: settings.imgCfgScale,
+          sampler: settings.imgSampler,
+          seed: res.seed,
+          model: res.model,
+          backend: res.backend,
+          source: 'chat',
+          createdAt: new Date().toISOString(),
+        },
+        { force: true }
+      );
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('kora:gallery-updated', { detail: { addedCount: 1 } })
+        );
+      }
+
+      setImportNotice('프롬프트로 이미지를 바로 생성하고 통합 갤러리에 저장했습니다.');
+      setTimeout(() => setImportNotice(null), 4000);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setImportNotice('이미지 생성이 취소되었습니다.');
+        setTimeout(() => setImportNotice(null), 2500);
+      } else {
+        setChatError(
+          err instanceof Error ? err.message : '프롬프트 바로 생성에 실패했습니다.'
         );
       }
     } finally {
@@ -3739,6 +3900,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             chatFontSize={settings.chatFontSize ?? 15}
                             chatLineHeight={settings.chatLineHeight ?? 1.65}
                             onCardButtonClick={handleCardButtonClick}
+                            onGenerateCodePrompt={
+                              !isUser
+                                ? (code) =>
+                                    void handleGenerateFromDirectPrompt(code, {
+                                      targetMessageId: msg.id,
+                                    })
+                                : undefined
+                            }
                           />
                         ) : (
                           <div data-no-i18n="true" className="min-w-0 max-w-full break-words">
@@ -3751,6 +3920,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               colors={settings.chatTextColors}
                               theme={settings.theme}
                               isUser={isUser}
+                              onGeneratePrompt={
+                                !isUser
+                                  ? (code) =>
+                                      void handleGenerateFromDirectPrompt(code, {
+                                        targetMessageId: msg.id,
+                                      })
+                                  : undefined
+                              }
                             />
                           </div>
                         )}

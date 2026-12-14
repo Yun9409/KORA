@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Sparkles } from 'lucide-react';
 import type { ChatTextColorSettings } from '../types/studio';
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -29,7 +29,11 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-const ChatCodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+const ChatCodeBlock: React.FC<{
+  lang: string;
+  code: string;
+  onGeneratePrompt?: (code: string) => void;
+}> = ({ lang, code, onGeneratePrompt }) => {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
 
@@ -60,28 +64,41 @@ const ChatCodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code })
         <span className="text-[10.5px] font-mono text-slate-300 uppercase tracking-wide truncate">
           {lang || 'CODE'}
         </span>
-        <button
-          type="button"
-          onClick={() => void handleCopy()}
-          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors shrink-0 ${
-            copied
-              ? 'bg-emerald-500/20 text-emerald-300'
-              : 'bg-white/[0.08] hover:bg-white/[0.15] text-slate-200'
-          }`}
-          aria-label="코드 복사"
-        >
-          {copied ? (
-            <>
-              <Check className="w-3 h-3" />
-              <span>복사됨 ✓</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-3 h-3" />
-              <span>복사</span>
-            </>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onGeneratePrompt && code.trim().length > 0 && (
+            <button
+              type="button"
+              onClick={() => onGeneratePrompt(code)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[#3B9EFF]/22 hover:bg-[#3B9EFF]/35 text-[#7CC4FF] transition-colors shrink-0"
+              aria-label="이 프롬프트로 이미지 생성"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>생성</span>
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors shrink-0 ${
+              copied
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'bg-white/[0.08] hover:bg-white/[0.15] text-slate-200'
+            }`}
+            aria-label="코드 복사"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3 h-3" />
+                <span>복사됨 ✓</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" />
+                <span>복사</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
       <pre
         style={{
@@ -632,6 +649,7 @@ interface ChatFormattedTextProps {
   theme?: 'dark' | 'light' | 'system';
   isUser?: boolean;
   className?: string;
+  onGeneratePrompt?: (code: string) => void;
 }
 
 export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
@@ -640,6 +658,7 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
   theme = 'dark',
   isUser = false,
   className,
+  onGeneratePrompt,
 }) => {
   const cfg = colors || DEFAULT_CHAT_TEXT_COLORS;
   const colorActive = cfg.enabled && (!isUser || cfg.applyToUserMessages);
@@ -769,7 +788,14 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
         const key = `b-${bIdx}`;
         switch (block.kind) {
           case 'code':
-            return <ChatCodeBlock key={key} lang={block.lang} code={block.code} />;
+            return (
+              <ChatCodeBlock
+                key={key}
+                lang={block.lang}
+                code={block.code}
+                onGeneratePrompt={!isUser ? onGeneratePrompt : undefined}
+              />
+            );
           case 'heading': {
             const sizeCls =
               block.level === 1

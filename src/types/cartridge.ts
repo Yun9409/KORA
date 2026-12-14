@@ -1,6 +1,7 @@
 export type CartridgeKind =
   | 'builtin_risu'
   | 'builtin_aicore'
+  | 'builtin_presets'
   | 'builtin_agents'
   | 'builtin_sd_studio'
   | 'builtin_nightmare'
@@ -18,6 +19,7 @@ export type CartridgeKind =
 export type CartridgeIconKey =
   | 'layers'
   | 'cpu'
+  | 'sliders'
   | 'bot'
   | 'sparkles'
   | 'image'
@@ -53,13 +55,11 @@ export interface KoraCartridge {
   desktopMode?: boolean;
   /** Entry HTML path inside a `.zip` web app bundle stored in IndexedDB */
   entryPath?: string;
-  /** Distinguishes standard KORA packs from Layla mini-apps (`.zip` with `app.json` / `index.html` / `index.url`) */
+  /** Distinguishes standard KORA packs from custom web mini-apps (`.zip` with `app.json` / `index.html` / `index.url`) */
   miniAppFormat?: 'kora' | 'layla';
-  /** Optional square icon data URI extracted from Layla `app.json` (`iconUri`) */
+  /** Optional square icon data URI */
   iconDataUrl?: string;
-  /** Optional static asset URL for built-in Layla mini-app icons (e.g. `./layla-builtin-apps/parallax/icon.jpg`) */
-  iconAssetUrl?: string;
-  /** Optional long-form description from Layla `app.json` */
+  /** Optional long-form description */
   description?: string;
   createdAt: string;
 }

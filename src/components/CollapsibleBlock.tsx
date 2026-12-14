@@ -36,7 +36,7 @@ export const CollapsibleBlock: React.FC<CollapsibleBlockProps> = ({
   };
 
   return (
-    <section className={`kora-surface rounded-3xl overflow-hidden ${className}`}>
+    <section className={`kora-surface rounded-3xl ${isOpen ? 'overflow-visible' : 'overflow-hidden'} ${className}`}>
       <div className="flex items-center justify-between gap-3 px-5 py-4 min-h-[58px] transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02]">
         <button
           type="button"

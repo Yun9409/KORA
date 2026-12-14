@@ -199,6 +199,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const {
     focusedField: promptFocusField,
     setFocusedField: setPromptFocusField,
+    cursorPos: promptCursorPos,
+    setCursorPos: setPromptCursorPos,
+    syncCursor: syncPromptCursor,
     handleFocus: handlePromptFocus,
     handleBlur: handlePromptBlur,
     markDropdownInteraction: markPromptDropdownInteraction,
@@ -841,7 +844,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           </section>
 
           {/* 1. PROMPT & PARAMETERS Accordion */}
-          <section className="kora-surface rounded-2xl border border-slate-200/75 dark:border-white/[0.08] overflow-hidden">
+          <section
+            className={`kora-surface rounded-2xl border border-slate-200/75 dark:border-white/[0.08] ${
+              openCards.prompt ? 'overflow-visible' : 'overflow-hidden'
+            }`}
+          >
             <button
               type="button"
               onClick={() => toggleCard('prompt')}
@@ -899,9 +906,15 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   <textarea
                     rows={3}
                     value={settings.imgPositivePrompt}
-                    onFocus={() => handlePromptFocus('positive')}
+                    onFocus={(e) => handlePromptFocus('positive', e.currentTarget)}
                     onBlur={() => handlePromptBlur('positive')}
-                    onChange={(e) => onUpdateSettings({ imgPositivePrompt: e.target.value })}
+                    onClick={(e) => syncPromptCursor(e.currentTarget)}
+                    onKeyUp={(e) => syncPromptCursor(e.currentTarget)}
+                    onSelect={(e) => syncPromptCursor(e.currentTarget)}
+                    onChange={(e) => {
+                      syncPromptCursor(e.currentTarget);
+                      onUpdateSettings({ imgPositivePrompt: e.target.value });
+                    }}
                     placeholder="한글로 대충 입력한 뒤 [AI 다듬기 & 영문 번역]을 누르거나 영문 태그를 직접 입력하세요..."
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
                   />
@@ -909,6 +922,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     value={settings.imgPositivePrompt}
                     onChange={(next) => onUpdateSettings({ imgPositivePrompt: next })}
                     active={promptFocusField === 'positive'}
+                    cursorPos={promptCursorPos}
+                    onCursorAdvance={setPromptCursorPos}
                     onInteract={markPromptDropdownInteraction}
                     onClose={() => setPromptFocusField(null)}
                   />
@@ -922,9 +937,15 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   <textarea
                     rows={2}
                     value={settings.imgNegativePrompt}
-                    onFocus={() => handlePromptFocus('negative')}
+                    onFocus={(e) => handlePromptFocus('negative', e.currentTarget)}
                     onBlur={() => handlePromptBlur('negative')}
-                    onChange={(e) => onUpdateSettings({ imgNegativePrompt: e.target.value })}
+                    onClick={(e) => syncPromptCursor(e.currentTarget)}
+                    onKeyUp={(e) => syncPromptCursor(e.currentTarget)}
+                    onSelect={(e) => syncPromptCursor(e.currentTarget)}
+                    onChange={(e) => {
+                      syncPromptCursor(e.currentTarget);
+                      onUpdateSettings({ imgNegativePrompt: e.target.value });
+                    }}
                     placeholder="제외할 요소 (lowres, worst quality...)"
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 leading-relaxed"
                   />
@@ -932,6 +953,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     value={settings.imgNegativePrompt}
                     onChange={(next) => onUpdateSettings({ imgNegativePrompt: next })}
                     active={promptFocusField === 'negative'}
+                    cursorPos={promptCursorPos}
+                    onCursorAdvance={setPromptCursorPos}
                     onInteract={markPromptDropdownInteraction}
                     onClose={() => setPromptFocusField(null)}
                   />

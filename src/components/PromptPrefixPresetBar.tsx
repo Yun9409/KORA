@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Edit3, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import type { ImagePrefixPreset } from '../types/studio';
 import { DEFAULT_IMAGE_PREFIX_PRESETS } from '../data/defaults';
+import { PromptTagAutocompleteDropdown, useTagInputFocus } from './TagAutocompletePanel';
 
 interface PromptPrefixPresetBarProps {
   prefix: string;
@@ -29,6 +30,16 @@ export const PromptPrefixPresetBar: React.FC<PromptPrefixPresetBarProps> = ({
     label: string;
     prefix: string;
   } | null>(null);
+  const {
+    focusedField,
+    setFocusedField,
+    cursorPos,
+    setCursorPos,
+    syncCursor,
+    handleFocus,
+    handleBlur,
+    markDropdownInteraction,
+  } = useTagInputFocus<'prefix' | 'draft'>();
 
   return (
     <div className="space-y-2">
@@ -152,11 +163,28 @@ export const PromptPrefixPresetBar: React.FC<PromptPrefixPresetBarProps> = ({
           <textarea
             rows={2}
             value={editor.prefix}
-            onChange={(e) =>
-              setEditor((prev) => (prev ? { ...prev, prefix: e.target.value } : null))
-            }
+            onFocus={(e) => handleFocus('draft', e.currentTarget)}
+            onBlur={() => handleBlur('draft')}
+            onClick={(e) => syncCursor(e.currentTarget)}
+            onKeyUp={(e) => syncCursor(e.currentTarget)}
+            onSelect={(e) => syncCursor(e.currentTarget)}
+            onChange={(e) => {
+              syncCursor(e.currentTarget);
+              setEditor((prev) => (prev ? { ...prev, prefix: e.target.value } : null));
+            }}
             placeholder="접두사 태그/문구 (비워 두면 '사용 안 함' 프리셋)"
             className="kora-input w-full px-2.5 py-1.5 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none resize-y"
+          />
+          <PromptTagAutocompleteDropdown
+            value={editor.prefix}
+            onChange={(next) =>
+              setEditor((prev) => (prev ? { ...prev, prefix: next } : null))
+            }
+            active={focusedField === 'draft'}
+            cursorPos={cursorPos}
+            onCursorAdvance={setCursorPos}
+            onInteract={markDropdownInteraction}
+            onClose={() => setFocusedField(null)}
           />
           <div className="flex justify-end gap-1.5">
             <button
@@ -206,9 +234,26 @@ export const PromptPrefixPresetBar: React.FC<PromptPrefixPresetBarProps> = ({
       <textarea
         rows={2}
         value={prefix || ''}
-        onChange={(e) => onChangePrefix(e.target.value)}
+        onFocus={(e) => handleFocus('prefix', e.currentTarget)}
+        onBlur={() => handleBlur('prefix')}
+        onClick={(e) => syncCursor(e.currentTarget)}
+        onKeyUp={(e) => syncCursor(e.currentTarget)}
+        onSelect={(e) => syncCursor(e.currentTarget)}
+        onChange={(e) => {
+          syncCursor(e.currentTarget);
+          onChangePrefix(e.target.value);
+        }}
         placeholder="예: masterpiece, best quality, anime illustration (비워 두면 접두사 없이 전송)"
         className="kora-input w-full px-3 py-2 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none resize-y"
+      />
+      <PromptTagAutocompleteDropdown
+        value={prefix || ''}
+        onChange={onChangePrefix}
+        active={focusedField === 'prefix'}
+        cursorPos={cursorPos}
+        onCursorAdvance={setCursorPos}
+        onInteract={markDropdownInteraction}
+        onClose={() => setFocusedField(null)}
       />
     </div>
   );

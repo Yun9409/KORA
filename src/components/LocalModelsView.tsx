@@ -6,7 +6,6 @@ import {
   Cpu,
   FolderOpen,
   HardDrive,
-  ImagePlus,
   MessageSquare,
   Play,
   RefreshCw,
@@ -34,7 +33,6 @@ import {
 } from '../utils/onDeviceLifecycle';
 import { isExcludedImageModelPath } from '../utils/sdStudioHelpers';
 import { CollapsibleBlock } from './CollapsibleBlock';
-import { AiCoreStatusCard, MlKitGenAiHubCard } from './AiCoreAndRoutingPanel';
 import { ModelHubPanel } from './ModelHubPanel';
 
 interface LocalModelsViewProps {
@@ -46,7 +44,6 @@ interface LocalModelsViewProps {
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenChat: () => void;
   onOpenImageStudio: () => void;
-  onOpenAiCore?: () => void;
   embedded?: boolean;
 }
 
@@ -150,7 +147,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   onUpdateSettings,
   onOpenChat,
   onOpenImageStudio,
-  onOpenAiCore,
   embedded = false,
 }) => {
   const isNative = isNativeAndroidApp();
@@ -674,28 +670,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
             </div>
           )}
         </section>
-
-        {/* Android AICore (Gemini Nano / ML Kit GenAI) */}
-        <AiCoreStatusCard
-          settings={settings}
-          compact={embedded}
-          onSelectAiCore={() => {
-            onUpdateSettings({ activeLlmRuntime: 'aicore' });
-            setNotice(
-              '채팅 모델 선택됨: Android AICore (Gemini Nano) — 별도 모델 파일 없이 시스템 엔진으로 동작합니다.'
-            );
-          }}
-          onStatusChange={(msg) => setNotice(msg)}
-        />
-
-        {/* ML Kit GenAI Feature Hub */}
-        <MlKitGenAiHubCard
-          settings={settings}
-          compact={embedded}
-          onUpdateMlKitSettings={(next) => onUpdateSettings({ mlKitGenAi: next })}
-          onOpenAiCoreHub={onOpenAiCore}
-          onStatusChange={(msg) => setNotice(msg)}
-        />
 
         {/* Collapsible Embedded Engines Status */}
         <CollapsibleBlock

@@ -17,6 +17,7 @@ interface RisuMessageViewProps {
   chatFontSize?: number;
   chatLineHeight?: number;
   onCardButtonClick?: (ev: RisuCardButtonEvent) => void;
+  onGenerateCodePrompt?: (code: string) => void;
 }
 
 /**
@@ -33,10 +34,13 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = React.memo(({
   chatFontSize = 15,
   chatLineHeight = 1.65,
   onCardButtonClick,
+  onGenerateCodePrompt,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const onCardButtonClickRef = useRef(onCardButtonClick);
   onCardButtonClickRef.current = onCardButtonClick;
+  const onGenerateCodePromptRef = useRef(onGenerateCodePrompt);
+  onGenerateCodePromptRef.current = onGenerateCodePrompt;
   const [height, setHeight] = useState<number>(48);
 
   // Extract sanitized <style> blocks from card backgroundHTML and neutralize viewport-filling `100vh` rules
@@ -122,6 +126,25 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = React.memo(({
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     text-transform: uppercase;
     color: #94A3B8;
+  }
+  .kora-md-pre-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .kora-md-gen-btn {
+    appearance: none;
+    border: 0;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    background: rgba(59, 158, 255, 0.22);
+    color: #7CC4FF;
+    display: ${onGenerateCodePrompt ? 'inline-flex' : 'none'};
+    align-items: center;
   }
   .kora-md-copy-btn {
     appearance: none;
@@ -399,6 +422,18 @@ ${cardStyles}
         const handleClick = (e: MouseEvent) => {
           const target = e.target as HTMLElement | null;
           if (!target) return;
+          const genBtn = target.closest('[data-kora-gen-code]') as HTMLElement | null;
+          if (genBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            const wrap = genBtn.closest('.kora-md-pre-wrap');
+            const codeEl = wrap?.querySelector('pre code') || wrap?.querySelector('pre');
+            const codeText = codeEl?.textContent || '';
+            if (codeText.trim()) {
+              onGenerateCodePromptRef.current?.(codeText);
+            }
+            return;
+          }
           const copyBtn = target.closest('[data-kora-copy-code]') as HTMLElement | null;
           if (copyBtn) {
             e.preventDefault();

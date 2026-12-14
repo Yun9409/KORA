@@ -30,7 +30,6 @@ import {
   RotateCcw,
   Settings,
   ShieldCheck,
-  Sliders,
   Sparkles,
   Square,
   Sun,
@@ -54,13 +53,12 @@ import type {
   KvCacheQuantType,
   LocalModel,
   LtmSettings,
-  RisuPreset,
   SavedComfyWorkflow,
   SdModelConfig,
   UserPersona,
 } from '../types/studio';
-import { DEFAULT_ENGINE_SETTINGS } from '../data/defaults';
-import { estimateKvCacheMB, parseRisuPresetFile } from '../utils/fileParsers';
+import { DEFAULT_ENGINE_SETTINGS, DEFAULT_MLKIT_GENAI_SETTINGS } from '../data/defaults';
+import { estimateKvCacheMB } from '../utils/fileParsers';
 import {
   clearRuntimeHttpCache,
   sanitizeBearerToken,
@@ -128,13 +126,7 @@ import {
   type ActiveLiteRtRuntimeInfo,
 } from '../utils/onDeviceLifecycle';
 import { AuxiliaryRoutingSettingsCard } from './AiCoreAndRoutingPanel';
-import {
-  APP_LANGUAGE_OPTIONS,
-  normalizeAppLanguage,
-  resolveEffectiveTheme,
-  useI18n,
-} from '../utils/i18n';
-import { resolveActivePreset } from '../utils/presetUtils';
+import { useI18n, APP_LANGUAGE_OPTIONS, normalizeAppLanguage, resolveEffectiveTheme } from '../utils/i18n';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import {
   CHAT_COLOR_PRESETS,
@@ -146,11 +138,7 @@ import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import { PromptPrefixPresetBar } from './PromptPrefixPresetBar';
 import { LocalModelsView } from './LocalModelsView';
 import { NumericInput } from './NumericInput';
-import { formatSamplingSummary, PresetSamplingEditor } from './PresetSamplingEditor';
-import {
-  PresetRegexControlList,
-  PresetToggleControlList,
-} from './PresetToggleControlList';
+import { PromptTagAutocompleteDropdown, useTagInputFocus } from './TagAutocompletePanel';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { SdModelPickerSheet } from './SdModelPickerSheet';
 import { SdModelConfigModal } from './SdModelConfigModal';
@@ -168,12 +156,6 @@ interface EngineSettingsViewProps {
   onAddModel: (model: LocalModel) => void;
   onUpdateModel: (model: LocalModel) => void;
   onDeleteModel: (id: string) => void;
-  presets: RisuPreset[];
-  activePresetId: string;
-  onSelectPreset: (id: string) => void;
-  onAddPreset: (preset: RisuPreset) => void;
-  onUpdatePreset: (preset: RisuPreset) => void;
-  onDeletePreset: (id: string) => void;
   personas: UserPersona[];
   activePersonaId: string;
   onSelectPersona: (id: string) => void;
@@ -188,7 +170,6 @@ interface EngineSettingsViewProps {
   onOpenChat: () => void;
   onOpenImageStudio: () => void;
   onOpenSdStudio?: () => void;
-  onOpenAiCore?: () => void;
   wallpaperDataUrl?: string;
   wallpaperDim?: number;
   onChangeWallpaper?: (dataUrl: string, dim?: number) => void;
@@ -251,12 +232,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   onAddModel,
   onUpdateModel,
   onDeleteModel,
-  presets,
-  activePresetId,
-  onSelectPreset,
-  onAddPreset,
-  onUpdatePreset,
-  onDeletePreset,
   personas,
   activePersonaId,
   onSelectPersona,
@@ -271,7 +246,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   onOpenChat,
   onOpenImageStudio,
   onOpenSdStudio,
-  onOpenAiCore,
   wallpaperDataUrl = '',
   wallpaperDim = 45,
   onChangeWallpaper,
@@ -342,7 +316,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     chatDisplay: false,
     personas: false,
     chatColors: false,
-    risuPreset: false,
     ltmSettings: true,
     ragSettings: true,
     backup: true,
@@ -352,6 +325,16 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     samplingBasic: false,
     samplingAdv: false,
   });
+  const {
+    focusedField: imgPromptFocusField,
+    setFocusedField: setImgPromptFocusField,
+    cursorPos: imgPromptCursorPos,
+    setCursorPos: setImgPromptCursorPos,
+    syncCursor: syncImgPromptCursor,
+    handleFocus: handleImgPromptFocus,
+    handleBlur: handleImgPromptBlur,
+    markDropdownInteraction: markImgPromptDropdownInteraction,
+  } = useTagInputFocus<'imgPositive' | 'imgNegative'>();
   const [showToken, setShowToken] = useState(false);
   const [showImageTokens, setShowImageTokens] = useState(false);
   const [wallpaperPickerOpen, setWallpaperPickerOpen] = useState(false);
@@ -375,10 +358,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [reloadingLocal, setReloadingLocal] = useState(false);
   const [apiNotice, setApiNotice] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
-  const [presetNotice, setPresetNotice] = useState<string | null>(null);
-  const [presetError, setPresetError] = useState<string | null>(null);
-  const [presetSubTab, setPresetSubTab] = useState<'toggles' | 'regex' | 'template'>('toggles');
-  const [presetFilter, setPresetFilter] = useState('');
   const [loaderNotice, setLoaderNotice] = useState<string | null>(null);
   const [loaderError, setLoaderError] = useState<string | null>(null);
   const [modelSearch, setModelSearch] = useState('');
@@ -460,14 +439,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [personaDesc, setPersonaDesc] = useState('');
   const [personaNotice, setPersonaNotice] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
-  const risupInputRef = useRef<HTMLInputElement>(null);
   const baseUrlInputRef = useRef<HTMLInputElement>(null);
   const tokenInputRef = useRef<HTMLInputElement>(null);
-
-  const activePreset = useMemo(
-    () => resolveActivePreset(presets, activePresetId),
-    [presets, activePresetId]
-  );
 
   const activePersona = useMemo(
     () => personas.find((p) => p.id === activePersonaId) || personas[0] || null,
@@ -534,45 +507,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     setEditingPersonaId(null);
   };
 
-  const handleImportGlobalRisuPreset = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setPresetNotice(null);
-    setPresetError(null);
-    try {
-      const parsed = await parseRisuPresetFile(file);
-      onAddPreset(parsed);
-      onSelectPreset(parsed.id);
-      setPresetNotice(
-        `전역 프리셋 "${parsed.name}"을 불러와 기본 채팅과 캐릭터 공방에 적용했습니다.`
-      );
-    } catch (err) {
-      setPresetError(
-        err instanceof Error ? err.message : 'RisuP 프리셋 파일을 읽지 못했습니다.'
-      );
-    }
-  };
-
-  const handleCreateCustomRisuPreset = () => {
-    const fresh: RisuPreset = {
-      id: `preset-${Date.now()}`,
-      name: `사용자 프리셋 ${presets.length + 1}`,
-      sourceFormat: 'json',
-      description: '기본 채팅과 캐릭터 공방에서 공용으로 사용하는 프리셋',
-      systemTemplate: '',
-      postHistory: '',
-      toggles: [],
-      regexScripts: [],
-    };
-    onAddPreset(fresh);
-    onSelectPreset(fresh.id);
-    setPresetNotice(`새 전역 프리셋 "${fresh.name}"을 만들었습니다.`);
-    setPresetError(null);
-  };
-
   useEffect(() => {
     void getStorageDiagnostics()
       .then((d) => setStorageDiag(d))
@@ -629,7 +563,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   }, [isNative]);
 
   const sectionBlockKeys: Record<SettingsSectionTab, Array<keyof typeof openBlocks>> = {
-    general: ['systemPrefs', 'chatDisplay', 'personas', 'chatColors', 'risuPreset', 'updates'],
+    general: ['systemPrefs', 'chatDisplay', 'personas', 'chatColors', 'updates'],
     ai_engine: ['localModels', 'api', 'auxRouting', 'loader', 'template', 'samplingBasic', 'samplingAdv', 'streamDiag'],
     image: ['imageApi'],
     memory_rag: ['ltmSettings', 'ragSettings'],
@@ -1398,7 +1332,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 onUpdateSettings={onUpdateSettings}
                 onOpenChat={onOpenChat}
                 onOpenImageStudio={onOpenImageStudio}
-                onOpenAiCore={onOpenAiCore}
               />
             </div>
           </CollapsibleBlock>
@@ -3227,371 +3160,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         </CollapsibleBlock>
         )}
 
-        {/* Block 1A: Global RisuP Preset (System Tab) */}
-        {activeSection === 'general' && (
-        <CollapsibleBlock
-          title="프리셋"
-          subtitle={
-            activePreset
-              ? `활성: ${activePreset.name} (${activePreset.sourceFormat}) · 보유 ${presets.length}개`
-              : `사용 안 함 (프리셋 미적용 · 보유 ${presets.length}개)`
-          }
-          open={openBlocks.risuPreset}
-          onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, risuPreset: v }))}
-        >
-          <div className="space-y-3.5 pt-2">
-            <input
-              ref={risupInputRef}
-              type="file"
-              accept=".risup,.risupreset,.json"
-              onChange={(e) => void handleImportGlobalRisuPreset(e)}
-              className="hidden"
-            />
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Lite Chat · 그룹 채팅 · 캐릭터 공방에 공통 적용되는 <code className="font-mono">.risup</code> 프리셋입니다. 로컬 모델 컨텍스트가 부족할 때는 &apos;사용 안 함&apos;으로 끌 수 있습니다.
-            </p>
-
-            <div className="flex flex-col sm:flex-row gap-2">
-              <select
-                value={activePreset?.id || ''}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  onSelectPreset(val);
-                  setPresetNotice(
-                    val
-                      ? '전역 활성 프리셋을 변경했습니다.'
-                      : '전역 프리셋 적용을 껐습니다 (로컬 모델 컨텍스트 절약).'
-                  );
-                  setPresetError(null);
-                }}
-                aria-label="전역 RisuP 프리셋 선택"
-                className="kora-input flex-1 min-w-0 h-11 px-3 rounded-xl text-sm text-slate-900 dark:text-slate-100"
-              >
-                <option value="">프리셋 사용 안 함 (끄기 · 컨텍스트 절약)</option>
-                {presets.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.sourceFormat})
-                  </option>
-                ))}
-              </select>
-
-              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 w-full sm:w-auto shrink-0">
-                <button
-                  type="button"
-                  onClick={() => risupInputRef.current?.click()}
-                  className="kora-btn-primary h-10 sm:h-11 px-3 rounded-xl text-xs font-semibold leading-none flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Upload className="w-3.5 h-3.5 shrink-0" />
-                  .risup 가져오기
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCreateCustomRisuPreset}
-                  className="kora-btn-glass h-10 sm:h-11 px-3 rounded-xl text-xs font-semibold leading-none text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-                  새 프리셋
-                </button>
-                {activePreset && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectPreset('');
-                      setPresetNotice('전역 프리셋 적용을 껐습니다 (로컬 모델 컨텍스트 절약).');
-                      setPresetError(null);
-                    }}
-                    className="kora-btn-glass h-10 sm:h-11 px-3 rounded-xl text-xs font-semibold leading-none text-amber-600 dark:text-amber-300 flex items-center justify-center whitespace-nowrap shrink-0"
-                    title="프리셋 적용 해제 (로컬 모델 컨텍스트 절약)"
-                  >
-                    프리셋 끄기
-                  </button>
-                )}
-                {presets.length > 0 && activePreset && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDeletePreset(activePreset.id);
-                      setPresetNotice(`"${activePreset.name}" 프리셋을 삭제했습니다.`);
-                    }}
-                    className="kora-btn-glass h-10 sm:h-11 w-full sm:w-11 rounded-xl text-slate-400 hover:text-rose-500 flex items-center justify-center shrink-0"
-                    aria-label="선택된 프리셋 삭제"
-                    title="선택된 프리셋 삭제"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {presetNotice && (
-              <p className="text-xs text-emerald-600 dark:text-emerald-400">
-                {presetNotice}
-              </p>
-            )}
-            {presetError && (
-              <p className="text-xs text-rose-600 dark:text-rose-400">{presetError}</p>
-            )}
-
-            {!activePreset && (
-              <div className="kora-glass-tile rounded-xl p-3 text-xs text-slate-600 dark:text-slate-300">
-                현재 프리셋이 비활성화되어 Lite Chat · 그룹 채팅 · 캐릭터 공방에 프리셋 프롬프트 및 샘플링 덮어쓰기가 주입되지 않습니다.
-              </div>
-            )}
-
-            {activePreset && (() => {
-              const interactivePresetToggleCount = (activePreset.toggles || []).filter(
-                (t) => t.kind !== 'divider' && t.kind !== 'group' && t.kind !== 'caption'
-              ).length;
-              const presetRegexScripts = activePreset.regexScripts || [];
-              const activePresetRegexCount = presetRegexScripts.filter((r) => r.enabled).length;
-              const handleUpdatePresetToggle = (
-                toggleId: string,
-                patch: Partial<RisuPreset['toggles'][number]>
-              ) => {
-                const nextList = activePreset.toggles.map((item) =>
-                  item.id === toggleId ? { ...item, ...patch } : item
-                );
-                const nextVals: Record<string, string> = {
-                  ...(activePreset.toggleValues || {}),
-                };
-                const changed = nextList.find((item) => item.id === toggleId);
-                if (changed) {
-                  if (
-                    changed.kind === 'select' ||
-                    changed.kind === 'text' ||
-                    changed.kind === 'number'
-                  ) {
-                    nextVals[changed.key] = changed.value ?? '0';
-                  } else {
-                    nextVals[changed.key] = changed.enabled ? '1' : '0';
-                  }
-                }
-                let nextBlocks = activePreset.promptBlocks;
-                if (changed && Array.isArray(activePreset.promptBlocks)) {
-                  const targetBlockId = changed.promptBlockId;
-                  const targetLabel = changed.label;
-                  const canMatchByLabel = !activePreset.customToggleSpec;
-                  nextBlocks = activePreset.promptBlocks.map((b) => {
-                    if (targetBlockId && b.id === targetBlockId) {
-                      return { ...b, enabled: Boolean(changed.enabled) };
-                    }
-                    if (!targetBlockId && canMatchByLabel && b.name === targetLabel) {
-                      return { ...b, enabled: Boolean(changed.enabled) };
-                    }
-                    return b;
-                  });
-                }
-                onUpdatePreset({
-                  ...activePreset,
-                  toggles: nextList,
-                  toggleValues: nextVals,
-                  ...(nextBlocks ? { promptBlocks: nextBlocks } : {}),
-                });
-              };
-              const handleTogglePresetRegex = (scriptId: string) => {
-                onUpdatePreset({
-                  ...activePreset,
-                  regexScripts: presetRegexScripts.map((r) =>
-                    r.id === scriptId ? { ...r, enabled: !r.enabled } : r
-                  ),
-                });
-              };
-
-              return (
-              <div className="kora-glass-tile rounded-2xl overflow-hidden">
-                <div className="px-4 py-3.5 space-y-3 border-b border-slate-200/60 dark:border-white/[0.08] bg-white/30 dark:bg-white/[0.02]">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                        프리셋 이름
-                      </label>
-                      <input
-                        type="text"
-                        value={activePreset.name}
-                        onChange={(e) =>
-                          onUpdatePreset({ ...activePreset, name: e.target.value })
-                        }
-                        className="kora-input w-full h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-                    <div className="flex items-end justify-between gap-2">
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
-                        <p className="flex items-center gap-1">
-                          <Sliders className="w-3 h-3 text-[#3B9EFF]" />
-                          프롬프트 블록 {activePreset.promptBlocks?.length || 0} · 토글{' '}
-                          {interactivePresetToggleCount} · 정규식 {presetRegexScripts.length}
-                        </p>
-                        {activePreset.samplingOverrides && (
-                          <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                            {formatSamplingSummary(activePreset.samplingOverrides)}
-                          </p>
-                        )}
-                      </div>
-                      {activePreset.samplingOverrides && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const ov = activePreset.samplingOverrides;
-                            if (!ov) return;
-                            onUpdateSettings({
-                              ...(ov.temperature !== undefined
-                                ? { temperature: ov.temperature }
-                                : {}),
-                              ...(ov.topP !== undefined ? { topP: ov.topP } : {}),
-                              ...(ov.topK !== undefined ? { topK: ov.topK } : {}),
-                              ...(ov.minP !== undefined ? { minP: ov.minP } : {}),
-                              ...(ov.repeatPenalty !== undefined && ov.repeatPenalty > 0
-                                ? { repeatPenalty: ov.repeatPenalty }
-                                : {}),
-                              ...(ov.frequencyPenalty !== undefined
-                                ? { frequencyPenalty: ov.frequencyPenalty }
-                                : {}),
-                              ...(ov.presencePenalty !== undefined
-                                ? { presencePenalty: ov.presencePenalty }
-                                : {}),
-                              ...(ov.maxTokens !== undefined
-                                ? { maxTokens: ov.maxTokens }
-                                : {}),
-                            });
-                            setPresetNotice(
-                              '프리셋의 샘플링 값을 전역 샘플링 설정에 반영했습니다.'
-                            );
-                          }}
-                          className="kora-btn-glass h-9 px-3 rounded-xl border-[#3B9EFF]/40 text-[#1A7FE8] dark:text-[#7CC4FF] text-[11px] font-semibold whitespace-nowrap shrink-0"
-                        >
-                          샘플링 전역 반영
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <PresetSamplingEditor
-                    preset={activePreset}
-                    settings={settings}
-                    onUpdatePreset={onUpdatePreset}
-                    onNotice={(msg) => setPresetNotice(msg)}
-                  />
-                </div>
-
-                {/* Matching Chat Preset Modal Tabs */}
-                <div className="min-h-[44px] flex items-center gap-1 px-4 pt-2 border-b border-slate-200/60 dark:border-white/[0.08] overflow-x-auto">
-                  {[
-                    {
-                      id: 'toggles' as const,
-                      label: `프리셋 설정 (${interactivePresetToggleCount})`,
-                    },
-                    {
-                      id: 'regex' as const,
-                      label: `정규식 (${activePresetRegexCount}/${presetRegexScripts.length})`,
-                    },
-                    {
-                      id: 'template' as const,
-                      label: '시스템 템플릿',
-                    },
-                  ].map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setPresetSubTab(tab.id)}
-                      className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                        presetSubTab === tab.id
-                          ? 'border-[#3B9EFF] text-[#1A7FE8] dark:text-[#6CB8FF]'
-                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="p-4 space-y-3 max-h-[560px] overflow-y-auto">
-                  {presetSubTab !== 'template' && (
-                    <input
-                      type="text"
-                      value={presetFilter}
-                      onChange={(e) => setPresetFilter(e.target.value)}
-                      placeholder="설정 이름, 드롭다운 옵션, 정규식 패턴, 키로 검색..."
-                      className="kora-input w-full h-10 px-3.5 rounded-xl text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  )}
-
-                  {presetSubTab === 'toggles' && (
-                    <PresetToggleControlList
-                      toggles={activePreset.toggles || []}
-                      filterQuery={presetFilter}
-                      onUpdateToggle={handleUpdatePresetToggle}
-                    />
-                  )}
-
-                  {presetSubTab === 'regex' && (
-                    <PresetRegexControlList
-                      scripts={presetRegexScripts}
-                      filterQuery={presetFilter}
-                      onToggleScript={handleTogglePresetRegex}
-                    />
-                  )}
-
-                  {presetSubTab === 'template' && (
-                    <div className="space-y-3">
-                      <div className="space-y-1">
-                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                          시스템 템플릿 (System Prompt)
-                        </label>
-                        <textarea
-                          rows={4}
-                          value={activePreset.systemTemplate}
-                          onChange={(e) => {
-                            const nextTpl = e.target.value;
-                            const nextBlocks = Array.isArray(activePreset.promptBlocks)
-                              ? (() => {
-                                  let replaced = false;
-                                  return activePreset.promptBlocks.map((b) => {
-                                    if (!replaced && (b.content.trim() === (activePreset.systemTemplate || '').trim() || b.type === 'plain' || b.type === 'main')) {
-                                      replaced = true;
-                                      return { ...b, content: nextTpl };
-                                    }
-                                    return b;
-                                  });
-                                })()
-                              : undefined;
-                            onUpdatePreset({
-                              ...activePreset,
-                              systemTemplate: nextTpl,
-                              ...(nextBlocks ? { promptBlocks: nextBlocks } : {}),
-                            });
-                          }}
-                          placeholder="비워두면 프리셋 내장 프롬프트 블록이나 기본 지침을 사용합니다."
-                          className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                          글로벌 노트 · 포스트 히스토리 (Post-History)
-                        </label>
-                        <textarea
-                          rows={3}
-                          value={activePreset.postHistory}
-                          onChange={(e) =>
-                            onUpdatePreset({
-                              ...activePreset,
-                              postHistory: e.target.value,
-                            })
-                          }
-                          placeholder="대화 및 생성 지시 끝에 덧붙일 공통 규칙을 입력하세요."
-                          className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-              );
-            })()}
-          </div>
-        </CollapsibleBlock>
-        )}
-
-        {/* Block 1B: Default Image Generation Tool & Centralized API Keys (Inference Tab) */}
+        {/* Block 1B: Default Image Generation Tool & Centralized API Keys (Image Tab) */}
         {activeSection === 'image' && (
         <CollapsibleBlock
           title="이미지 생성"
@@ -4031,9 +3600,26 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     <textarea
                       rows={2}
                       value={settings.imgPositivePrompt}
-                      onChange={(e) => onUpdateSettings({ imgPositivePrompt: e.target.value })}
+                      onFocus={(e) => handleImgPromptFocus('imgPositive', e.currentTarget)}
+                      onBlur={() => handleImgPromptBlur('imgPositive')}
+                      onClick={(e) => syncImgPromptCursor(e.currentTarget)}
+                      onKeyUp={(e) => syncImgPromptCursor(e.currentTarget)}
+                      onSelect={(e) => syncImgPromptCursor(e.currentTarget)}
+                      onChange={(e) => {
+                        syncImgPromptCursor(e.currentTarget);
+                        onUpdateSettings({ imgPositivePrompt: e.target.value });
+                      }}
                       placeholder="한글로 대충 입력 후 [AI 다듬기 & 영문 번역]을 누르거나 영문 프롬프트를 입력하세요"
                       className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                    />
+                    <PromptTagAutocompleteDropdown
+                      value={settings.imgPositivePrompt}
+                      onChange={(next) => onUpdateSettings({ imgPositivePrompt: next })}
+                      active={imgPromptFocusField === 'imgPositive'}
+                      cursorPos={imgPromptCursorPos}
+                      onCursorAdvance={setImgPromptCursorPos}
+                      onInteract={markImgPromptDropdownInteraction}
+                      onClose={() => setImgPromptFocusField(null)}
                     />
                   </div>
                 </div>
@@ -4746,9 +4332,26 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   <textarea
                     rows={2}
                     value={settings.imgNegativePrompt || ''}
-                    onChange={(e) => onUpdateSettings({ imgNegativePrompt: e.target.value })}
+                    onFocus={(e) => handleImgPromptFocus('imgNegative', e.currentTarget)}
+                    onBlur={() => handleImgPromptBlur('imgNegative')}
+                    onClick={(e) => syncImgPromptCursor(e.currentTarget)}
+                    onKeyUp={(e) => syncImgPromptCursor(e.currentTarget)}
+                    onSelect={(e) => syncImgPromptCursor(e.currentTarget)}
+                    onChange={(e) => {
+                      syncImgPromptCursor(e.currentTarget);
+                      onUpdateSettings({ imgNegativePrompt: e.target.value });
+                    }}
                     placeholder="lowres, worst quality, bad anatomy..."
                     className="w-full px-3 py-2 rounded-lg kora-glass-input text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y"
+                  />
+                  <PromptTagAutocompleteDropdown
+                    value={settings.imgNegativePrompt || ''}
+                    onChange={(next) => onUpdateSettings({ imgNegativePrompt: next })}
+                    active={imgPromptFocusField === 'imgNegative'}
+                    cursorPos={imgPromptCursorPos}
+                    onCursorAdvance={setImgPromptCursorPos}
+                    onInteract={markImgPromptDropdownInteraction}
+                    onClose={() => setImgPromptFocusField(null)}
                   />
                 </div>
               </div>
@@ -6799,27 +6402,76 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               open={openBlocks.ragSettings}
               onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, ragSettings: v }))}
             >
-              <div className="space-y-3 pt-2">
+              <div className="space-y-2.5 pt-2">
                 <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                      통합 RAG · AI Core 가속 상태
+                      로어북 · LTM 시맨틱 RAG 리랭킹
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {settings.mlKitGenAi?.enabled === false
-                        ? 'AI Core 비활성 · 내장 경량 BM25/한국어 자모 인덱싱 사용'
-                        : 'ML Kit AI Core 및 통합 한국어 자모/바이그램 RAG 인덱스 활성'}
+                      한국어 자모·바이그램 하이브리드 검색 + 시맨틱 관련도 정렬
                     </p>
                   </div>
-                  {onOpenAiCore && (
-                    <button
-                      type="button"
-                      onClick={onOpenAiCore}
-                      className="kora-btn-glass h-8 px-3 rounded-xl text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] shrink-0"
-                    >
-                      AI Core 열기
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.mlKitGenAi?.enableSemanticRagRerank !== false}
+                    data-checked={settings.mlKitGenAi?.enableSemanticRagRerank !== false ? 'true' : 'false'}
+                    onClick={() => {
+                      const prev = settings.mlKitGenAi ?? DEFAULT_MLKIT_GENAI_SETTINGS;
+                      onUpdateSettings({
+                        mlKitGenAi: {
+                          ...prev,
+                          enableSemanticRagRerank: prev.enableSemanticRagRerank === false,
+                        },
+                      });
+                    }}
+                    className="kora-toggle shrink-0"
+                  >
+                    <span
+                      className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                        settings.mlKitGenAi?.enableSemanticRagRerank !== false
+                          ? 'translate-x-5'
+                          : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      통합 갤러리 시맨틱 검색
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      자연어 의미 기반으로 저장된 이미지·프롬프트 검색
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.mlKitGenAi?.enableSemanticGallerySearch !== false}
+                    data-checked={settings.mlKitGenAi?.enableSemanticGallerySearch !== false ? 'true' : 'false'}
+                    onClick={() => {
+                      const prev = settings.mlKitGenAi ?? DEFAULT_MLKIT_GENAI_SETTINGS;
+                      onUpdateSettings({
+                        mlKitGenAi: {
+                          ...prev,
+                          enableSemanticGallerySearch:
+                            prev.enableSemanticGallerySearch === false,
+                        },
+                      });
+                    }}
+                    className="kora-toggle shrink-0"
+                  >
+                    <span
+                      className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                        settings.mlKitGenAi?.enableSemanticGallerySearch !== false
+                          ? 'translate-x-5'
+                          : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
                 </div>
               </div>
             </CollapsibleBlock>

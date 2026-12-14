@@ -8,12 +8,15 @@ import React, {
 } from 'react';
 import { BookOpen, Loader2, X } from 'lucide-react';
 import {
-  applySelectedTagToPrompt,
+  applySelectedTagAtCursor,
   extractActiveTagToken,
   getActiveTagDictionaryPresetId,
+  getCachedTagDictionaryPreset,
   hasCustomKoreanTagCsvSync,
+  loadActiveKoreanTagDictionary,
   loadActiveKoreanTagDictionaryAsync,
   loadTagDictionaryPresetAsync,
+  meetsAutocompleteMinLength,
   searchKoreanTags,
   setActiveTagDictionaryPresetId,
   TAG_DICTIONARY_CHANGED_EVENT,
@@ -47,8 +50,14 @@ export function useKoreanTagDictionary(enabled: boolean): UseKoreanTagDictionary
   const [presetId, setPresetId] = useState<TagDictionaryPresetId>(() =>
     getActiveTagDictionaryPresetId()
   );
-  const [entries, setEntries] = useState<KoreanTagEntry[]>([]);
-  const [meta, setMeta] = useState<KoreanTagDictionaryMeta>(EMPTY_META);
+  const [entries, setEntries] = useState<KoreanTagEntry[]>(() => {
+    const cached = getCachedTagDictionaryPreset(getActiveTagDictionaryPresetId());
+    return cached?.entries || loadActiveKoreanTagDictionary().entries;
+  });
+  const [meta, setMeta] = useState<KoreanTagDictionaryMeta>(() => {
+    const cached = getCachedTagDictionaryPreset(getActiveTagDictionaryPresetId());
+    return cached?.meta || loadActiveKoreanTagDictionary().meta || EMPTY_META;
+  });
   const [loading, setLoading] = useState(false);
   const [hasCustomCsv, setHasCustomCsv] = useState<boolean>(() =>
     hasCustomKoreanTagCsvSync()
@@ -115,6 +124,7 @@ export function useKoreanTagDictionary(enabled: boolean): UseKoreanTagDictionary
 
 export function useTagInputFocus<T extends string>() {
   const [focusedField, setFocusedField] = useState<T | null>(null);
+  const [cursorPos, setCursorPos] = useState<number | undefined>(undefined);
   const interactingRef = useRef(false);
   const blurTimerRef = useRef<number | null>(null);
 
@@ -127,12 +137,22 @@ export function useTagInputFocus<T extends string>() {
 
   useEffect(() => clearBlurTimer, [clearBlurTimer]);
 
+  const syncCursor = useCallback(
+    (el: HTMLTextAreaElement | HTMLInputElement | null) => {
+      if (!el) return;
+      const pos = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
+      setCursorPos(pos);
+    },
+    []
+  );
+
   const handleFocus = useCallback(
-    (field: T) => {
+    (field: T, el?: HTMLTextAreaElement | HTMLInputElement | null) => {
       clearBlurTimer();
       setFocusedField(field);
+      if (el) syncCursor(el);
     },
-    [clearBlurTimer]
+    [clearBlurTimer, syncCursor]
   );
 
   const handleBlur = useCallback(
@@ -142,7 +162,7 @@ export function useTagInputFocus<T extends string>() {
         if (!interactingRef.current) {
           setFocusedField((cur) => (cur === field ? null : cur));
         }
-      }, 180);
+      }, 220);
     },
     [clearBlurTimer]
   );
@@ -153,13 +173,16 @@ export function useTagInputFocus<T extends string>() {
     if (typeof window !== 'undefined') {
       window.setTimeout(() => {
         interactingRef.current = false;
-      }, 320);
+      }, 360);
     }
   }, [clearBlurTimer]);
 
   return {
     focusedField,
     setFocusedField,
+    cursorPos,
+    setCursorPos,
+    syncCursor,
     handleFocus,
     handleBlur,
     markDropdownInteraction,
@@ -239,6 +262,10 @@ export const TagSuggestionItem: React.FC<TagSuggestionItemProps> = ({
   return (
     <button
       type="button"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        onInteract?.();
+      }}
       onMouseDown={(e) => {
         e.preventDefault();
         onInteract?.();
@@ -283,6 +310,8 @@ interface PromptTagAutocompleteDropdownProps {
   value: string;
   onChange: (next: string) => void;
   active: boolean;
+  cursorPos?: number;
+  onCursorAdvance?: (nextCursorPos: number) => void;
   maxResults?: number;
   onInteract?: () => void;
   onClose?: () => void;
@@ -295,31 +324,38 @@ export const PromptTagAutocompleteDropdown: React.FC<
   value,
   onChange,
   active,
+  cursorPos,
+  onCursorAdvance,
   maxResults = 10,
   onInteract,
   onClose,
   className = '',
 }) => {
-  const { token } = useMemo(() => extractActiveTagToken(value), [value]);
+  const { token } = useMemo(
+    () => extractActiveTagToken(value, cursorPos),
+    [value, cursorPos]
+  );
   const deferredToken = useDeferredValue(token);
-  const shouldLoad = active && token.length > 0;
+  // Lazy-load active dictionary (`betterwaifu_tags_kr.csv`) immediately on input focus
   const { entries, meta, presetId, loading, hasCustomCsv, switchPreset } =
-    useKoreanTagDictionary(shouldLoad);
+    useKoreanTagDictionary(active);
 
   const matches = useMemo(() => {
-    if (!active || !deferredToken) return [];
+    if (!active || !meetsAutocompleteMinLength(deferredToken)) return [];
     return searchKoreanTags(entries, deferredToken, maxResults);
   }, [active, deferredToken, entries, maxResults]);
 
-  if (!active || !token || (!loading && matches.length === 0)) {
+  const queryReady = meetsAutocompleteMinLength(token);
+  if (!active || !queryReady || (!loading && matches.length === 0)) {
     return null;
   }
 
   return (
     <div
+      onPointerDown={onInteract}
       onMouseDown={onInteract}
       onTouchStart={onInteract}
-      className={`rounded-2xl border border-slate-200/80 dark:border-white/[0.1] bg-white/95 dark:bg-[#12161f]/95 backdrop-blur-md shadow-xl p-2 space-y-2 ${className}`}
+      className={`relative z-50 mt-1.5 rounded-2xl border border-slate-200/80 dark:border-white/[0.1] bg-white/95 dark:bg-[#12161f]/95 backdrop-blur-md shadow-xl p-2 space-y-2 ${className}`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -359,9 +395,11 @@ export const PromptTagAutocompleteDropdown: React.FC<
               entry={entry}
               dense
               onInteract={onInteract}
-              onSelect={(selected) =>
-                onChange(applySelectedTagToPrompt(value, selected.tag))
-              }
+              onSelect={(selected) => {
+                const applied = applySelectedTagAtCursor(value, selected.tag, cursorPos);
+                onChange(applied.text);
+                onCursorAdvance?.(applied.cursorPos);
+              }}
             />
           ))}
         </div>
