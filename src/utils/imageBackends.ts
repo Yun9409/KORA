@@ -7,11 +7,13 @@ import type {
   EngineSettings,
   ImageBackendMode,
   LocalModel,
+  PromptRefineEngineMode,
 } from '../types/studio';
 import {
   buildActiveSdPayloadExtensions,
   getEffectiveActiveSdLoras,
   getSelectedSdModelConfig,
+  isSdVaultModelPath,
   resolveSdStudioSettings,
 } from './sdStudioHelpers';
 import {
@@ -43,7 +45,7 @@ import {
   sendLocalLlmChat,
 } from './localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from './nativeBridge';
-import { runWithAuxiliaryRouting } from './onDeviceLifecycle';
+import { runWithLocalLlmLifecycle } from './onDeviceLifecycle';
 
 export interface ImageGenerationProgress {
   step?: number;
@@ -930,7 +932,6 @@ async function generateViaSdApi(
   const rootUrl = clean.replace(/\/sdapi\/v1.*$/i, '');
   const sdStudio = backendTag === 'sd' ? resolveSdStudioSettings(settings.sdStudio) : null;
   const showPreview = backendTag === 'sd' ? (sdStudio?.showDiffusionProcess ?? true) : true;
-  const previewStride = backendTag === 'sd' ? Math.max(1, Math.round(sdStudio?.previewStride ?? 1)) : 1;
 
   const basePrompt =
     backendTag === 'sd' && settings.imgPromptPrefix?.trim()
@@ -975,7 +976,10 @@ async function generateViaSdApi(
           height: Math.max(256, Math.round(settings.imgHeight / 8) * 8),
           steps: Math.max(1, settings.imgSteps),
           cfg_scale: settings.imgCfgScale,
-          distilled_cfg_scale: settings.imgDistilledCfg,
+          ...(typeof settings.imgDistilledCfg === 'number' &&
+          Number.isFinite(settings.imgDistilledCfg)
+            ? { distilled_cfg_scale: settings.imgDistilledCfg }
+            : {}),
           ...(settings.imgSampler !== 'default' && samplerName && samplerName !== 'default'
             ? { sampler_name: samplerName }
             : {}),
@@ -988,28 +992,32 @@ async function generateViaSdApi(
         };
 
   if (backendTag === 'sd') {
-    payload.show_diffusion_process = showPreview;
-    if (showPreview) {
-      payload.show_diffusion_stride = previewStride;
-      payload.preview_format = 'jpeg';
-    }
     const sdExt = buildActiveSdPayloadExtensions(settings, {
       controlNetImageDataUrl: params.sdControlNetImageDataUrl,
       ipAdapterImageDataUrl: params.sdIpAdapterImageDataUrl,
     });
-    Object.assign(payload, sdExt.topLevel);
-    if (Object.keys(sdExt.overrideSettings).length > 0 || settings.sdModelName.trim()) {
-      payload.override_settings = {
-        ...(settings.sdModelName.trim()
-          ? { sd_model_checkpoint: settings.sdModelName.trim() }
-          : {}),
-        ...sdExt.overrideSettings,
-      };
+    for (const [k, v] of Object.entries(sdExt.topLevel)) {
+      if (v !== null && v !== undefined && v !== '' && v !== 'default') {
+        payload[k] = v;
+      }
+    }
+    const cleanOverrides: Record<string, unknown> = {};
+    if (settings.sdModelName.trim()) {
+      cleanOverrides.sd_model_checkpoint = settings.sdModelName.trim();
+    }
+    for (const [k, v] of Object.entries(sdExt.overrideSettings)) {
+      if (v !== null && v !== undefined && v !== '' && v !== 'default') {
+        cleanOverrides[k] = v;
+      }
+    }
+    if (Object.keys(cleanOverrides).length > 0) {
+      payload.override_settings = cleanOverrides;
       payload.override_settings_restore_afterwards = false;
     }
-    if (sdExt.sdcppExt) {
-      payload.sdcpp = sdExt.sdcppExt;
-      payload.kora_sd_ext = sdExt.sdcppExt;
+    for (const [k, v] of Object.entries(payload)) {
+      if (v === null || v === undefined || v === 'default') {
+        delete payload[k];
+      }
     }
   } else if (!params.promptOnly && backendTag === 'forge' && settings.forgeModelName.trim()) {
     payload.override_settings = {
@@ -1044,7 +1052,8 @@ async function generateViaSdApi(
   let pollInFlight = false;
   let lastPreviewDataUrl: string | undefined;
 
-  const progressInterval = params.onProgress
+  let progressInterval: number | null = null;
+  progressInterval = params.onProgress
     ? window.setInterval(() => {
           if (pollStopped || pollInFlight || params.signal?.aborted) return;
           pollInFlight = true;
@@ -1129,8 +1138,15 @@ async function generateViaSdApi(
                 previewDataUrl,
               });
             })
-            .catch(() => {
-              // Ignore transient progress poll hiccup
+            .catch((pollErr) => {
+              const errMsg = pollErr instanceof Error ? pollErr.message : String(pollErr);
+              if (/HTTP (400|404|405|501)\b/i.test(errMsg)) {
+                pollStopped = true;
+                if (progressInterval !== null) {
+                  window.clearInterval(progressInterval);
+                  progressInterval = null;
+                }
+              }
             })
             .finally(() => {
               pollInFlight = false;
@@ -2728,7 +2744,6 @@ async function generateViaNightmare(
   let pollInFlight = false;
   let lastPreviewDataUrl: string | undefined;
   const showPreview = settings.sdStudio?.showDiffusionProcess ?? true;
-  const previewStride = Math.max(1, Math.round(settings.sdStudio?.previewStride ?? 1));
 
   params.onProgress?.({
     phase: conn.embedded
@@ -2737,7 +2752,8 @@ async function generateViaNightmare(
     accelerator: 'Nightmare NPU',
   });
 
-  const progressInterval = params.onProgress
+  let progressInterval: number | null = null;
+  progressInterval = params.onProgress
     ? window.setInterval(() => {
         if (pollStopped || pollInFlight || params.signal?.aborted) return;
         pollInFlight = true;
@@ -2815,8 +2831,15 @@ async function generateViaNightmare(
               previewDataUrl,
             });
           })
-          .catch(() => {
-            // Keep waiting cleanly if progress endpoint is momentarily busy
+          .catch((pollErr) => {
+            const errMsg = pollErr instanceof Error ? pollErr.message : String(pollErr);
+            if (/HTTP (400|404|405|501)\b/i.test(errMsg)) {
+              pollStopped = true;
+              if (progressInterval !== null) {
+                window.clearInterval(progressInterval);
+                progressInterval = null;
+              }
+            }
           })
           .finally(() => {
             pollInFlight = false;
@@ -2851,8 +2874,6 @@ async function generateViaNightmare(
           ...(negText ? { negative_prompt: negText } : {}),
           seed: usedSeed,
           batch_size: 1,
-          show_diffusion_process: showPreview,
-          ...(showPreview ? { show_diffusion_stride: previewStride, preview_format: 'jpeg' } : {}),
         }
       : {
           prompt: params.prompt.trim(),
@@ -2863,8 +2884,6 @@ async function generateViaNightmare(
           height: Math.max(256, Math.round(settings.imgHeight / 16) * 16),
           seed: usedSeed,
           batch_size: 1,
-          show_diffusion_process: showPreview,
-          ...(showPreview ? { show_diffusion_stride: previewStride, preview_format: 'jpeg' } : {}),
           ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
           ...(settings.nightmareModelName.trim()
             ? { override_settings: { sd_model_checkpoint: settings.nightmareModelName.trim() } }
@@ -2907,8 +2926,6 @@ async function generateViaNightmare(
       prompt: params.prompt.trim(),
       ...(shouldSendNegative ? { negative: negText } : {}),
       seed: usedSeed,
-      show_diffusion_process: showPreview,
-      ...(showPreview ? { show_diffusion_stride: previewStride, preview_format: 'jpeg' } : {}),
     };
 
     // Preserve ALL model/LoRA/steps/CFG/resolution settings on workflow runs & chat prompt-only runs
@@ -3917,6 +3934,7 @@ export async function refineAndTranslateImagePrompt(options: {
   rawPrompt: string;
   stylePrefix?: string;
   fixedAppearance?: string;
+  engineMode?: PromptRefineEngineMode;
   signal?: AbortSignal;
   onStatus?: (msg: string) => void;
 }): Promise<string> {
@@ -3946,22 +3964,104 @@ export async function refineAndTranslateImagePrompt(options: {
     .filter(Boolean)
     .join('\n\n');
 
-  const res = await runWithAuxiliaryRouting({
-    baseSettings: options.settings,
-    models: options.models,
-    taskKind: 'scene_prompt',
-    activityLabel: '이미지 프롬프트 AI 다듬기 · 영문 번역 중…',
-    onStatus: options.onStatus,
-    signal: options.signal,
-    allowFallbackToMain: true,
-    task: (effectiveSettings, sig) =>
-      sendLocalLlmChat(
-        effectiveSettings,
-        systemInstruction,
-        [{ role: 'user', content: cleanInput }],
-        sig
-      ),
-  });
+  const engineMode: PromptRefineEngineMode =
+    options.engineMode || options.settings.promptRefineEngine || 'chat_room';
+
+  let res: { text: string; model: string };
+  if (engineMode === 'aicore') {
+    const aiCoreSettings: EngineSettings = {
+      ...options.settings,
+      activeLlmRuntime: 'aicore',
+    };
+    res = await runWithLocalLlmLifecycle(
+      aiCoreSettings,
+      options.models,
+      () =>
+        sendLocalLlmChat(
+          aiCoreSettings,
+          systemInstruction,
+          [{ role: 'user', content: cleanInput }],
+          options.signal
+        ),
+      {
+        activityLabel: 'Android AICore로 프롬프트 다듬기 중…',
+        onStatus: options.onStatus,
+      }
+    );
+  } else if (engineMode === 'local_main') {
+    const installedLocalLlms = options.models.filter(
+      (m) =>
+        m.category === 'llm' &&
+        Boolean(m.filePath) &&
+        !isSdVaultModelPath(m.filePath) &&
+        ((m.format || '').toUpperCase() === 'GGUF' ||
+          (m.format || '').toUpperCase() === 'LITERT' ||
+          /\.(gguf|litertlm|task)$/i.test(m.fileName))
+    );
+    const targetModel =
+      installedLocalLlms.find((m) => m.id === options.settings.activeLocalModelId) ||
+      installedLocalLlms[0];
+    if (!targetModel) {
+      throw new Error(
+        '설치된 메인 로컬 LLM 모델(GGUF / LiteRT-LM)이 없습니다. [로컬 모델]에서 모델을 추가해 주세요.'
+      );
+    }
+    const isLiteRt =
+      (targetModel.format || '').toUpperCase() === 'LITERT' ||
+      /\.(litertlm|task)$/i.test(targetModel.fileName);
+    const localSettings: EngineSettings = {
+      ...options.settings,
+      activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+      activeLocalModelId: targetModel.id,
+    };
+    res = await runWithLocalLlmLifecycle(
+      localSettings,
+      options.models,
+      () =>
+        sendLocalLlmChat(
+          localSettings,
+          systemInstruction,
+          [{ role: 'user', content: cleanInput }],
+          options.signal
+        ),
+      {
+        activityLabel: `${targetModel.name || targetModel.fileName}로 프롬프트 다듬기 중…`,
+        onStatus: options.onStatus,
+      }
+    );
+  } else if (engineMode === 'remote_api') {
+    if (!options.settings.llmBaseUrl.trim() || !options.settings.llmModelName.trim()) {
+      throw new Error(
+        '원격 API 주소와 모델명이 설정되지 않았습니다. [설정 → 모델 · API]에서 OpenRouter/원격 API를 설정해 주세요.'
+      );
+    }
+    const apiSettings: EngineSettings = {
+      ...options.settings,
+      activeLlmRuntime: 'api',
+    };
+    res = await sendLocalLlmChat(
+      apiSettings,
+      systemInstruction,
+      [{ role: 'user', content: cleanInput }],
+      options.signal
+    );
+  } else {
+    res = await runWithLocalLlmLifecycle(
+      options.settings,
+      options.models,
+      () =>
+        sendLocalLlmChat(
+          options.settings,
+          systemInstruction,
+          [{ role: 'user', content: cleanInput }],
+          options.signal
+        ),
+      {
+        activityLabel: '채팅룸 엔진으로 프롬프트 다듬기 · 영문 번역 중…',
+        onStatus: options.onStatus,
+      }
+    );
+  }
 
   const cleaned = cleanRefinedImagePromptOutput(res.text, {
     stylePrefix: options.stylePrefix,

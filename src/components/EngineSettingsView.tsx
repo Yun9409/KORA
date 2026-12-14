@@ -12,9 +12,11 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FolderOpen,
   Globe,
   HardDrive,
   Images,
+  Loader2,
   MessageSquare,
   Monitor,
   Moon,
@@ -39,16 +41,19 @@ import { motion } from 'motion/react';
 import { animate } from 'animejs';
 import { shouldRunSmoothMotion, stopAnime } from '../utils/animeMotion';
 import type {
+  ActiveLoraItem,
   AppLanguage,
   CharacterCard,
   ChatTemplatePreset,
   ChatTextColorSettings,
   EngineSettings,
+  GeneratedImageItem,
   ImagePrefixPreset,
   KvCacheQuantType,
   LocalModel,
   RisuPreset,
   SavedComfyWorkflow,
+  SdModelConfig,
   UserPersona,
 } from '../types/studio';
 import {
@@ -64,6 +69,7 @@ import {
 import {
   assembleThreeStageImagePrompt,
   CUSTOM_IMAGE_API_TEMPLATES,
+  fetchSdBackendCatalog,
   LATEST_NOVELAI_MODELS,
   LATEST_OPENROUTER_IMAGE_MODELS,
   testImageBackendConnection,
@@ -75,8 +81,24 @@ import {
 import {
   isNativeAndroidApp,
   KoraOnDevice,
+  type EmbeddedNightmareModelInfo,
+  type EmbeddedNightmareSharedFile,
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
+import { loadGalleryImagesFromIdb } from '../utils/imageGalleryIdb';
+import {
+  buildModelLatestImageMap,
+  cleanupUnusedSdVaultFiles,
+  collectSdModelVaultPaths,
+  findLatestGalleryImageForModel,
+  getSelectedSdModelConfig,
+  isSdVaultModelPath,
+  normalizeModelMatchKey,
+  pickSdFileWithVaultFallback,
+  resolveSdStudioSettings,
+  stripModelFileExtension,
+  syncSdModelsRegistry,
+} from '../utils/sdStudioHelpers';
 import { getStorageDiagnostics } from '../utils/studioPersistenceIdb';
 import {
   DEFAULT_COMPONENT_MANIFEST_URL,
@@ -125,6 +147,8 @@ import {
   PresetToggleControlList,
 } from './PresetToggleControlList';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
+import { SdModelPickerSheet } from './SdModelPickerSheet';
+import { SdModelConfigModal } from './SdModelConfigModal';
 
 export type SettingsSectionTab = 'inference' | 'system' | 'advanced';
 
@@ -370,6 +394,19 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [clearLtmHistory, setClearLtmHistory] = useState(false);
   const [comfyWfNameDraft, setComfyWfNameDraft] = useState('');
   const [comfyWfMsg, setComfyWfMsg] = useState<string | null>(null);
+  const [sdPickerOpen, setSdPickerOpen] = useState(false);
+  const [sdPickerAdd, setSdPickerAdd] = useState(false);
+  const [sdEditingModel, setSdEditingModel] = useState<SdModelConfig | null>(null);
+  const [sdEditingIsNew, setSdEditingIsNew] = useState(false);
+  const [sdGalleryItems, setSdGalleryItems] = useState<GeneratedImageItem[]>([]);
+  const [sdNightmareModels, setSdNightmareModels] = useState<EmbeddedNightmareModelInfo[]>([]);
+  const [sdNightmareSharedFiles, setSdNightmareSharedFiles] = useState<EmbeddedNightmareSharedFile[]>([]);
+  const [sdLoadingCatalog, setSdLoadingCatalog] = useState(false);
+  const [sdLoraOpen, setSdLoraOpen] = useState(false);
+  const [sdLoraInput, setSdLoraInput] = useState('');
+  const [sdLoraFilePath, setSdLoraFilePath] = useState('');
+  const [sdLoraWeight, setSdLoraWeight] = useState('1.0');
+  const [sdPickingLora, setSdPickingLora] = useState(false);
   const comfyWfFileRef = useRef<HTMLInputElement | null>(null);
   const componentUpdatePollRef = useRef<number | null>(null);
   const apkInstallPollRef = useRef<number | null>(null);
@@ -595,7 +632,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const activeLocalModel = useMemo(
     () =>
       models.find(
-        (m) => m.id === settings.activeLocalModelId && Boolean(m.filePath)
+        (m) =>
+          m.id === settings.activeLocalModelId &&
+          Boolean(m.filePath) &&
+          !isSdVaultModelPath(m.filePath)
       ) || null,
     [models, settings.activeLocalModelId]
   );
@@ -606,6 +646,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         (m) =>
           m.category === 'llm' &&
           Boolean(m.filePath) &&
+          !isSdVaultModelPath(m.filePath) &&
           !isMmprojModelFile(m.fileName) &&
           ((m.format || '').toUpperCase() === 'GGUF' ||
             (m.format || '').toUpperCase() === 'LITERT' ||
@@ -613,6 +654,76 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       ),
     [models]
   );
+
+  const sdStudio = useMemo(
+    () => resolveSdStudioSettings(settings.sdStudio),
+    [settings.sdStudio]
+  );
+  const selectedSdModel = useMemo(() => getSelectedSdModelConfig(settings), [settings]);
+  const sdGalleryLatestByModel = useMemo(
+    () => buildModelLatestImageMap(sdGalleryItems),
+    [sdGalleryItems]
+  );
+  const activeSdModelPoster = useMemo(() => {
+    if (selectedSdModel) {
+      return findLatestGalleryImageForModel(
+        selectedSdModel,
+        sdGalleryLatestByModel,
+        sdGalleryItems
+      );
+    }
+    if (settings.sdModelName.trim()) {
+      return findLatestGalleryImageForModel(
+        {
+          id: settings.sdModelName,
+          name: settings.sdModelName,
+          checkpointPath: settings.sdModelName,
+        },
+        sdGalleryLatestByModel,
+        sdGalleryItems
+      );
+    }
+    return null;
+  }, [selectedSdModel, settings.sdModelName, sdGalleryLatestByModel, sdGalleryItems]);
+
+  useEffect(() => {
+    if (settings.imageBackend !== 'sd' && !sdPickerOpen) return;
+    let active = true;
+    loadGalleryImagesFromIdb()
+      .then((list) => {
+        if (active) setSdGalleryItems(list);
+      })
+      .catch(() => {});
+    if (isNativeAndroidApp()) {
+      KoraOnDevice.getNightmareStatus()
+        .then((st) => {
+          if (!active) return;
+          setSdNightmareModels(st.installedModels || []);
+          setSdNightmareSharedFiles(st.sharedModelFiles || []);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, [settings.imageBackend, sdPickerOpen]);
+
+  const refreshSdServerCatalog = async () => {
+    setSdLoadingCatalog(true);
+    try {
+      const cat = await fetchSdBackendCatalog(settings);
+      if (cat.models.length > 0) {
+        setFetchedImageModelsByBackend((prev) => ({
+          ...prev,
+          sd: cat.models,
+        }));
+      }
+    } catch {
+      // Ignore probe failure
+    } finally {
+      setSdLoadingCatalog(false);
+    }
+  };
 
   const fallbackSwitchLocalModel = activeLocalModel || registeredLocalLlms[0] || null;
   const isLocalRuntimeActive =
@@ -1676,7 +1787,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap"
                       >
                         <Images className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-                        통합 갤러리
+                        KORA 갤러리에서 선택
                       </button>
                       <button
                         type="button"
@@ -3587,43 +3698,246 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 />
               </div>
               {settings.imageBackend === 'sd' && (
-                <div className="space-y-2.5 pt-1">
-                  <div className="space-y-1">
-                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">
-                      Layla SD 모델 체크포인트 (선택)
-                    </label>
-                    {(fetchedImageModelsByBackend.sd || []).length > 0 && (
-                      <select
-                        value={
-                          (fetchedImageModelsByBackend.sd || []).includes(settings.sdModelName)
-                            ? settings.sdModelName
-                            : '__custom__'
-                        }
-                        onChange={(e) => {
-                          if (e.target.value !== '__custom__') {
-                            onUpdateSettings({ sdModelName: e.target.value });
-                          }
+                <div className="space-y-3 pt-1">
+                  {/* MODEL Tile Picker Card */}
+                  <div className="rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-slate-900/[0.03] dark:bg-white/[0.03] p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold tracking-wider uppercase text-slate-500 dark:text-slate-400">
+                        MODEL
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSdPickerAdd(true);
+                          setSdPickerOpen(true);
                         }}
-                        className={numInputClass}
-                        aria-label="Layla SD 모델 목록 선택"
+                        className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1"
                       >
-                        <option value="__custom__">
-                          직접 입력 ({settings.sdModelName || '기본 모델'})
-                        </option>
-                        {(fetchedImageModelsByBackend.sd || []).map((id) => (
-                          <option key={id} value={id}>
-                            {id}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                        <Plus className="w-3 h-3" />
+                        모델 추가
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      {activeSdModelPoster ? (
+                        <img
+                          src={activeSdModelPoster}
+                          alt={selectedSdModel?.name || settings.sdModelName || 'SD Model'}
+                          className="w-11 h-11 rounded-xl object-cover shrink-0 border border-white/15"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-800 flex items-center justify-center shrink-0">
+                          <Sparkles className="w-4 h-4 text-white" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {selectedSdModel?.name || settings.sdModelName || '서버 기본 활성 모델'}
+                        </p>
+                        {selectedSdModel && (
+                          <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            {selectedSdModel.kind === 'dit' ? 'DiT' : selectedSdModel.kind}
+                            {selectedSdModel.weightType && selectedSdModel.weightType !== 'default'
+                              ? ` · ${selectedSdModel.weightType}`
+                              : ''}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSdPickerAdd(false);
+                          setSdPickerOpen(true);
+                        }}
+                        className="kora-btn-primary h-8 px-3 rounded-xl text-[11px] font-semibold shrink-0"
+                      >
+                        모델 선택
+                      </button>
+                      {selectedSdModel && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSdEditingIsNew(false);
+                            setSdEditingModel(selectedSdModel);
+                          }}
+                          className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-200 shrink-0"
+                          aria-label="선택된 모델 설정"
+                          title="모델 설정"
+                        >
+                          <Settings className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={settings.sdModelName}
                       onChange={(e) => onUpdateSettings({ sdModelName: e.target.value })}
-                      placeholder="비워두면 서버 활성 모델 사용"
+                      placeholder="직접 모델명/경로 입력 (비워두면 서버 활성 모델 사용)"
                       className={numInputClass}
                     />
+                  </div>
+
+                  {/* LORAS Quick Section */}
+                  <div className="rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-slate-900/[0.03] dark:bg-white/[0.03] p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold tracking-wider uppercase text-slate-500 dark:text-slate-400">
+                        LORAS ({(settings.activeLoras || []).filter((l) => l.enabled !== false).length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSdLoraOpen((v) => !v)}
+                        className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                      >
+                        <Plus className="w-3 h-3 text-[#3B9EFF]" />
+                        LoRA 추가
+                      </button>
+                    </div>
+                    {sdLoraOpen && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <input
+                          type="text"
+                          value={sdLoraInput}
+                          onChange={(e) => {
+                            setSdLoraInput(e.target.value);
+                            setSdLoraFilePath(e.target.value);
+                          }}
+                          placeholder="LoRA 파일명 또는 경로"
+                          className={`${numInputClass} flex-1 min-w-[130px]`}
+                        />
+                        <button
+                          type="button"
+                          disabled={sdPickingLora}
+                          onClick={async () => {
+                            if (sdPickingLora) return;
+                            setSdPickingLora(true);
+                            try {
+                              const picked = await pickSdFileWithVaultFallback('loras');
+                              if (!picked) return;
+                              const parsedW = Number(sdLoraWeight);
+                              const item: ActiveLoraItem = {
+                                id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                                name: stripModelFileExtension(picked.name),
+                                filePath: picked.path,
+                                weight: Number.isFinite(parsedW) ? parsedW : 1,
+                                enabled: true,
+                              };
+                              const nextLoras = [...(settings.activeLoras || []), item];
+                              onUpdateSettings({ activeLoras: nextLoras });
+                              syncSdModelsRegistry(sdStudio.models, nextLoras);
+                              setSdLoraInput('');
+                              setSdLoraFilePath('');
+                              setSdLoraWeight('1.0');
+                            } catch (err) {
+                              setImageApiError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'LoRA 파일을 비공개 보관함에 복사하지 못했습니다.'
+                              );
+                            } finally {
+                              setSdPickingLora(false);
+                            }
+                          }}
+                          className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                        >
+                          {sdPickingLora ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                          ) : (
+                            <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                          )}
+                          {sdPickingLora ? '복사 중…' : '파일 선택'}
+                        </button>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={sdLoraWeight}
+                          onChange={(e) => setSdLoraWeight(e.target.value)}
+                          className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const clean = sdLoraInput.trim() || sdLoraFilePath.trim();
+                            if (!clean) return;
+                            const parsedW = Number(sdLoraWeight);
+                            const item: ActiveLoraItem = {
+                              id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                              name: stripModelFileExtension(sdLoraInput.trim() || clean),
+                              filePath: sdLoraFilePath.trim() || clean,
+                              weight: Number.isFinite(parsedW) ? parsedW : 1,
+                              enabled: true,
+                            };
+                            const nextLoras = [...(settings.activeLoras || []), item];
+                            onUpdateSettings({ activeLoras: nextLoras });
+                            syncSdModelsRegistry(sdStudio.models, nextLoras);
+                            setSdLoraInput('');
+                            setSdLoraFilePath('');
+                            setSdLoraWeight('1.0');
+                          }}
+                          className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold"
+                        >
+                          추가
+                        </button>
+                      </div>
+                    )}
+                    {(settings.activeLoras || []).length > 0 && (
+                      <div className="space-y-1.5">
+                        {(settings.activeLoras || []).map((lora, idx) => (
+                          <div
+                            key={lora.id}
+                            className="flex items-center gap-2 rounded-lg bg-slate-900/[0.04] dark:bg-white/[0.04] px-2.5 py-1.5"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={lora.enabled !== false}
+                              onChange={(e) => {
+                                const nextLoras = [...(settings.activeLoras || [])];
+                                nextLoras[idx] = { ...lora, enabled: e.target.checked };
+                                onUpdateSettings({ activeLoras: nextLoras });
+                                syncSdModelsRegistry(sdStudio.models, nextLoras);
+                              }}
+                              className="accent-[#3B9EFF]"
+                            />
+                            <span className="flex-1 min-w-0 text-xs font-mono truncate text-slate-800 dark:text-slate-100">
+                              {lora.name}
+                            </span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={lora.weight}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                const nextLoras = [...(settings.activeLoras || [])];
+                                nextLoras[idx] = {
+                                  ...lora,
+                                  weight: Number.isFinite(v) ? v : 0,
+                                };
+                                onUpdateSettings({ activeLoras: nextLoras });
+                                syncSdModelsRegistry(sdStudio.models, nextLoras);
+                              }}
+                              className="kora-input w-16 h-7 px-1.5 rounded-lg text-[11px] font-mono text-right text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextLoras = (settings.activeLoras || []).filter(
+                                  (_, i) => i !== idx
+                                );
+                                onUpdateSettings({ activeLoras: nextLoras });
+                                syncSdModelsRegistry(sdStudio.models, nextLoras);
+                                void cleanupUnusedSdVaultFiles(
+                                  [lora.filePath || lora.name],
+                                  sdStudio.models,
+                                  nextLoras
+                                );
+                              }}
+                              className="text-slate-400 hover:text-rose-500 p-1"
+                              aria-label={`${lora.name} 제거`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">
@@ -6633,11 +6947,122 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           isOpen={wallpaperPickerOpen}
           onClose={() => setWallpaperPickerOpen(false)}
           title="배경화면 선택"
-          subtitle="통합 갤러리에서 배경으로 쓸 이미지를 선택하세요"
+          subtitle="KORA 통합 갤러리에서 배경으로 쓸 이미지를 선택하세요"
           currentImageUrl={wallpaperDataUrl}
           onSelect={(item) => {
             onChangeWallpaper?.(item.dataUrl);
             setWallpaperPickerOpen(false);
+          }}
+        />
+        <SdModelPickerSheet
+          open={sdPickerOpen}
+          initialShowAddModal={sdPickerAdd}
+          models={sdStudio.models}
+          serverModels={fetchedImageModelsByBackend.sd || []}
+          nightmareModels={sdNightmareModels}
+          nightmareSharedFiles={sdNightmareSharedFiles}
+          selectedModelId={sdStudio.selectedModelId}
+          selectedModelName={settings.sdModelName}
+          galleryLatestByModel={sdGalleryLatestByModel}
+          galleryItems={sdGalleryItems}
+          loadingServer={sdLoadingCatalog}
+          onRefreshServer={() => void refreshSdServerCatalog()}
+          onSelectModel={(model) => {
+            const existing = sdStudio.models.find((m) => m.id === model.id);
+            const nextModels = existing ? sdStudio.models : [model, ...sdStudio.models];
+            const checkpointOrName =
+              model.checkpointPath || model.diffusionModelPath || model.name;
+            onUpdateSettings({
+              sdModelName: checkpointOrName,
+              sdStudio: {
+                ...sdStudio,
+                models: nextModels,
+                selectedModelId: model.id,
+              },
+            });
+            syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+          }}
+          onOpenModelConfig={(model) => {
+            setSdPickerOpen(false);
+            setSdEditingIsNew(false);
+            setSdEditingModel(model);
+          }}
+          onAddModel={(created) => {
+            const exists = sdStudio.models.some(
+              (x) => normalizeModelMatchKey(x.name) === normalizeModelMatchKey(created.name)
+            );
+            const nextModels = exists ? sdStudio.models : [created, ...sdStudio.models];
+            onUpdateSettings({
+              sdStudio: {
+                ...sdStudio,
+                models: nextModels,
+                selectedModelId: created.id,
+              },
+            });
+            syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+          }}
+          onClose={() => {
+            setSdPickerOpen(false);
+            setSdPickerAdd(false);
+          }}
+        />
+        <SdModelConfigModal
+          open={Boolean(sdEditingModel)}
+          model={sdEditingModel}
+          isNew={sdEditingIsNew}
+          sharedPaths={sdStudio.sharedPaths}
+          nightmareSharedFiles={sdNightmareSharedFiles}
+          onClose={() => setSdEditingModel(null)}
+          onSave={(updated) => {
+            const prevModel = sdStudio.models.find((m) => m.id === updated.id);
+            const exists = Boolean(prevModel);
+            const nextModels = exists
+              ? sdStudio.models.map((m) => (m.id === updated.id ? updated : m))
+              : [updated, ...sdStudio.models];
+            const shouldSyncName =
+              sdStudio.selectedModelId === updated.id || !sdStudio.selectedModelId;
+            onUpdateSettings({
+              ...(shouldSyncName
+                ? {
+                    sdModelName:
+                      updated.checkpointPath || updated.diffusionModelPath || updated.name,
+                  }
+                : {}),
+              sdStudio: {
+                ...sdStudio,
+                models: nextModels,
+                selectedModelId: shouldSyncName ? updated.id : sdStudio.selectedModelId,
+              },
+            });
+            syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+            if (prevModel) {
+              void cleanupUnusedSdVaultFiles(
+                collectSdModelVaultPaths(prevModel),
+                nextModels,
+                settings.activeLoras || []
+              );
+            }
+          }}
+          onDelete={(id) => {
+            const removedModel = sdStudio.models.find((m) => m.id === id);
+            const nextModels = sdStudio.models.filter((m) => m.id !== id);
+            const clearedSelection = sdStudio.selectedModelId === id;
+            onUpdateSettings({
+              ...(clearedSelection ? { sdModelName: '' } : {}),
+              sdStudio: {
+                ...sdStudio,
+                models: nextModels,
+                selectedModelId: clearedSelection ? '' : sdStudio.selectedModelId,
+              },
+            });
+            syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+            if (removedModel) {
+              void cleanupUnusedSdVaultFiles(
+                collectSdModelVaultPaths(removedModel),
+                nextModels,
+                settings.activeLoras || []
+              );
+            }
           }}
         />
       </div>

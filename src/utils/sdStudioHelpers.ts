@@ -9,6 +9,153 @@ import type {
   SdTriState,
 } from '../types/studio';
 import { resolveGalleryPosterUrl } from './imageGalleryIdb';
+import {
+  isNativeAndroidApp,
+  KoraOnDevice,
+  type PickedSdVaultFile,
+  type SdVaultCategory,
+} from './nativeBridge';
+
+export const SD_MODELS_REGISTRY_KEY = 'kora_sd_models_registry';
+
+export function isSdVaultModelPath(filePath?: string): boolean {
+  if (!filePath) return false;
+  const norm = filePath.replace(/\\/g, '/').toLowerCase();
+  return norm.includes('/kora_vault/sd_models/') || norm.endsWith('/kora_vault/sd_models') || norm.startsWith('kora_vault/sd_models/');
+}
+
+export function stripModelFileExtension(nameOrPath: string): string {
+  const base = nameOrPath.split(/[\\/]/).pop() || nameOrPath;
+  return base.replace(/\.(safetensors|gguf|ckpt|pt|pth|bin|json|onnx|mnn)$/i, '').trim() || base;
+}
+
+export function syncSdModelsRegistry(
+  models: SdModelConfig[],
+  activeLoras: ActiveLoraItem[] = []
+): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      SD_MODELS_REGISTRY_KEY,
+      JSON.stringify({
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        models,
+        activeLoras,
+      })
+    );
+  } catch {
+    // Ignore storage quota / SSR errors
+  }
+}
+
+export async function pickSdFileWithVaultFallback(
+  category: SdVaultCategory
+): Promise<PickedSdVaultFile | null> {
+  if (isNativeAndroidApp()) {
+    try {
+      const picked = await KoraOnDevice.pickSdModelFile({ category });
+      if (!picked?.path) return null;
+      return picked;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/취소|cancel/i.test(msg)) return null;
+      throw err;
+    }
+  }
+
+  if (typeof document === 'undefined') return null;
+  return new Promise<PickedSdVaultFile | null>((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.safetensors,.gguf,.ckpt,.pt,.pth,.bin,.json,.onnx,*/*';
+    let settled = false;
+    const finish = (val: PickedSdVaultFile | null) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(val);
+    };
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) {
+        finish(null);
+        return;
+      }
+      finish({
+        path: file.name,
+        name: file.name,
+        sizeBytes: file.size,
+        category,
+        copied: false,
+        inVault: false,
+      });
+    };
+    input.oncancel = () => finish(null);
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+export function collectSdModelVaultPaths(model?: SdModelConfig | null): string[] {
+  if (!model) return [];
+  const raw = [
+    model.checkpointPath,
+    model.diffusionModelPath,
+    model.highNoiseDiffusionModelPath,
+    model.uncondDiffusionModelPath,
+    model.vaePath,
+    model.taePath,
+    model.clipLPath,
+    model.clipGPath,
+    model.t5xxlPath,
+    model.llmPath,
+    model.llmVisionPath,
+    model.clipVisionPath,
+    model.tokenizerPath,
+    model.controlNetPath,
+    model.ipAdapterPath,
+    model.photoMakerPath,
+    model.pulidPath,
+    model.motionModulePath,
+    ...(model.pinnedLoras || []).map((l) => l.filePath || l.name),
+    ...(model.embeddings || []).map((e) => e.path),
+  ];
+  return raw.filter((p): p is string => Boolean(p && p.trim()));
+}
+
+export async function cleanupUnusedSdVaultFiles(
+  candidatePaths: Array<string | undefined>,
+  remainingModels: SdModelConfig[],
+  remainingLoras: ActiveLoraItem[] = []
+): Promise<void> {
+  if (!isNativeAndroidApp()) return;
+  const stillReferenced = new Set<string>();
+  for (const m of remainingModels) {
+    for (const p of collectSdModelVaultPaths(m)) {
+      stillReferenced.add(p.trim());
+    }
+  }
+  for (const l of remainingLoras) {
+    const p = (l.filePath || l.name || '').trim();
+    if (p) stillReferenced.add(p);
+  }
+  const uniqueCandidates = Array.from(
+    new Set(
+      candidatePaths
+        .map((p) => (p || '').trim())
+        .filter((p) => p && isSdVaultModelPath(p) && !stillReferenced.has(p))
+    )
+  );
+  for (const filePath of uniqueCandidates) {
+    try {
+      await KoraOnDevice.deleteSdVaultFile({ filePath });
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
 
 export const SD_RESOLUTION_PRESETS: Array<{ label: string; w: number; h: number }> = [
   { label: '512×512', w: 512, h: 512 },
@@ -442,7 +589,7 @@ function triToBool(val?: SdTriState): boolean | undefined {
 
 function putIfDefined(obj: Record<string, unknown>, key: string, val: unknown): void {
   if (val === undefined || val === null) return;
-  if (typeof val === 'string' && !val.trim()) return;
+  if (typeof val === 'string' && (!val.trim() || val.trim() === 'default')) return;
   if (typeof val === 'number' && !Number.isFinite(val)) return;
   obj[key] = val;
 }
@@ -487,11 +634,9 @@ export function buildActiveSdPayloadExtensions(
       'uncondDiffusionModelPath',
       resolveSharedSdFilePath(model.uncondDiffusionModelPath, 'model', studio.sharedPaths)
     );
-    putIfDefined(
-      loadExt,
-      'vaePath',
-      resolveSharedSdFilePath(model.vaePath, 'vae', studio.sharedPaths)
-    );
+    const resolvedVae = resolveSharedSdFilePath(model.vaePath, 'vae', studio.sharedPaths);
+    putIfDefined(loadExt, 'vaePath', resolvedVae);
+    putIfDefined(overrideSettings, 'sd_vae', resolvedVae);
     putIfDefined(
       loadExt,
       'taePath',

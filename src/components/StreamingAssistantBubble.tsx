@@ -253,7 +253,7 @@ export const StreamingAssistantBubble: React.FC<StreamingAssistantBubbleProps> =
                   fontSize: `${fontSize}px`,
                   lineHeight,
                 }}
-                className="text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words"
+                className="text-slate-800 dark:text-slate-100 break-words"
               >
                 <ChatFormattedText
                   text={snap.content}
@@ -340,7 +340,7 @@ export const StreamingAssistantBubble: React.FC<StreamingAssistantBubbleProps> =
             )}
 
             {snap.content && (
-              <div data-no-i18n="true" className="whitespace-pre-wrap break-words">
+              <div data-no-i18n="true" className="break-words">
                 <ChatFormattedText
                   text={snap.content}
                   colors={chatTextColors}

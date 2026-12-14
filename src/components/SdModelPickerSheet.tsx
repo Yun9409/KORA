@@ -4,8 +4,10 @@ import {
   Cloud,
   Cpu,
   Download,
+  FolderOpen,
   FolderSync,
   Image as ImageIcon,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -31,7 +33,9 @@ import {
   findLatestGalleryImageForModel,
   isDitModelCandidate,
   normalizeModelMatchKey,
+  pickSdFileWithVaultFallback,
   SD_WEIGHT_TYPE_PILLS,
+  stripModelFileExtension,
 } from '../utils/sdStudioHelpers';
 
 interface SdModelPickerSheetProps {
@@ -88,6 +92,8 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   const [addWeightType, setAddWeightType] = useState('q4_0');
   const [addTagsText, setAddTagsText] = useState('');
   const [addRuntimeTags, setAddRuntimeTags] = useState<SdModelRuntimeTag[]>(['downloaded']);
+  const [pickingAddFile, setPickingAddFile] = useState(false);
+  const [pickAddError, setPickAddError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -209,7 +215,41 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
     setAddWeightType('q4_0');
     setAddTagsText('');
     setAddRuntimeTags(['downloaded']);
+    setPickAddError(null);
     setShowAddForm(true);
+  };
+
+  const handlePickAddModelFile = async () => {
+    if (pickingAddFile) return;
+    setPickAddError(null);
+    setPickingAddFile(true);
+    try {
+      const picked = await pickSdFileWithVaultFallback('checkpoints');
+      if (!picked) return;
+      setAddPath(picked.path);
+      if (!addName.trim()) {
+        setAddName(stripModelFileExtension(picked.name));
+      }
+      const detectedDit = isDitModelCandidate({
+        name: picked.name,
+        diffusionModelPath: picked.path,
+      });
+      if (detectedDit) {
+        setAddKind('dit');
+        if (!addWeightType || addWeightType === 'default') {
+          setAddWeightType('q4_0');
+        }
+      } else if (addKind === 'api') {
+        setAddKind('checkpoint');
+      }
+      setAddRuntimeTags((prev) => (prev.includes('downloaded') ? prev : [...prev, 'downloaded']));
+    } catch (err) {
+      setPickAddError(
+        err instanceof Error ? err.message : '파일을 비공개 보관함에 복사하지 못했습니다.'
+      );
+    } finally {
+      setPickingAddFile(false);
+    }
   };
 
   const handleKindChange = (nextKind: SdModelKind) => {
@@ -249,19 +289,19 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="SD 모델 선택"
     >
-      <div className="kora-surface w-full sm:max-w-2xl max-h-[89vh] rounded-t-3xl sm:rounded-3xl border border-slate-200/80 dark:border-white/[0.1] flex flex-col overflow-hidden shadow-2xl">
+      <div className="bg-white dark:bg-[#0F1218] w-full sm:max-w-2xl max-h-[89vh] rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-white/[0.12] flex flex-col overflow-hidden shadow-2xl">
         {/* Sheet grabber on mobile */}
-        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0 bg-slate-50 dark:bg-[#141821]">
           <div className="w-10 h-1 rounded-full bg-slate-400/45" />
         </div>
 
         {/* Header */}
-        <div className="px-4 py-2.5 flex items-center justify-between gap-2 border-b border-slate-200/70 dark:border-white/[0.08] shrink-0">
+        <div className="bg-slate-50 dark:bg-[#141821] px-4 py-2.5 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.08] shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-xl bg-[#3B9EFF]/15 border border-[#3B9EFF]/35 flex items-center justify-center shrink-0">
               <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF]" />
@@ -304,7 +344,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
         </div>
 
         {/* Search & Filter Chips */}
-        <div className="px-4 py-3 space-y-2.5 border-b border-slate-200/60 dark:border-white/[0.06] shrink-0">
+        <div className="bg-slate-50 dark:bg-[#141821] px-4 py-3 space-y-2.5 border-b border-slate-200 dark:border-white/[0.08] shrink-0">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -545,11 +585,11 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
       {/* Inline [+ 모델 추가] Sub-modal */}
       {showAddForm && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-4"
           onClick={() => setShowAddForm(false)}
         >
           <div
-            className="kora-surface w-full max-w-md rounded-3xl border border-slate-200/80 dark:border-white/[0.12] p-4 sm:p-5 space-y-3.5 shadow-2xl"
+            className="bg-white dark:bg-[#0F1218] w-full max-w-md rounded-3xl border border-slate-200 dark:border-white/[0.14] p-4 sm:p-5 space-y-3.5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -616,16 +656,38 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
 
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                {addKind === 'api' ? 'API 엔드포인트' : '모델 파일 경로 (Nightmare 공유 또는 서버 체크포인트명)'}
+                {addKind === 'api'
+                  ? 'API 엔드포인트'
+                  : '모델 파일 (선택 시 KORA 비공개 보관함으로 자동 복사)'}
               </label>
-              <input
-                type="text"
-                list="kora-add-model-files"
-                value={addPath}
-                onChange={(e) => setAddPath(e.target.value)}
-                placeholder="파일명 또는 전체 경로"
-                className="kora-input w-full h-9 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
-              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  list="kora-add-model-files"
+                  value={addPath}
+                  onChange={(e) => setAddPath(e.target.value)}
+                  placeholder="파일 선택 또는 경로 직접 입력"
+                  className="kora-input flex-1 min-w-0 h-9 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
+                />
+                {addKind !== 'api' && (
+                  <button
+                    type="button"
+                    disabled={pickingAddFile}
+                    onClick={() => void handlePickAddModelFile()}
+                    className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    {pickingAddFile ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                    ) : (
+                      <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                    )}
+                    {pickingAddFile ? '복사 중…' : '파일 선택'}
+                  </button>
+                )}
+              </div>
+              {pickAddError && (
+                <p className="mt-1 text-[11px] text-rose-500">{pickAddError}</p>
+              )}
               <datalist id="kora-add-model-files">
                 {sharedModelFiles.map((f) => (
                   <option key={f.path} value={f.path}>

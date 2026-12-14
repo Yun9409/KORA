@@ -204,21 +204,74 @@ export function buildLaylaBootstrapScript(options: {
       try {
         var resolvedWorkerUrl = new URL(String(scriptURL), document.baseURI || staticBaseUrl).href;
         if (workerOpts && workerOpts.type === 'module' && resolvedWorkerUrl.indexOf(staticBaseUrl) === 0) {
+          var workerAssetsBase = resolvedWorkerUrl.slice(0, resolvedWorkerUrl.lastIndexOf('/') + 1);
           var workerSource = [
             buildIdbBlobHelperSource(),
             'const __packId = ' + JSON.stringify(packId) + ';',
             'const __staticBase = ' + JSON.stringify(staticBaseUrl) + ';',
+            'const __workerUrl = ' + JSON.stringify(resolvedWorkerUrl) + ';',
+            'const __assetsBase = ' + JSON.stringify(workerAssetsBase) + ';',
+            'const __blobHref = self.location.href;',
+            'const __OrigURL = self.URL;',
+            'function __KoraURL(url, base) {',
+            '  if (base !== undefined) {',
+            '    const bStr = String(base);',
+            '    if (bStr === __blobHref || bStr.indexOf("blob:") === 0) {',
+            '      return new __OrigURL(url, __workerUrl);',
+            '    }',
+            '    return new __OrigURL(url, base);',
+            '  }',
+            '  if (String(url) === __blobHref) return new __OrigURL(__workerUrl);',
+            '  return new __OrigURL(url);',
+            '}',
+            '__KoraURL.prototype = __OrigURL.prototype;',
+            '__KoraURL.createObjectURL = __OrigURL.createObjectURL.bind(__OrigURL);',
+            '__KoraURL.revokeObjectURL = __OrigURL.revokeObjectURL.bind(__OrigURL);',
+            'if (typeof __OrigURL.canParse === "function") {',
+            '  __KoraURL.canParse = function (url, base) {',
+            '    if (base !== undefined && (String(base) === __blobHref || String(base).indexOf("blob:") === 0)) {',
+            '      return __OrigURL.canParse(url, __workerUrl);',
+            '    }',
+            '    return __OrigURL.canParse(url, base);',
+            '  };',
+            '}',
+            'self.URL = __KoraURL;',
+            'if (!self.crossOriginIsolated) {',
+            '  try {',
+            '    Object.defineProperty(self, "SharedArrayBuffer", {',
+            '      value: undefined,',
+            '      configurable: true,',
+            '      writable: true',
+            '    });',
+            '  } catch (_) {}',
+            '}',
+            'const __reportWorkerDiag = function (level, err) {',
+            '  try {',
+            '    const msg = err && typeof err === "object" ? (err.message || String(err)) : String(err || "Unknown worker error");',
+            '    const stack = err && typeof err === "object" && err.stack ? String(err.stack) : "";',
+            '    self.postMessage({ __koraWorkerDiag: true, level: level, message: msg, stack: stack });',
+            '  } catch (_) {}',
+            '};',
+            'self.addEventListener("error", function (ev) {',
+            '  __reportWorkerDiag("error", ev && (ev.error || ev.message || "Worker error"));',
+            '});',
+            'self.addEventListener("unhandledrejection", function (ev) {',
+            '  __reportWorkerDiag("error", ev && ev.reason ? ev.reason : "Unhandled rejection in ML worker");',
+            '});',
             'const __origFetch = self.fetch.bind(self);',
             'self.fetch = function (input, init) {',
             '  try {',
             '    const rawUrl = typeof input === "string" ? input : (input && typeof input.url === "string" ? input.url : "");',
             '    if (rawUrl && !/^(?:data:|blob:|about:)/i.test(rawUrl)) {',
-            '      const resolvedHref = new URL(rawUrl, __staticBase).href;',
+            '      const resolvedHref = new __OrigURL(rawUrl, __workerUrl).href;',
             '      if (resolvedHref.startsWith(__staticBase)) {',
             '        const relPath = decodeURIComponent(resolvedHref.slice(__staticBase.length).split(/[?#]/)[0]).replace(/^\\/+/, "");',
             '        if (relPath) {',
-            '          return __koraReadIdbPrivateResponse(__packId, relPath, init).then((r) => r || __origFetch(input, init)).catch(() => __origFetch(input, init));',
+            '          return __koraReadIdbPrivateResponse(__packId, relPath, init).then((r) => r || __origFetch(resolvedHref, init)).catch(() => __origFetch(resolvedHref, init));',
             '        }',
+            '      }',
+            '      if (typeof input === "string" && !/^(?:https?:)/i.test(rawUrl)) {',
+            '        return __origFetch(resolvedHref, init);',
             '      }',
             '    }',
             '  } catch (_) {}',
@@ -228,7 +281,27 @@ export function buildLaylaBootstrapScript(options: {
             'let __ready = false;',
             'const __earlyHandler = (ev) => { if (!__ready) __queued.push(ev); };',
             'self.addEventListener("message", __earlyHandler);',
-            'await import(' + JSON.stringify(resolvedWorkerUrl) + ');',
+            'try {',
+            '  await import(' + JSON.stringify(resolvedWorkerUrl) + ');',
+            '  try {',
+            '    if (self.ort && self.ort.env && self.ort.env.wasm) {',
+            '      self.ort.env.wasm.numThreads = 1;',
+            '      self.ort.env.wasm.proxy = false;',
+            '      if (!self.ort.env.wasm.wasmPaths) self.ort.env.wasm.wasmPaths = __assetsBase;',
+            '    }',
+            '  } catch (_) {}',
+            '} catch (importErr) {',
+            '  __reportWorkerDiag("error", importErr);',
+            '  const errText = importErr && importErr.message ? importErr.message : String(importErr || "Worker module load failed");',
+            '  __ready = true;',
+            '  self.removeEventListener("message", __earlyHandler);',
+            '  for (const ev of __queued) {',
+            '    if (ev && ev.data && ev.data.id !== undefined) {',
+            '      self.postMessage({ id: ev.data.id, type: "error", message: errText });',
+            '    }',
+            '  }',
+            '  throw importErr;',
+            '}',
             '__ready = true;',
             'self.removeEventListener("message", __earlyHandler);',
             'for (const ev of __queued) {',
@@ -237,13 +310,170 @@ export function buildLaylaBootstrapScript(options: {
             '}'
           ].join('\\n');
           var workerBlobUrl = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
-          return new OrigWorker(workerBlobUrl, workerOpts);
+          var realWorker = new OrigWorker(workerBlobUrl, workerOpts);
+          var lastWorkerDiagMsg = '';
+          realWorker.addEventListener('message', function (ev) {
+            var d = ev && ev.data;
+            if (!d || typeof d !== 'object' || d.__koraWorkerDiag !== true) return;
+            lastWorkerDiagMsg = String(d.message || '');
+            if (d.level === 'error') {
+              console.error('[KORA Layla Worker]', lastWorkerDiagMsg, d.stack || '');
+            } else {
+              console.warn('[KORA Layla Worker]', lastWorkerDiagMsg);
+            }
+            try {
+              window.parent.postMessage({
+                __koraLaylaWorkerDiag: true,
+                packId: packId,
+                level: d.level || 'error',
+                message: lastWorkerDiagMsg,
+                stack: d.stack || ''
+              }, '*');
+            } catch (_) {}
+          });
+          realWorker.addEventListener('error', function (ev) {
+            var msg = (ev && ev.message) || lastWorkerDiagMsg || 'ML worker crashed';
+            console.error('[KORA Layla Worker onerror]', msg, ev);
+            try {
+              window.parent.postMessage({
+                __koraLaylaWorkerDiag: true,
+                packId: packId,
+                level: 'error',
+                message: msg,
+                stack: ''
+              }, '*');
+            } catch (_) {}
+          });
+          return realWorker;
         }
       } catch (_) {}
       return new OrigWorker(scriptURL, workerOpts);
     };
     WrappedWorker.prototype = OrigWorker.prototype;
     window.Worker = WrappedWorker;
+  }
+
+  /* ---- KORA Gallery <-> <input type="file" accept="image/*"> Chooser Bridge ---- */
+  if (typeof HTMLInputElement !== 'undefined' && HTMLInputElement.prototype) {
+    var origInputClick = HTMLInputElement.prototype.click;
+    var galleryInputSeq = 0;
+    var pendingGalleryInputs = Object.create(null);
+
+    function injectFileIntoInput(targetInput, dataUrl, fileName, mimeType) {
+      if (!targetInput) return false;
+      try {
+        var cleanUrl = String(dataUrl || '');
+        var commaIdx = cleanUrl.indexOf(',');
+        if (commaIdx === -1) return false;
+        var header = cleanUrl.slice(0, commaIdx);
+        var b64 = cleanUrl.slice(commaIdx + 1);
+        var detectedMime = mimeType || 'image/png';
+        var m = /data:([^;]+);/i.exec(header);
+        if (m && m[1]) detectedMime = m[1];
+        var bin = atob(b64);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        var safeName = fileName || ('kora_gallery.' + (detectedMime.split('/')[1] || 'png'));
+        var file = new File([bytes], safeName, { type: detectedMime });
+        var dt = new DataTransfer();
+        dt.items.add(file);
+        targetInput.files = dt.files;
+        if (targetInput._valueTracker && typeof targetInput._valueTracker.setValue === 'function') {
+          targetInput._valueTracker.setValue('');
+        }
+        targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+        targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      } catch (err) {
+        console.error('[KORA Gallery Bridge] Failed to inject image:', err);
+        return false;
+      }
+    }
+
+    window.addEventListener('message', function (ev) {
+      var d = ev && ev.data;
+      if (!d || typeof d !== 'object' || d.__koraLaylaGalleryImageSelected !== true) return;
+      var target = (d.requestId && pendingGalleryInputs[d.requestId]) ||
+        window.__koraLastImageInput ||
+        document.querySelector('input[type="file"][accept*="image"], input[type="file"]');
+      if (d.requestId) delete pendingGalleryInputs[d.requestId];
+      if (target && d.dataUrl) {
+        injectFileIntoInput(target, d.dataUrl, d.fileName, d.mimeType);
+      }
+    });
+
+    function showImageSourceChooser(targetInput) {
+      var old = document.getElementById('__kora_img_picker_overlay');
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+
+      var overlay = document.createElement('div');
+      overlay.id = '__kora_img_picker_overlay';
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,0.85);display:flex;align-items:flex-end;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;';
+
+      var card = document.createElement('div');
+      card.style.cssText = 'width:100%;max-width:380px;background:#0F1218;border:1px solid rgba(255,255,255,0.14);border-radius:20px;padding:16px;color:#F8FAFC;box-shadow:0 20px 50px rgba(0,0,0,0.65);display:flex;flex-direction:column;gap:10px;';
+
+      var title = document.createElement('div');
+      title.textContent = '이미지 가져오기';
+      title.style.cssText = 'font-size:14px;font-weight:700;color:#FFFFFF;margin-bottom:2px;';
+      card.appendChild(title);
+
+      var btnGallery = document.createElement('button');
+      btnGallery.type = 'button';
+      btnGallery.textContent = '🖼️ KORA 갤러리에서 선택';
+      btnGallery.style.cssText = 'width:100%;height:42px;border-radius:12px;border:1px solid rgba(59,158,255,0.5);background:rgba(59,158,255,0.2);color:#7CC4FF;font-size:13px;font-weight:600;cursor:pointer;';
+      btnGallery.onclick = function () {
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        var reqId = 'layla-gal-' + (++galleryInputSeq);
+        pendingGalleryInputs[reqId] = targetInput;
+        window.parent.postMessage({
+          __koraLaylaPickGalleryImage: true,
+          requestId: reqId
+        }, '*');
+      };
+      card.appendChild(btnGallery);
+
+      var btnDevice = document.createElement('button');
+      btnDevice.type = 'button';
+      btnDevice.textContent = '📁 기기 파일 탐색기';
+      btnDevice.style.cssText = 'width:100%;height:42px;border-radius:12px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.07);color:#E2E8F0;font-size:13px;font-weight:600;cursor:pointer;';
+      btnDevice.onclick = function () {
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        origInputClick.call(targetInput);
+      };
+      card.appendChild(btnDevice);
+
+      var btnCancel = document.createElement('button');
+      btnCancel.type = 'button';
+      btnCancel.textContent = '취소';
+      btnCancel.style.cssText = 'width:100%;height:36px;border-radius:10px;border:none;background:transparent;color:#94A3B8;font-size:12px;font-weight:600;cursor:pointer;';
+      btnCancel.onclick = function () {
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      };
+      card.appendChild(btnCancel);
+
+      overlay.onclick = function (ev) {
+        if (ev.target === overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      };
+      overlay.appendChild(card);
+      document.body.appendChild(overlay);
+    }
+
+    HTMLInputElement.prototype.click = function () {
+      try {
+        if (
+          this &&
+          this.type === 'file' &&
+          !this.__koraBypassPicker &&
+          (!this.accept || /image/i.test(this.accept))
+        ) {
+          window.__koraLastImageInput = this;
+          showImageSourceChooser(this);
+          return;
+        }
+      } catch (_) {}
+      return origInputClick.apply(this, arguments);
+    };
   }
 
   /* ---- Errors ---- */

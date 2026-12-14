@@ -7,8 +7,10 @@ import {
   Cpu,
   Dices,
   Eye,
+  FolderOpen,
   FolderSync,
   Image as ImageIcon,
+  Images,
   Layers,
   Loader2,
   Lock,
@@ -55,10 +57,13 @@ import {
 import { runWithImageBackendLifecycle } from '../utils/onDeviceLifecycle';
 import {
   buildModelLatestImageMap,
+  cleanupUnusedSdVaultFiles,
+  collectSdModelVaultPaths,
   findLatestGalleryImageForModel,
   getSelectedSdModelConfig,
   isDitModelCandidate,
   normalizeModelMatchKey,
+  pickSdFileWithVaultFallback,
   resolveSdStudioSettings,
   SD_HIRES_UPSCALERS,
   SD_PULID_MODES,
@@ -66,10 +71,13 @@ import {
   SD_SAMPLER_PILLS,
   SD_SCHEDULER_PILLS,
   SD_STEP_CACHE_MODES,
+  stripModelFileExtension,
+  syncSdModelsRegistry,
 } from '../utils/sdStudioHelpers';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import { SdModelConfigModal } from './SdModelConfigModal';
 import { SdModelPickerSheet } from './SdModelPickerSheet';
+import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 
 interface SdStudioViewProps {
   settings: EngineSettings;
@@ -176,13 +184,19 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [tagSearch, setTagSearch] = useState('');
   const [loraPickerOpen, setLoraPickerOpen] = useState(false);
   const [newLoraInput, setNewLoraInput] = useState('');
+  const [newLoraFilePath, setNewLoraFilePath] = useState('');
   const [newLoraWeightInput, setNewLoraWeightInput] = useState('1.0');
+  const [pickingLoraFile, setPickingLoraFile] = useState(false);
   const [advancedSearch, setAdvancedSearch] = useState('');
+  const [galleryPickerTarget, setGalleryPickerTarget] = useState<
+    null | 'img2img' | 'controlnet' | 'ipadapter' | 'photomaker'
+  >(null);
 
   // Transient runtime images (NOT stored in localStorage settings)
   const [initImageDataUrl, setInitImageDataUrl] = useState<string>('');
   const [controlNetImageDataUrl, setControlNetImageDataUrl] = useState<string>('');
   const [ipAdapterImageDataUrl, setIpAdapterImageDataUrl] = useState<string>('');
+  const [photoMakerPreviewDataUrl, setPhotoMakerPreviewDataUrl] = useState<string>('');
 
   // Generation state & live step-by-step preview
   const [generating, setGenerating] = useState(false);
@@ -341,10 +355,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         selectedModelId: model.id,
       },
     });
+    syncSdModelsRegistry(nextModels, settings.activeLoras || []);
   };
 
   const handleSaveModelConfig = (updated: SdModelConfig) => {
-    const exists = studio.models.some((m) => m.id === updated.id);
+    const prevModel = studio.models.find((m) => m.id === updated.id);
+    const exists = Boolean(prevModel);
     const nextModels = exists
       ? studio.models.map((m) => (m.id === updated.id ? updated : m))
       : [updated, ...studio.models];
@@ -363,9 +379,18 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         selectedModelId: shouldSyncName ? updated.id : studio.selectedModelId,
       },
     });
+    syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+    if (prevModel) {
+      void cleanupUnusedSdVaultFiles(
+        collectSdModelVaultPaths(prevModel),
+        nextModels,
+        settings.activeLoras || []
+      );
+    }
   };
 
   const handleDeleteModel = (id: string) => {
+    const removedModel = studio.models.find((m) => m.id === id);
     const nextModels = studio.models.filter((m) => m.id !== id);
     const clearedSelection = studio.selectedModelId === id;
     onUpdateSettings({
@@ -376,20 +401,55 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         selectedModelId: clearedSelection ? '' : studio.selectedModelId,
       },
     });
+    syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+    if (removedModel) {
+      void cleanupUnusedSdVaultFiles(
+        collectSdModelVaultPaths(removedModel),
+        nextModels,
+        settings.activeLoras || []
+      );
+    }
   };
 
-  const handleAddLora = (nameOrPath: string, weightVal?: number) => {
+  const handleAddLora = (nameOrPath: string, weightVal?: number, explicitPath?: string) => {
     const clean = nameOrPath.trim();
-    if (!clean) return;
+    const resolvedPath = (explicitPath || clean).trim();
+    if (!clean && !resolvedPath) return;
     const w = typeof weightVal === 'number' && Number.isFinite(weightVal) ? weightVal : 1;
     const item: ActiveLoraItem = {
       id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      name: clean,
-      filePath: clean,
+      name: clean ? stripModelFileExtension(clean) : stripModelFileExtension(resolvedPath),
+      filePath: resolvedPath || clean,
       weight: w,
       enabled: true,
     };
-    onUpdateSettings({ activeLoras: [...(settings.activeLoras || []), item] });
+    const nextLoras = [...(settings.activeLoras || []), item];
+    onUpdateSettings({ activeLoras: nextLoras });
+    syncSdModelsRegistry(studio.models, nextLoras);
+  };
+
+  const handlePickLoraFile = async () => {
+    if (pickingLoraFile) return;
+    setPickingLoraFile(true);
+    try {
+      const picked = await pickSdFileWithVaultFallback('loras');
+      if (!picked) return;
+      const parsedWeight = Number(newLoraWeightInput);
+      handleAddLora(
+        stripModelFileExtension(picked.name),
+        Number.isFinite(parsedWeight) ? parsedWeight : 1,
+        picked.path
+      );
+      setNewLoraInput('');
+      setNewLoraFilePath('');
+      setNewLoraWeightInput('1.0');
+    } catch (err) {
+      setGenError(
+        err instanceof Error ? err.message : 'LoRA 파일을 비공개 보관함에 복사하지 못했습니다.'
+      );
+    } finally {
+      setPickingLoraFile(false);
+    }
   };
 
   const handleGenerate = async () => {
@@ -953,7 +1013,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                       소스 이미지 (img2img)
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <label className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer">
                         <Upload className="w-3 h-3 text-[#3B9EFF]" />
                         이미지 선택
@@ -967,6 +1027,14 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           }}
                         />
                       </label>
+                      <button
+                        type="button"
+                        onClick={() => setGalleryPickerTarget('img2img')}
+                        className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                      >
+                        <Images className="w-3 h-3 text-[#3B9EFF]" />
+                        KORA 갤러리에서 선택
+                      </button>
                       {initImageDataUrl && (
                         <button
                           type="button"
@@ -1157,10 +1225,27 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         type="text"
                         list="kora-studio-lora-list"
                         value={newLoraInput}
-                        onChange={(e) => setNewLoraInput(e.target.value)}
-                        placeholder="LoRA 이름 또는 Nightmare 공유 경로"
-                        className={`${inputCls} flex-1 min-w-[160px]`}
+                        onChange={(e) => {
+                          setNewLoraInput(e.target.value);
+                          setNewLoraFilePath(e.target.value);
+                        }}
+                        placeholder="LoRA 이름 또는 파일 경로"
+                        className={`${inputCls} flex-1 min-w-[140px]`}
                       />
+                      <button
+                        type="button"
+                        disabled={pickingLoraFile}
+                        onClick={() => void handlePickLoraFile()}
+                        className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                        title="기기에서 LoRA 파일을 선택해 KORA 비공개 보관함으로 복사"
+                      >
+                        {pickingLoraFile ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                        ) : (
+                          <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                        )}
+                        {pickingLoraFile ? '복사 중…' : '파일 선택'}
+                      </button>
                       <input
                         type="number"
                         step="0.1"
@@ -1171,8 +1256,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          handleAddLora(newLoraInput, Number(newLoraWeightInput));
+                          handleAddLora(
+                            newLoraInput,
+                            Number(newLoraWeightInput),
+                            newLoraFilePath || newLoraInput
+                          );
                           setNewLoraInput('');
+                          setNewLoraFilePath('');
                           setNewLoraWeightInput('1.0');
                         }}
                         className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold"
@@ -1252,13 +1342,18 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={() =>
-                                onUpdateSettings({
-                                  activeLoras: (settings.activeLoras || []).filter(
-                                    (_, i) => i !== idx
-                                  ),
-                                })
-                              }
+                              onClick={() => {
+                                const nextLoras = (settings.activeLoras || []).filter(
+                                  (_, i) => i !== idx
+                                );
+                                onUpdateSettings({ activeLoras: nextLoras });
+                                syncSdModelsRegistry(studio.models, nextLoras);
+                                void cleanupUnusedSdVaultFiles(
+                                  [lora.filePath || lora.name],
+                                  studio.models,
+                                  nextLoras
+                                );
+                              }}
                               className="text-slate-400 hover:text-rose-500 p-1"
                               aria-label={`${lora.name} 제거`}
                             >
@@ -2105,39 +2200,99 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             patchStudio({ controlNet: { ...studio.controlNet, canny } })
                           }
                         />
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer">
-                            <Upload className="w-3 h-3 text-[#3B9EFF]" />
-                            {controlNetImageDataUrl ? 'ControlNet 교체' : 'ControlNet 이미지'}
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={(e) => {
-                                void handleFileToDataUrl(
-                                  e.target.files?.[0],
-                                  setControlNetImageDataUrl
-                                );
-                                e.target.value = '';
-                              }}
-                            />
-                          </label>
-                          <label className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer">
-                            <Upload className="w-3 h-3 text-[#3B9EFF]" />
-                            {ipAdapterImageDataUrl ? 'IP-Adapter 교체' : 'IP-Adapter 이미지'}
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={(e) => {
-                                void handleFileToDataUrl(
-                                  e.target.files?.[0],
-                                  setIpAdapterImageDataUrl
-                                );
-                                e.target.value = '';
-                              }}
-                            />
-                          </label>
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="flex flex-col gap-1">
+                              <label className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer">
+                                <Upload className="w-3 h-3 text-[#3B9EFF]" />
+                                {controlNetImageDataUrl ? 'ControlNet 교체' : 'ControlNet 이미지'}
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    void handleFileToDataUrl(
+                                      e.target.files?.[0],
+                                      setControlNetImageDataUrl
+                                    );
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => setGalleryPickerTarget('controlnet')}
+                                className="kora-btn-glass h-8 px-2 rounded-lg text-[10.5px] font-semibold flex items-center justify-center gap-1 text-slate-700 dark:text-slate-200"
+                              >
+                                <Images className="w-3 h-3 text-[#3B9EFF] shrink-0" />
+                                KORA 갤러리에서 선택
+                              </button>
+                            </div>
+                            <div className="flex flex-col gap-1">
+                              <label className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer">
+                                <Upload className="w-3 h-3 text-[#3B9EFF]" />
+                                {ipAdapterImageDataUrl ? 'IP-Adapter 교체' : 'IP-Adapter 이미지'}
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    void handleFileToDataUrl(
+                                      e.target.files?.[0],
+                                      setIpAdapterImageDataUrl
+                                    );
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => setGalleryPickerTarget('ipadapter')}
+                                className="kora-btn-glass h-8 px-2 rounded-lg text-[10.5px] font-semibold flex items-center justify-center gap-1 text-slate-700 dark:text-slate-200"
+                              >
+                                <Images className="w-3 h-3 text-[#3B9EFF] shrink-0" />
+                                KORA 갤러리에서 선택
+                              </button>
+                            </div>
+                          </div>
+                          {(controlNetImageDataUrl || ipAdapterImageDataUrl) && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              {controlNetImageDataUrl && (
+                                <div className="flex items-center gap-1.5 rounded-lg bg-black/20 px-2 py-1">
+                                  <img
+                                    src={controlNetImageDataUrl}
+                                    alt="ControlNet"
+                                    className="w-8 h-8 rounded object-cover"
+                                  />
+                                  <span className="text-[10px] text-slate-400">ControlNet</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setControlNetImageDataUrl('')}
+                                    className="text-rose-400 text-[10px] font-semibold"
+                                  >
+                                    제거
+                                  </button>
+                                </div>
+                              )}
+                              {ipAdapterImageDataUrl && (
+                                <div className="flex items-center gap-1.5 rounded-lg bg-black/20 px-2 py-1">
+                                  <img
+                                    src={ipAdapterImageDataUrl}
+                                    alt="IP-Adapter"
+                                    className="w-8 h-8 rounded object-cover"
+                                  />
+                                  <span className="text-[10px] text-slate-400">IP-Adapter</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setIpAdapterImageDataUrl('')}
+                                    className="text-rose-400 text-[10px] font-semibold"
+                                  >
+                                    제거
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -2163,21 +2318,73 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     </button>
                     {openCards.photoMaker && (
                       <div className="px-3 pb-3 pt-1 space-y-2 border-t border-slate-200/50 dark:border-white/[0.05]">
-                        <div>
-                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400">
                             ID images path
                           </label>
-                          <input
-                            type="text"
-                            value={studio.photoMaker.idImagesPath || ''}
-                            onChange={(e) =>
-                              patchStudio({
-                                photoMaker: { ...studio.photoMaker, idImagesPath: e.target.value },
-                              })
-                            }
-                            placeholder="선택 사항"
-                            className={inputCls}
-                          />
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={studio.photoMaker.idImagesPath || ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  photoMaker: { ...studio.photoMaker, idImagesPath: e.target.value },
+                                })
+                              }
+                              placeholder="폴더 경로 또는 이미지 선택"
+                              className={`${inputCls} flex-1 min-w-[140px]`}
+                            />
+                            <label className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0">
+                              <Upload className="w-3 h-3 text-[#3B9EFF]" />
+                              이미지 파일
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) {
+                                    void handleFileToDataUrl(f, (url) => {
+                                      setPhotoMakerPreviewDataUrl(url);
+                                      patchStudio({
+                                        photoMaker: { ...studio.photoMaker, idImagesPath: url },
+                                      });
+                                    });
+                                  }
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setGalleryPickerTarget('photomaker')}
+                              className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 shrink-0"
+                            >
+                              <Images className="w-3 h-3 text-[#3B9EFF]" />
+                              KORA 갤러리에서 선택
+                            </button>
+                          </div>
+                          {photoMakerPreviewDataUrl && (
+                            <div className="flex items-center gap-2 pt-1">
+                              <img
+                                src={photoMakerPreviewDataUrl}
+                                alt="PhotoMaker ID"
+                                className="w-10 h-10 rounded-lg object-cover border border-white/10"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPhotoMakerPreviewDataUrl('');
+                                  patchStudio({
+                                    photoMaker: { ...studio.photoMaker, idImagesPath: '' },
+                                  });
+                                }}
+                                className="text-[11px] text-rose-400 font-semibold"
+                              >
+                                제거
+                              </button>
+                            </div>
+                          )}
                         </div>
                         <div className="grid grid-cols-2 gap-2">
                           <div>
@@ -2707,11 +2914,51 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           );
           const nextModels = exists ? studio.models : [created, ...studio.models];
           patchStudio({ models: nextModels, selectedModelId: created.id });
+          syncSdModelsRegistry(nextModels, settings.activeLoras || []);
         }}
         onClose={() => {
           setPickerOpen(false);
           setPickerOpenAdd(false);
         }}
+      />
+
+      {/* Unified Gallery Picker Modal for img2img / ControlNet / IP-Adapter / PhotoMaker */}
+      <UnifiedGalleryPickerModal
+        isOpen={galleryPickerTarget !== null}
+        onClose={() => setGalleryPickerTarget(null)}
+        onSelect={(item) => {
+          if (!item?.dataUrl) {
+            setGalleryPickerTarget(null);
+            return;
+          }
+          if (galleryPickerTarget === 'img2img') {
+            setInitImageDataUrl(item.dataUrl);
+          } else if (galleryPickerTarget === 'controlnet') {
+            setControlNetImageDataUrl(item.dataUrl);
+          } else if (galleryPickerTarget === 'ipadapter') {
+            setIpAdapterImageDataUrl(item.dataUrl);
+          } else if (galleryPickerTarget === 'photomaker') {
+            setPhotoMakerPreviewDataUrl(item.dataUrl);
+            patchStudio({
+              photoMaker: {
+                ...studio.photoMaker,
+                idImagesPath: item.nativePath || item.dataUrl,
+              },
+            });
+          }
+          setGalleryPickerTarget(null);
+        }}
+        title={
+          galleryPickerTarget === 'controlnet'
+            ? 'ControlNet 이미지 선택'
+            : galleryPickerTarget === 'ipadapter'
+              ? 'IP-Adapter 이미지 선택'
+              : galleryPickerTarget === 'photomaker'
+                ? 'PhotoMaker ID 이미지 선택'
+                : 'img2img 소스 이미지 선택'
+        }
+        subtitle="KORA 통합 갤러리에서 이미지를 선택해 바로 적용합니다"
+        settings={settings}
       />
 
       {/* Model Settings Modal */}

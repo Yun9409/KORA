@@ -17,6 +17,7 @@ import {
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
 import { isMmprojModelFile } from '../utils/onDeviceLifecycle';
+import { isSdVaultModelPath } from '../utils/sdStudioHelpers';
 import {
   ensureMlKitCapabilitiesChecked,
   subscribeMlKitCapabilities,
@@ -95,6 +96,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         (m) =>
           m.category === 'llm' &&
           Boolean(m.filePath) &&
+          !isSdVaultModelPath(m.filePath) &&
           !isMmprojModelFile(m.fileName) &&
           (m.format === 'GGUF' ||
             m.format === 'LITERT' ||

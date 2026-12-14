@@ -17,6 +17,7 @@ import {
   type OnDeviceEngineStatus,
   type StartLlamaResult,
 } from './nativeBridge';
+import { isSdVaultModelPath } from './sdStudioHelpers';
 
 function parsePortFromBaseUrl(rawUrl?: string): number | undefined {
   if (!rawUrl) return undefined;
@@ -623,6 +624,7 @@ export function getInstalledMmprojModels(models: LocalModel[]): LocalModel[] {
   return models.filter(
     (m) =>
       Boolean(m.filePath) &&
+      !isSdVaultModelPath(m.filePath) &&
       (m.category === 'encoder' || (m.category !== 'llm' && isMmprojModelFile(m.fileName)))
   );
 }
@@ -1087,6 +1089,7 @@ export async function ensureLocalLlmLoaded(
       (m) =>
         m.category === 'llm' &&
         Boolean(m.filePath) &&
+        !isSdVaultModelPath(m.filePath) &&
         ((m.format || '').toUpperCase() === 'GGUF' ||
           (m.format || '').toUpperCase() === 'LITERT' ||
           /\.(gguf|litertlm|task)$/i.test(m.fileName))
@@ -1417,7 +1420,9 @@ export function resolveAuxiliaryRouteSettings(
   }
 
   if (slot.engine === 'local_model') {
-    const localLlms = models.filter((m) => m.category === 'llm' && Boolean(m.filePath));
+    const localLlms = models.filter(
+      (m) => m.category === 'llm' && Boolean(m.filePath) && !isSdVaultModelPath(m.filePath)
+    );
     const target = localLlms.find((m) => m.id === slot.localModelId);
     if (!target || !isNativeAndroidApp()) {
       return {

@@ -1954,6 +1954,10 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private void scanRecursive(File dir, int depth, int maxDepth, Set<String> seen, JSArray out) {
         if (depth > maxDepth || dir == null || !dir.isDirectory()) return;
+        File sdVaultDir = getKoraVaultSdModelsDir(getContext());
+        if (sdVaultDir != null && isWithinDirectory(dir, sdVaultDir)) return;
+        String dirPathNorm = dir.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT);
+        if (dirPathNorm.contains("/kora_vault/sd_models")) return;
         File[] children = dir.listFiles();
         if (children == null) return;
 
@@ -1991,6 +1995,188 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             }
         }
+    }
+
+    @PluginMethod
+    public void pickSdModelFile(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(call, intent, "handlePickSdModelFile");
+    }
+
+    @ActivityCallback
+    private void handlePickSdModelFile(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.reject("파일 선택이 취소되었습니다.");
+            return;
+        }
+        final Uri uri = result.getData().getData();
+        if (uri == null) {
+            call.reject("선택된 파일 URI가 비어 있습니다.");
+            return;
+        }
+        final String rawCat = call.getString("category", "checkpoints");
+        final String safeCategory = ("loras".equals(rawCat) || "vae".equals(rawCat) || "encoders".equals(rawCat))
+            ? rawCat
+            : "checkpoints";
+
+        IO_EXECUTOR.execute(() -> {
+            File tmpFile = null;
+            try {
+                Context ctx = getContext();
+                File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
+                if (sdVaultRoot == null) {
+                    call.reject("KORA 비공개 보관함 경로를 열 수 없습니다.");
+                    return;
+                }
+                ensureNoMediaFile(getKoraVaultRoot(ctx), false);
+                ensureNoMediaFile(sdVaultRoot, false);
+
+                File targetDir = new File(sdVaultRoot, safeCategory);
+                if (!targetDir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    targetDir.mkdirs();
+                }
+                ensureNoMediaFile(targetDir, false);
+
+                String displayName = queryDisplayName(ctx, uri);
+                long displaySize = queryDisplaySize(ctx, uri);
+                String safeName = (displayName != null && !displayName.trim().isEmpty())
+                    ? displayName.trim().replaceAll("[^a-zA-Z0-9._가-힣-]", "_")
+                    : ("sd_" + System.currentTimeMillis() + ".safetensors");
+
+                File outFile = new File(targetDir, safeName);
+                tmpFile = new File(targetDir, safeName + ".tmp." + System.currentTimeMillis());
+
+                try (
+                    InputStream in = ctx.getContentResolver().openInputStream(uri);
+                    FileOutputStream out = new FileOutputStream(tmpFile)
+                ) {
+                    if (in == null) {
+                        call.reject("선택한 파일 스트림을 열 수 없습니다.");
+                        return;
+                    }
+                    byte[] buf = new byte[256 * 1024];
+                    int read;
+                    while ((read = in.read(buf)) != -1) {
+                        out.write(buf, 0, read);
+                    }
+                    out.flush();
+                }
+
+                if (outFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    outFile.delete();
+                }
+                if (!tmpFile.renameTo(outFile)) {
+                    try (
+                        FileInputStream fis = new FileInputStream(tmpFile);
+                        FileOutputStream fos = new FileOutputStream(outFile)
+                    ) {
+                        byte[] buf = new byte[256 * 1024];
+                        int read;
+                        while ((read = fis.read(buf)) != -1) {
+                            fos.write(buf, 0, read);
+                        }
+                        fos.flush();
+                    }
+                    //noinspection ResultOfMethodCallIgnored
+                    tmpFile.delete();
+                }
+                tmpFile = null;
+
+                JSObject ret = new JSObject();
+                ret.put("path", outFile.getAbsolutePath());
+                ret.put("name", outFile.getName());
+                ret.put("sizeBytes", outFile.length() > 0 ? outFile.length() : displaySize);
+                ret.put("category", safeCategory);
+                ret.put("copied", true);
+                ret.put("inVault", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                if (tmpFile != null && tmpFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmpFile.delete();
+                }
+                call.reject("SD 파일 비공개 보관함 복사 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void deleteSdVaultFile(PluginCall call) {
+        final String rawPath = call.getString("filePath", "");
+        final String targetPath = rawPath != null ? rawPath.trim() : "";
+        if (targetPath.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("deleted", false);
+            ret.put("deletedBytes", 0L);
+            call.resolve(ret);
+            return;
+        }
+        IO_EXECUTOR.execute(() -> {
+            try {
+                Context ctx = getContext();
+                File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
+                File targetFile = new File(targetPath);
+                boolean deleted = false;
+                long deletedBytes = 0L;
+                if (sdVaultRoot != null && targetFile.isFile() && isWithinDirectory(targetFile, sdVaultRoot)) {
+                    long len = targetFile.length();
+                    if (targetFile.delete()) {
+                        deleted = true;
+                        deletedBytes = Math.max(0L, len);
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("deleted", deleted);
+                ret.put("deletedBytes", deletedBytes);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("SD 보관함 파일 삭제 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void listSdVaultFiles(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                Context ctx = getContext();
+                File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
+                JSArray arr = new JSArray();
+                if (sdVaultRoot != null && sdVaultRoot.isDirectory()) {
+                    String[] cats = new String[] { "checkpoints", "loras", "vae", "encoders" };
+                    for (String cat : cats) {
+                        File sub = new File(sdVaultRoot, cat);
+                        if (!sub.isDirectory()) continue;
+                        File[] files = sub.listFiles();
+                        if (files == null) continue;
+                        for (File f : files) {
+                            if (!f.isFile()) continue;
+                            String name = f.getName();
+                            if (name.startsWith(".")) continue;
+                            JSObject obj = new JSObject();
+                            obj.put("path", f.getAbsolutePath());
+                            obj.put("name", name);
+                            obj.put("sizeBytes", f.length());
+                            obj.put("category", cat);
+                            arr.put(obj);
+                        }
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("files", arr);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("SD 보관함 목록 조회 실패: " + e.getMessage());
+            }
+        });
     }
 
     @PluginMethod
@@ -2111,6 +2297,8 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private long deleteModelFileByNameRecursive(File dir, String targetNameLower, int depth) {
         if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 5) return 0L;
+        File sdVaultDir = getKoraVaultSdModelsDir(getContext());
+        if (sdVaultDir != null && isWithinDirectory(dir, sdVaultDir)) return 0L;
         File[] children = dir.listFiles();
         if (children == null) return 0L;
         long freed = 0L;
@@ -2182,7 +2370,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     long deletedBytes = 0L;
                     boolean deletedAny = false;
 
+                    File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
                     if (targetFile != null
+                            && (sdVaultRoot == null || !isWithinDirectory(targetFile, sdVaultRoot))
                             && targetFile.isFile()
                             && isAllowedLocalModelExtension(targetFile.getName())
                             && isWithinAllowedGalleryRoots(targetFile, allowedModelRoots)) {
@@ -9958,6 +10148,13 @@ public class KoraOnDevicePlugin extends Plugin {
         );
     }
 
+    private File getKoraVaultSdModelsDir(Context ctx) {
+        return WebUiBrowserActivity.getKoraVaultSubDir(
+            ctx != null ? ctx : getContext(),
+            WebUiBrowserActivity.KORA_VAULT_SD_MODELS_SUBDIR
+        );
+    }
+
     private static boolean isWithinDirectory(File target, File root) {
         if (target == null || root == null) return false;
         try {
@@ -10113,6 +10310,18 @@ public class KoraOnDevicePlugin extends Plugin {
                     ensureNoMediaFile(getKoraVaultRoot(ctx), false);
                     ensureNoMediaFile(getKoraVaultGalleryDir(ctx), false);
                     ensureNoMediaFile(getKoraVaultNightmareOutDir(ctx), false);
+                    File vaultSdModels = getKoraVaultSdModelsDir(ctx);
+                    if (vaultSdModels != null) {
+                        ensureNoMediaFile(vaultSdModels, false);
+                        for (String sdSub : new String[] { "checkpoints", "loras", "vae", "encoders" }) {
+                            File subDir = new File(vaultSdModels, sdSub);
+                            if (!subDir.exists()) {
+                                //noinspection ResultOfMethodCallIgnored
+                                subDir.mkdirs();
+                            }
+                            ensureNoMediaFile(subDir, false);
+                        }
+                    }
                     File vaultGames = getKoraVaultGamesDir(ctx);
                     if (vaultGames != null && vaultGames.isDirectory()) {
                         ensureNoMediaFile(vaultGames, false);

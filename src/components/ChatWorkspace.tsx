@@ -3704,8 +3704,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           isUser
                             ? settings.chatTextColors?.enabled &&
                               settings.chatTextColors?.applyToUserMessages
-                              ? 'kora-bubble-user-tinted px-4 py-3 text-slate-900 dark:text-white whitespace-pre-wrap'
-                              : 'kora-bubble-user-solid px-4 py-3 whitespace-pre-wrap'
+                              ? 'kora-bubble-user-tinted px-4 py-3 text-slate-900 dark:text-white'
+                              : 'kora-bubble-user-solid px-4 py-3'
                             : useRisuFrame
                               ? 'kora-surface p-1.5 sm:p-2 text-slate-800 dark:text-slate-100'
                               : 'kora-surface px-4 py-3 text-slate-800 dark:text-slate-100'
@@ -3758,7 +3758,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             onCardButtonClick={handleCardButtonClick}
                           />
                         ) : (
-                          <div data-no-i18n="true" className="whitespace-pre-wrap break-words">
+                          <div data-no-i18n="true" className="break-words">
                             <ChatFormattedText
                               text={
                                 isUser
@@ -4313,7 +4313,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
                   >
                     <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-                    통합 갤러리 선택
+                    KORA 갤러리에서 선택
                   </button>
                 </div>
               )}
@@ -5402,8 +5402,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         onClose={() => setChatGalleryPickerOpen(false)}
         onSelect={(item) => {
           if (item?.dataUrl) {
+            const rawMeta = extractImageMetadataFromDataUrl(item.dataUrl);
+            const fallbackMeta = buildExtractedMetaFromGalleryItem(item);
+            const mergedMeta = rawMeta?.hasMetadata ? rawMeta : fallbackMeta;
             setPendingChatImage(item.dataUrl);
-            setPendingChatImageMeta(buildExtractedMetaFromGalleryItem(item));
+            setPendingChatImageMeta(mergedMeta);
             setPendingChatVisionAnalysis(null);
           }
           setChatGalleryPickerOpen(false);

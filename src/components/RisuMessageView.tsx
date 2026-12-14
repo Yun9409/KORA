@@ -99,6 +99,63 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = React.memo(({
   }
   p { margin: 0 0 0.7em 0; }
   p:last-child { margin-bottom: 0; }
+  .kora-md-pre-wrap {
+    margin: 8px 0;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid ${borderColor};
+    background: #111622;
+    color: #E2E8F0;
+  }
+  .kora-md-pre-lang {
+    padding: 4px 10px;
+    font-size: 10.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    text-transform: uppercase;
+    color: #94A3B8;
+    background: rgba(255,255,255,0.06);
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+  }
+  .kora-md-pre {
+    margin: 0;
+    padding: 10px 12px;
+    overflow-x: auto;
+    font-size: 12.5px;
+    line-height: 1.5;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre;
+  }
+  .kora-md-code {
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: ${surfaceBg};
+    border: 1px solid ${borderColor};
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.88em;
+  }
+  .kora-md-quote {
+    margin: 6px 0;
+    padding-left: 10px;
+    border-left: 3px solid #3B9EFF;
+    color: ${mutedColor};
+  }
+  .kora-md-list {
+    margin: 6px 0;
+    padding-left: 20px;
+  }
+  .kora-md-hr {
+    margin: 10px 0;
+    border: 0;
+    border-top: 1px solid ${borderColor};
+  }
+  .kora-md-h1, .kora-md-h2, .kora-md-h3, .kora-md-h4 {
+    margin: 8px 0 4px 0;
+    font-weight: 700;
+    line-height: 1.35;
+  }
+  .kora-md-h1 { font-size: 1.18em; }
+  .kora-md-h2 { font-size: 1.1em; }
+  .kora-md-h3, .kora-md-h4 { font-size: 1.03em; }
   .kora-asset-card {
     margin: 8px 0 12px 0;
     padding: 0;

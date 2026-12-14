@@ -2013,7 +2013,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             fontSize: `${settings.chatFontSize ?? 15}px`,
                             lineHeight: settings.chatLineHeight ?? 1.65,
                           }}
-                          className="text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words"
+                          className="text-slate-800 dark:text-slate-100 break-words"
                         >
                           <ChatFormattedText
                             text={
@@ -2282,7 +2282,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                       className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-2 whitespace-nowrap"
                     >
                       <ImageIcon className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
-                      통합 갤러리 선택
+                      KORA 갤러리에서 선택
                     </button>
                   </div>
                 )}

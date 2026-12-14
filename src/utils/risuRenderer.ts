@@ -1204,10 +1204,131 @@ export function sanitizeRisuHtml(html: string): string {
 /**
  * Formats narrative text (outside of HTML tags) without breaking CSS Grid/Flex layouts!
  */
-function formatNarrativeSegments(htmlOrText: string, hasStructuralHtml: boolean): string {
+function formatInlineMarkdownHtml(segment: string, alreadyEscaped: boolean): string {
+  const codePlaceholders: string[] = [];
+  let s = segment.replace(/`([^`\n]+)`/g, (_, code: string) => {
+    const idx = codePlaceholders.length;
+    codePlaceholders.push(
+      `<code class="kora-md-code">${alreadyEscaped ? code : escapeHtml(code)}</code>`
+    );
+    return `\u0000KORA_CODE_${idx}\u0000`;
+  });
+
+  s = s
+    .replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
+    .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, '$1<em>$2</em>');
+
+  return s.replace(/\u0000KORA_CODE_(\d+)\u0000/g, (_, idxStr: string) => codePlaceholders[Number(idxStr)] || '');
+}
+
+function formatBlockMarkdownHtml(text: string, alreadyEscaped: boolean): string {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    const fenceMatch = line.match(/^\s*```([a-zA-Z0-9_+-]*)\s*$/);
+    if (fenceMatch) {
+      const lang = (fenceMatch[1] || '').trim();
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length && /^\s*```\s*$/.test(lines[i])) i += 1;
+      const langBadge = lang ? `<div class="kora-md-pre-lang">${escapeHtml(lang)}</div>` : '';
+      const rawCode = codeLines.join('\n');
+      const safeCode = alreadyEscaped ? rawCode : escapeHtml(rawCode);
+      out.push(`<div class="kora-md-pre-wrap">${langBadge}<pre class="kora-md-pre"><code>${safeCode}</code></pre></div>`);
+      continue;
+    }
+
+    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+      out.push('<hr class="kora-md-hr" />');
+      i += 1;
+      continue;
+    }
+
+    const hMatch = line.match(/^\s*(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      const lvl = hMatch[1].length;
+      out.push(`<h${lvl} class="kora-md-h${lvl}">${formatInlineMarkdownHtml(hMatch[2].trim(), alreadyEscaped)}</h${lvl}>`);
+      i += 1;
+      continue;
+    }
+
+    if (/^\s*(?:&gt;|>)\s?/.test(line)) {
+      const qLines: string[] = [];
+      while (i < lines.length && /^\s*(?:&gt;|>)\s?/.test(lines[i])) {
+        qLines.push(formatInlineMarkdownHtml(lines[i].replace(/^\s*(?:&gt;|>)\s?/, ''), alreadyEscaped));
+        i += 1;
+      }
+      out.push(`<blockquote class="kora-md-quote">${qLines.join('<br />')}</blockquote>`);
+      continue;
+    }
+
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        items.push(`<li>${formatInlineMarkdownHtml(lines[i].replace(/^\s*[-*+]\s+/, ''), alreadyEscaped)}</li>`);
+        i += 1;
+      }
+      out.push(`<ul class="kora-md-list">${items.join('')}</ul>`);
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(`<li>${formatInlineMarkdownHtml(lines[i].replace(/^\s*\d+\.\s+/, ''), alreadyEscaped)}</li>`);
+        i += 1;
+      }
+      out.push(`<ol class="kora-md-list">${items.join('')}</ol>`);
+      continue;
+    }
+
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^\s*```/.test(lines[i]) &&
+      !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(lines[i]) &&
+      !/^\s*(#{1,4})\s+/.test(lines[i]) &&
+      !/^\s*(?:&gt;|>)\s?/.test(lines[i]) &&
+      !/^\s*[-*+]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i])
+    ) {
+      paraLines.push(formatInlineMarkdownHtml(lines[i], alreadyEscaped));
+      i += 1;
+    }
+    if (paraLines.length > 0) {
+      out.push(`<p>${paraLines.join('<br />')}</p>`);
+    }
+  }
+
+  return out.join('');
+}
+
+function formatNarrativeSegments(
+  htmlOrText: string,
+  hasStructuralHtml: boolean,
+  alreadyEscaped = false
+): string {
   const parts = htmlOrText.split(/(<[^>]+>)/g);
   let insideStyle = false;
   let insidePre = false;
+  let insideCode = false;
 
   return parts
     .map((part) => {
@@ -1216,27 +1337,23 @@ function formatNarrativeSegments(htmlOrText: string, hasStructuralHtml: boolean)
         else if (/^<\/style>/i.test(part)) insideStyle = false;
         else if (/^<pre\b/i.test(part)) insidePre = true;
         else if (/^<\/pre>/i.test(part)) insidePre = false;
+        else if (/^<code\b/i.test(part)) insideCode = true;
+        else if (/^<\/code>/i.test(part)) insideCode = false;
         return part;
       }
-      if (insideStyle || insidePre || !part) return part;
+      if (insideStyle || insidePre || insideCode || !part) return part;
 
       if (hasStructuralHtml && /^\s+$/.test(part)) {
         return part;
       }
 
-      let s = part
-        .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-        .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, '$1<em>$2</em>');
-
-      s = s.replace(/\r\n/g, '\n');
-
-      if (hasStructuralHtml) {
-        const trimmedLead = s.replace(/^\n+/, '').replace(/\n+$/, '');
-        if (!trimmedLead) return '';
-        return trimmedLead.replace(/\n/g, '<br />');
+      if (!hasStructuralHtml) {
+        return formatBlockMarkdownHtml(part, alreadyEscaped);
       }
 
-      return s.replace(/\n/g, '<br />');
+      const trimmedLead = part.replace(/\r\n/g, '\n').replace(/^\n+/, '').replace(/\n+$/, '');
+      if (!trimmedLead) return '';
+      return formatInlineMarkdownHtml(trimmedLead, alreadyEscaped).replace(/\n/g, '<br />');
     })
     .join('');
 }
@@ -1393,8 +1510,8 @@ export function processRisuDisplayContent(
   const hasRichUiOrAssets = hasHtmlMarkup || replacedDirectives || hasCardBgHtml;
 
   const formattedHtml = hasHtmlMarkup
-    ? formatNarrativeSegments(working, hasStructuralHtml)
-    : formatNarrativeSegments(escapeHtml(working), false);
+    ? formatNarrativeSegments(working, hasStructuralHtml, false)
+    : formatNarrativeSegments(escapeHtml(working), false, true);
   const safeHtml = sanitizeRisuHtml(formattedHtml);
 
   const plainText = (hasHtmlMarkup

@@ -858,6 +858,12 @@ export interface AuxiliaryModelRouting {
 export type AppThemeMode = 'system' | 'dark' | 'light';
 export type AppLanguage = 'ko' | 'en' | 'ja' | 'zh' | 'fr';
 
+export type PromptRefineEngineMode =
+  | 'chat_room'
+  | 'aicore'
+  | 'local_main'
+  | 'remote_api';
+
 export interface ImagePrefixPreset {
   id: string;
   label: string;
@@ -868,6 +874,8 @@ export interface EngineSettings {
   theme: AppThemeMode;
   /** App-wide UI language (default: 'ko') */
   language: AppLanguage;
+  /** Preferred backend for [✨ AI 다듬기 & 영문 번역] */
+  promptRefineEngine?: PromptRefineEngineMode;
   /** Which LLM runtime is currently selected for chat */
   activeLlmRuntime: ActiveLlmRuntime;
   /** Currently active local model id (when using llama_native or litert_native) */

@@ -1,7 +1,37 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
-import type { EngineSettings, LocalModel } from '../types/studio';
+import type { EngineSettings, LocalModel, PromptRefineEngineMode } from '../types/studio';
 import { refineAndTranslateImagePrompt } from '../utils/imageBackends';
+
+const REFINE_ENGINE_STORAGE_KEY = 'kora_prompt_refine_engine';
+const REFINE_ENGINE_EVENT = 'kora-prompt-refine-engine-change';
+
+const REFINE_ENGINE_OPTIONS: Array<{ id: PromptRefineEngineMode; label: string }> = [
+  { id: 'chat_room', label: '채팅룸 엔진' },
+  { id: 'aicore', label: 'Android AICore' },
+  { id: 'local_main', label: '메인 로컬 모델' },
+  { id: 'remote_api', label: '원격 API' },
+];
+
+function readSavedRefineEngine(fallback?: PromptRefineEngineMode): PromptRefineEngineMode {
+  try {
+    const raw =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(REFINE_ENGINE_STORAGE_KEY)
+        : null;
+    if (
+      raw === 'chat_room' ||
+      raw === 'aicore' ||
+      raw === 'local_main' ||
+      raw === 'remote_api'
+    ) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return fallback || 'chat_room';
+}
 
 interface ImagePromptRefineControlProps {
   value: string;
@@ -27,7 +57,19 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
   const [refining, setRefining] = useState(false);
   const [undoDraft, setUndoDraft] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [engineMode, setEngineMode] = useState<PromptRefineEngineMode>(() =>
+    readSavedRefineEngine(settings.promptRefineEngine)
+  );
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const onEngineSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<PromptRefineEngineMode>).detail;
+      if (detail) setEngineMode(detail);
+    };
+    window.addEventListener(REFINE_ENGINE_EVENT, onEngineSync);
+    return () => window.removeEventListener(REFINE_ENGINE_EVENT, onEngineSync);
+  }, []);
 
   useEffect(() => {
     if (!value.trim() && undoDraft !== null) {
@@ -40,6 +82,17 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
       abortRef.current?.abort();
     };
   }, []);
+
+  const handleEngineChange = (next: PromptRefineEngineMode) => {
+    setEngineMode(next);
+    setErrorMsg(null);
+    try {
+      localStorage.setItem(REFINE_ENGINE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage error
+    }
+    window.dispatchEvent(new CustomEvent<PromptRefineEngineMode>(REFINE_ENGINE_EVENT, { detail: next }));
+  };
 
   const handleRefine = async () => {
     if (refining || disabled) return;
@@ -61,6 +114,7 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
         rawPrompt: raw,
         stylePrefix,
         fixedAppearance,
+        engineMode,
         signal: controller.signal,
       });
       setUndoDraft(value);
@@ -70,7 +124,7 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'AI 프롬프트 다듬기에 실패했습니다. 활성 LLM/보조 모델 설정을 확인해 주세요.'
+          : 'AI 프롬프트 다듬기에 실패했습니다. 선택한 실행 엔진 설정을 확인해 주세요.'
       );
     } finally {
       if (abortRef.current === controller) {
@@ -90,7 +144,7 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
 
   return (
     <div className="inline-flex flex-col items-end gap-1">
-      <div className="inline-flex flex-wrap items-center gap-1.5">
+      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
         {undoDraft !== null && !refining && (
           <button
             type="button"
@@ -104,6 +158,22 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
             원문 되돌리기
           </button>
         )}
+        <select
+          aria-label="AI 다듬기 실행 엔진"
+          disabled={disabled || refining}
+          value={engineMode}
+          onChange={(e) => handleEngineChange(e.target.value as PromptRefineEngineMode)}
+          className={`${
+            compact ? 'h-7 px-1.5 text-[10.5px]' : 'h-8 px-2 text-[11px]'
+          } kora-input rounded-lg font-semibold text-slate-700 dark:text-slate-200 max-w-[126px] disabled:opacity-45`}
+          title="프롬프트 AI 다듬기 & 영문 번역에 사용할 엔진 선택"
+        >
+          {REFINE_ENGINE_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
         <button
           type="button"
           disabled={disabled || refining || !value.trim()}

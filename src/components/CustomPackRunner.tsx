@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Globe, RefreshCw, Square } from 'lucide-react';
+import { ExternalLink, Globe, Images, RefreshCw, Square, X } from 'lucide-react';
 import type { KoraCartridge } from '../types/cartridge';
 import type {
   CharacterCard,
@@ -34,6 +34,7 @@ import {
 } from '../data/koreanTagCsv';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
 import { resolveEffectiveTheme } from '../utils/i18n';
+import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 
 interface CustomPackRunnerProps {
   pack: KoraCartridge;
@@ -97,6 +98,10 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     active: false,
     label: '',
   });
+  const [workerDiagError, setWorkerDiagError] = useState<string | null>(null);
+  const [laylaGalleryPickerReq, setLaylaGalleryPickerReq] = useState<{
+    requestId: string;
+  } | null>(null);
 
   const rawNormalizedUrl = pack.endpointUrl ? normalizeUrl(pack.endpointUrl) : '';
   const normalizedUrl = (() => {
@@ -113,6 +118,8 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
 
   useEffect(() => {
     setContextCharId('');
+    setWorkerDiagError(null);
+    setLaylaGalleryPickerReq(null);
   }, [pack.id]);
 
   useEffect(() => {
@@ -274,9 +281,39 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       onActivityChange: (act) => setLaylaActivity(act),
     });
     laylaBridgeRef.current = controller;
+    const onIframeDiagAndPicker = (ev: MessageEvent) => {
+      const expectedWin = iframeRef.current?.contentWindow;
+      if (!expectedWin || ev.source !== expectedWin) return;
+      const d = ev.data as
+        | {
+            __koraLaylaWorkerDiag?: boolean;
+            level?: string;
+            message?: string;
+            stack?: string;
+            __koraLaylaPickGalleryImage?: boolean;
+            requestId?: string;
+          }
+        | undefined;
+      if (!d || typeof d !== 'object') return;
+      if (d.__koraLaylaWorkerDiag) {
+        const msg = String(d.message || 'ML worker error');
+        console.error('[Layla MiniApp Worker Diag]', msg, d.stack || '');
+        if (d.level === 'error') {
+          setWorkerDiagError(msg);
+        }
+        return;
+      }
+      if (d.__koraLaylaPickGalleryImage) {
+        setLaylaGalleryPickerReq({
+          requestId: d.requestId || `layla-gal-${Date.now()}`,
+        });
+      }
+    };
     window.addEventListener('message', controller.handleMessage);
+    window.addEventListener('message', onIframeDiagAndPicker);
     return () => {
       window.removeEventListener('message', controller.handleMessage);
+      window.removeEventListener('message', onIframeDiagAndPicker);
       controller.dispose();
       if (laylaBridgeRef.current === controller) {
         laylaBridgeRef.current = null;
@@ -462,6 +499,19 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {isLaylaMiniApp && (
+            <button
+              type="button"
+              onClick={() =>
+                setLaylaGalleryPickerReq({ requestId: `quick-gal-${Date.now()}` })
+              }
+              className="kora-btn-glass h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+              title="KORA 통합 갤러리 이미지를 이 미니앱에 바로 전달합니다"
+            >
+              <Images className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+              <span className="hidden sm:inline">KORA 갤러리</span>
+            </button>
+          )}
           {isLaylaMiniApp && laylaActivity.active && (
             <button
               type="button"
@@ -512,6 +562,20 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         </div>
       </div>
 
+      {workerDiagError && (
+        <div className="shrink-0 px-3 py-2 bg-rose-500/15 border-b border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+          <span className="truncate font-mono">ML Worker 진단: {workerDiagError}</span>
+          <button
+            type="button"
+            onClick={() => setWorkerDiagError(null)}
+            className="shrink-0 p-0.5 hover:opacity-75"
+            aria-label="진단 닫기"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {pack.kind === 'custom_webapp' && htmlDoc ? (
         <iframe
           ref={iframeRef}
@@ -538,6 +602,32 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         <div className="flex-1 flex items-center justify-center p-6 text-xs text-rose-500">
           허용되지 않는 엔드포인트 URL입니다. (http:// 또는 https:// 외부 주소만 지원)
         </div>
+      )}
+
+      {isLaylaMiniApp && (
+        <UnifiedGalleryPickerModal
+          isOpen={Boolean(laylaGalleryPickerReq)}
+          onClose={() => setLaylaGalleryPickerReq(null)}
+          onSelect={(item) => {
+            const win = iframeRef.current?.contentWindow;
+            if (win && item?.dataUrl) {
+              win.postMessage(
+                {
+                  __koraLaylaGalleryImageSelected: true,
+                  requestId: laylaGalleryPickerReq?.requestId,
+                  dataUrl: item.dataUrl,
+                  fileName: item.fileName || 'kora_gallery.png',
+                  mimeType: item.mimeType || 'image/png',
+                },
+                '*'
+              );
+            }
+            setLaylaGalleryPickerReq(null);
+          }}
+          title="KORA 갤러리에서 이미지 선택"
+          subtitle={`${pack.name} 미니앱으로 선택한 이미지를 바로 전달합니다`}
+          settings={settings}
+        />
       )}
     </div>
   );

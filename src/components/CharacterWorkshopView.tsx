@@ -3430,7 +3430,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       className="h-9 px-2.5 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
                     >
                       <Images className="w-3.5 h-3.5 shrink-0" />
-                      통합 갤러리
+                      KORA 갤러리에서 선택
                     </button>
                     <div className={`grid ${activeChar.avatar ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5`}>
                       <button
@@ -4312,7 +4312,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     className="min-h-[34px] px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
                   >
                     <Images className="w-3.5 h-3.5" />
-                    통합 갤러리 추가
+                    KORA 갤러리에서 선택
                   </button>
                   <button
                     type="button"

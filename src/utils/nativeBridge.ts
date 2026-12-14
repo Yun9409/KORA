@@ -127,6 +127,24 @@ export interface PickedLocalFile {
   copied?: boolean;
 }
 
+export type SdVaultCategory = 'checkpoints' | 'loras' | 'vae' | 'encoders';
+
+export interface PickedSdVaultFile {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  category: SdVaultCategory;
+  copied: boolean;
+  inVault?: boolean;
+}
+
+export interface SdVaultFileEntry {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  category: SdVaultCategory;
+}
+
 export interface StartLlamaParams {
   modelPath: string;
   port?: number;
@@ -550,6 +568,13 @@ export interface KoraOnDevicePlugin {
     hasAllFilesAccess: boolean;
   }>;
   pickModelFile(options?: { strictModelExt?: boolean }): Promise<PickedLocalFile>;
+  pickSdModelFile(options?: { category?: SdVaultCategory }): Promise<PickedSdVaultFile>;
+  deleteSdVaultFile(options: { filePath: string }): Promise<{
+    ok: boolean;
+    deleted: boolean;
+    deletedBytes: number;
+  }>;
+  listSdVaultFiles(): Promise<{ files: SdVaultFileEntry[] }>;
   deleteLocalModelFile(options: {
     filePath?: string;
     fileName?: string;

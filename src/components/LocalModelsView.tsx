@@ -32,6 +32,7 @@ import {
   syncActiveLlamaRuntimeFromStatus,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
+import { isSdVaultModelPath } from '../utils/sdStudioHelpers';
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { AiCoreStatusCard, MlKitGenAiHubCard } from './AiCoreAndRoutingPanel';
 import { ModelHubPanel } from './ModelHubPanel';
@@ -169,6 +170,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       models.filter(
         (m) =>
           Boolean(m.filePath) &&
+          !isSdVaultModelPath(m.filePath) &&
           (m.category === 'llm' || m.category === 'encoder') &&
           isSupportedLocalLlmFile(m.fileName)
       ),
@@ -327,6 +329,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       const seenScanPaths = new Set<string>();
       const seenScanNames = new Set<string>();
       for (const f of res.files || []) {
+        if (isSdVaultModelPath(f.path)) continue;
         if (!isSupportedLocalLlmFile(f.name)) continue;
         const normPath = (f.path || '').trim().toLowerCase();
         const normName = f.name.trim().toLowerCase();

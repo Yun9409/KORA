@@ -74,11 +74,20 @@ export const CHAT_COLOR_PRESETS: ChatColorPresetItem[] = [
   },
 ];
 
-type TokenKind = 'plain' | 'bold' | 'asterisk' | 'doubleQuote' | 'singleQuote';
+type TokenKind =
+  | 'plain'
+  | 'bold'
+  | 'asterisk'
+  | 'doubleQuote'
+  | 'singleQuote'
+  | 'code'
+  | 'strike'
+  | 'link';
 
 export interface FormattedToken {
   kind: TokenKind;
   text: string;
+  href?: string;
   openMark?: string;
   closeMark?: string;
   children?: FormattedToken[];
@@ -87,20 +96,21 @@ export interface FormattedToken {
 const MAX_PARSE_DEPTH = 4;
 
 /**
- * Recursively tokenizes roleplay/chat text in RisuAI style so nested markers
- * (e.g. **bold** inside "dialogue", 'thought' inside **bold**, "dialogue" inside *action*)
- * preserve each configured color and strip markdown asterisks cleanly.
- * - ***bold italic*** (nested bold + asterisk)
- * - **bold** (bold emphasis)
- * - *narration / action* (asterisk)
- * - "dialogue" / “dialogue” / 「dialogue」 (doubleQuote)
- * - 'thought' / ‘thought’ / 『thought』 (singleQuote, avoiding English contractions like don't / I'm)
- * - plain text
+ * Recursively tokenizes roleplay/chat text in RisuAI + Markdown style:
+ * - `inline code` (stripped backticks, literal inner text)
+ * - [label](https://...) safe links
+ * - ~~strikethrough~~
+ * - ***bold italic***
+ * - **bold** / __bold__
+ * - *italic / narration* / _italic_
+ * - "dialogue" / “dialogue” / 「dialogue」 (when enableQuotes=true)
+ * - 'thought' / ‘thought’ / 『thought』 (when enableQuotes=true, avoiding English contractions)
  */
 export function tokenizeChatText(
   input: string,
   activeKinds: ReadonlySet<TokenKind> = new Set(),
-  depth = 0
+  depth = 0,
+  enableQuotes = true
 ): FormattedToken[] {
   const tokens: FormattedToken[] = [];
   const len = input.length;
@@ -123,11 +133,73 @@ export function tokenizeChatText(
     }
     const nextKinds = new Set(activeKinds);
     nextKinds.add(addedKind);
-    return tokenizeChatText(inner, nextKinds, depth + 1);
+    return tokenizeChatText(inner, nextKinds, depth + 1, enableQuotes);
   };
 
   while (i < len) {
     const ch = input[i];
+
+    // -2. Inline code `...`
+    if (ch === '`' && input[i + 1] !== '`') {
+      const end = input.indexOf('`', i + 1);
+      if (end > i + 1 && !input.slice(i + 1, end).includes('\n')) {
+        const inner = input.slice(i + 1, end);
+        flushPlain();
+        tokens.push({ kind: 'code', text: inner });
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // -1. Markdown link [label](https://...)
+    if (ch === '[') {
+      const closeBracket = input.indexOf(']', i + 1);
+      if (
+        closeBracket > i + 1 &&
+        input[closeBracket + 1] === '(' &&
+        !input.slice(i + 1, closeBracket).includes('\n')
+      ) {
+        const closeParen = input.indexOf(')', closeBracket + 2);
+        if (closeParen > closeBracket + 2) {
+          const href = input.slice(closeBracket + 2, closeParen).trim();
+          if (/^https?:\/\/\S+$/i.test(href)) {
+            const label = input.slice(i + 1, closeBracket);
+            flushPlain();
+            tokens.push({
+              kind: 'link',
+              text: label,
+              href,
+              children: parseChildren(label, 'link'),
+            });
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // -0.5 ~~strikethrough~~
+    if (
+      !activeKinds.has('strike') &&
+      ch === '~' &&
+      input[i + 1] === '~' &&
+      input[i + 2] !== '~' &&
+      input[i + 2] !== ' ' &&
+      input[i + 2] !== '\n'
+    ) {
+      const end = input.indexOf('~~', i + 2);
+      if (end > i + 2 && !input.slice(i + 2, end).includes('\n\n')) {
+        const inner = input.slice(i + 2, end);
+        flushPlain();
+        tokens.push({
+          kind: 'strike',
+          text: inner,
+          children: parseChildren(inner, 'strike'),
+        });
+        i = end + 2;
+        continue;
+      }
+    }
 
     // 0. ***bold + asterisk***
     if (
@@ -156,7 +228,7 @@ export function tokenizeChatText(
               text: inner,
               children:
                 depth + 1 < MAX_PARSE_DEPTH
-                  ? tokenizeChatText(inner, nestedKinds, depth + 2)
+                  ? tokenizeChatText(inner, nestedKinds, depth + 2, enableQuotes)
                   : [{ kind: 'plain', text: inner }],
             },
           ],
@@ -166,15 +238,15 @@ export function tokenizeChatText(
       }
     }
 
-    // 1. **bold**
+    // 1. **bold** or __bold__
     if (
       !activeKinds.has('bold') &&
-      ch === '*' &&
-      input[i + 1] === '*' &&
-      input[i + 2] !== '*' &&
+      ((ch === '*' && input[i + 1] === '*' && input[i + 2] !== '*') ||
+        (ch === '_' && input[i + 1] === '_' && input[i + 2] !== '_')) &&
       input[i + 2] !== '\n'
     ) {
-      const end = input.indexOf('**', i + 2);
+      const marker = ch === '*' ? '**' : '__';
+      const end = input.indexOf(marker, i + 2);
       if (end > i + 2 && !input.slice(i + 2, end).includes('\n\n')) {
         const inner = input.slice(i + 2, end);
         flushPlain();
@@ -223,8 +295,47 @@ export function tokenizeChatText(
       }
     }
 
+    // 2.5 _italic_ (only on non-word boundary so snake_case_identifiers stay untouched)
+    if (
+      !activeKinds.has('asterisk') &&
+      ch === '_' &&
+      input[i + 1] !== '_' &&
+      input[i + 1] !== ' ' &&
+      input[i + 1] !== '\n' &&
+      !isAsciiWord(i > 0 ? input[i - 1] : undefined)
+    ) {
+      let end = -1;
+      for (let j = i + 1; j < len; j++) {
+        if (input[j] === '\n') break;
+        if (
+          input[j] === '_' &&
+          input[j - 1] !== ' ' &&
+          input[j + 1] !== '_' &&
+          !isAsciiWord(j + 1 < len ? input[j + 1] : undefined)
+        ) {
+          end = j;
+          break;
+        }
+      }
+      if (end > i + 1) {
+        const inner = input.slice(i + 1, end);
+        flushPlain();
+        tokens.push({
+          kind: 'asterisk',
+          text: inner,
+          children: parseChildren(inner, 'asterisk'),
+        });
+        i = end + 1;
+        continue;
+      }
+    }
+
     // 3. Double quotes: "...", “...”, 「...」
-    if (!activeKinds.has('doubleQuote') && (ch === '"' || ch === '“' || ch === '「')) {
+    if (
+      enableQuotes &&
+      !activeKinds.has('doubleQuote') &&
+      (ch === '"' || ch === '“' || ch === '「')
+    ) {
       const closer = ch === '"' ? '"' : ch === '“' ? '”' : '」';
       let end = -1;
       for (let j = i + 1; j < len; j++) {
@@ -250,7 +361,11 @@ export function tokenizeChatText(
     }
 
     // 4. Single quotes: '...', ‘...’, 『...』 (skip contractions like don't / I'm / don’t)
-    if (!activeKinds.has('singleQuote') && (ch === "'" || ch === '‘' || ch === '『')) {
+    if (
+      enableQuotes &&
+      !activeKinds.has('singleQuote') &&
+      (ch === "'" || ch === '‘' || ch === '『')
+    ) {
       const prev = i > 0 ? input[i - 1] : undefined;
       const isContractionOpen = (ch === "'" || ch === '‘') && isAsciiWord(prev);
       if (!isContractionOpen) {
@@ -291,6 +406,122 @@ export function tokenizeChatText(
   return tokens;
 }
 
+type MarkdownBlock =
+  | { kind: 'code'; lang: string; code: string }
+  | { kind: 'heading'; level: number; text: string }
+  | { kind: 'blockquote'; lines: string[] }
+  | { kind: 'ul'; items: string[] }
+  | { kind: 'ol'; items: string[] }
+  | { kind: 'hr' }
+  | { kind: 'paragraph'; text: string };
+
+function parseMarkdownBlocks(input: string): MarkdownBlock[] {
+  const normalized = (input || '').replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // 1. Fenced code block ```lang ... ```
+    const fenceMatch = line.match(/^\s*```([a-zA-Z0-9_+-]*)\s*$/);
+    if (fenceMatch) {
+      const lang = (fenceMatch[1] || '').trim();
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length && /^\s*```\s*$/.test(lines[i])) {
+        i += 1;
+      }
+      blocks.push({ kind: 'code', lang, code: codeLines.join('\n') });
+      continue;
+    }
+
+    // 2. Horizontal rule
+    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+      blocks.push({ kind: 'hr' });
+      i += 1;
+      continue;
+    }
+
+    // 3. Heading (# .. ####)
+    const headingMatch = line.match(/^\s*(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      blocks.push({
+        kind: 'heading',
+        level: headingMatch[1].length,
+        text: headingMatch[2].trim(),
+      });
+      i += 1;
+      continue;
+    }
+
+    // 4. Blockquote (> ...)
+    if (/^\s*>\s?/.test(line)) {
+      const qLines: string[] = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        qLines.push(lines[i].replace(/^\s*>\s?/, ''));
+        i += 1;
+      }
+      blocks.push({ kind: 'blockquote', lines: qLines });
+      continue;
+    }
+
+    // 5. Unordered list (- / * / + )
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*+]\s+/, ''));
+        i += 1;
+      }
+      blocks.push({ kind: 'ul', items });
+      continue;
+    }
+
+    // 6. Ordered list (1. ...)
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
+        i += 1;
+      }
+      blocks.push({ kind: 'ol', items });
+      continue;
+    }
+
+    // Skip blank separator lines between blocks
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    // 7. Paragraph lines (collect until blank line or next block marker)
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^\s*```/.test(lines[i]) &&
+      !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(lines[i]) &&
+      !/^\s*(#{1,4})\s+/.test(lines[i]) &&
+      !/^\s*>\s?/.test(lines[i]) &&
+      !/^\s*[-*+]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    if (paraLines.length > 0) {
+      blocks.push({ kind: 'paragraph', text: paraLines.join('\n') });
+    }
+  }
+
+  return blocks;
+}
+
 interface ChatFormattedTextProps {
   text: string;
   colors?: ChatTextColorSettings;
@@ -307,16 +538,9 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
   className,
 }) => {
   const cfg = colors || DEFAULT_CHAT_TEXT_COLORS;
-  const active = cfg.enabled && (!isUser || cfg.applyToUserMessages);
+  const colorActive = cfg.enabled && (!isUser || cfg.applyToUserMessages);
 
-  const tokens = useMemo(() => {
-    if (!active) return null;
-    return tokenizeChatText(text);
-  }, [active, text]);
-
-  if (!active || !tokens) {
-    return <span className={className}>{text}</span>;
-  }
+  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
 
   // Provide clean light-mode optical fallback if the user hasn't customized colors away from dark defaults
   const resolvedDark =
@@ -327,18 +551,21 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
         : typeof window !== 'undefined' &&
             window.matchMedia?.('(prefers-color-scheme: dark)').matches;
   const isLight = !resolvedDark;
-  const resolvedPlain = cfg.plainColor.trim() || undefined;
-  const resolvedAsterisk =
-    cfg.asteriskColor.trim() || (isLight ? '#64748B' : '#8B95A7');
-  const resolvedDoubleQuote =
-    isLight && cfg.doubleQuoteColor.toUpperCase() === '#7DD3FC'
+  const resolvedPlain = colorActive ? cfg.plainColor.trim() || undefined : undefined;
+  const resolvedAsterisk = colorActive
+    ? cfg.asteriskColor.trim() || (isLight ? '#64748B' : '#8B95A7')
+    : undefined;
+  const resolvedDoubleQuote = colorActive
+    ? isLight && cfg.doubleQuoteColor.toUpperCase() === '#7DD3FC'
       ? '#0284C7'
-      : cfg.doubleQuoteColor.trim() || (isLight ? '#0284C7' : '#7DD3FC');
-  const resolvedSingleQuote =
-    isLight && cfg.singleQuoteColor.toUpperCase() === '#FCD34D'
+      : cfg.doubleQuoteColor.trim() || (isLight ? '#0284C7' : '#7DD3FC')
+    : undefined;
+  const resolvedSingleQuote = colorActive
+    ? isLight && cfg.singleQuoteColor.toUpperCase() === '#FCD34D'
       ? '#B45309'
-      : cfg.singleQuoteColor.trim() || (isLight ? '#B45309' : '#FCD34D');
-  const resolvedBold = cfg.boldColor?.trim() || undefined;
+      : cfg.singleQuoteColor.trim() || (isLight ? '#B45309' : '#FCD34D')
+    : undefined;
+  const resolvedBold = colorActive ? cfg.boldColor?.trim() || undefined : undefined;
 
   const renderTokens = (list: FormattedToken[], keyPrefix: string): React.ReactNode =>
     list.map((tok, idx) => {
@@ -346,8 +573,35 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
       const renderedChildren =
         tok.children && tok.children.length > 0 ? renderTokens(tok.children, key) : tok.text;
       switch (tok.kind) {
-        case 'asterisk':
+        case 'code':
           return (
+            <code
+              key={key}
+              className="px-1.5 py-0.5 mx-0.5 rounded-md bg-slate-900/10 dark:bg-white/10 font-mono text-[0.88em] text-rose-600 dark:text-sky-300 break-all"
+            >
+              {tok.text}
+            </code>
+          );
+        case 'link':
+          return (
+            <a
+              key={key}
+              href={tok.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline decoration-[#3B9EFF]/70 text-[#1A7FE8] dark:text-[#7CC4FF] hover:opacity-80"
+            >
+              {renderedChildren}
+            </a>
+          );
+        case 'strike':
+          return (
+            <del key={key} className="line-through opacity-75">
+              {renderedChildren}
+            </del>
+          );
+        case 'asterisk':
+          return colorActive ? (
             <span
               key={key}
               className={cfg.asteriskItalic ? 'italic' : undefined}
@@ -355,6 +609,10 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
             >
               {renderedChildren}
             </span>
+          ) : (
+            <em key={key} className="italic">
+              {renderedChildren}
+            </em>
           );
         case 'bold':
           return (
@@ -371,7 +629,7 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
             <span
               key={key}
               className="font-medium not-italic"
-              style={{ color: resolvedDoubleQuote }}
+              style={resolvedDoubleQuote ? { color: resolvedDoubleQuote } : undefined}
             >
               {tok.openMark}
               {renderedChildren}
@@ -383,7 +641,7 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
             <span
               key={key}
               className="not-italic"
-              style={{ color: resolvedSingleQuote }}
+              style={resolvedSingleQuote ? { color: resolvedSingleQuote } : undefined}
             >
               {tok.openMark}
               {renderedChildren}
@@ -395,9 +653,83 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
       }
     });
 
+  const renderInline = (lineText: string, keyPrefix: string) =>
+    renderTokens(tokenizeChatText(lineText, new Set(), 0, colorActive), keyPrefix);
+
   return (
-    <span className={className} style={resolvedPlain ? { color: resolvedPlain } : undefined}>
-      {renderTokens(tokens, 'r')}
-    </span>
+    <div
+      className={className ? `space-y-1.5 ${className}` : 'space-y-1.5'}
+      style={resolvedPlain ? { color: resolvedPlain } : undefined}
+    >
+      {blocks.map((block, bIdx) => {
+        const key = `b-${bIdx}`;
+        switch (block.kind) {
+          case 'code':
+            return (
+              <div
+                key={key}
+                className="my-1.5 rounded-xl overflow-hidden border border-slate-300/70 dark:border-white/[0.12] bg-[#111622] text-slate-100"
+              >
+                {block.lang && (
+                  <div className="px-3 py-1 bg-white/[0.06] border-b border-white/[0.08] text-[10.5px] font-mono text-slate-300 uppercase tracking-wide">
+                    {block.lang}
+                  </div>
+                )}
+                <pre className="p-3 overflow-x-auto text-[12.5px] leading-relaxed font-mono whitespace-pre">
+                  <code>{block.code}</code>
+                </pre>
+              </div>
+            );
+          case 'heading': {
+            const sizeCls =
+              block.level === 1
+                ? 'text-[1.18em] font-bold'
+                : block.level === 2
+                  ? 'text-[1.1em] font-bold'
+                  : 'text-[1.03em] font-semibold';
+            return (
+              <div key={key} className={`${sizeCls} leading-snug pt-0.5`}>
+                {renderInline(block.text, key)}
+              </div>
+            );
+          }
+          case 'blockquote':
+            return (
+              <blockquote
+                key={key}
+                className="my-1 pl-3 border-l-2 border-[#3B9EFF]/70 text-slate-600 dark:text-slate-300/90 space-y-0.5 whitespace-pre-wrap break-words"
+              >
+                {renderInline(block.lines.join('\n'), key)}
+              </blockquote>
+            );
+          case 'ul':
+            return (
+              <ul key={key} className="my-1 pl-5 list-disc space-y-0.5 break-words">
+                {block.items.map((item, idx) => (
+                  <li key={`${key}-li-${idx}`}>{renderInline(item, `${key}-li-${idx}`)}</li>
+                ))}
+              </ul>
+            );
+          case 'ol':
+            return (
+              <ol key={key} className="my-1 pl-5 list-decimal space-y-0.5 break-words">
+                {block.items.map((item, idx) => (
+                  <li key={`${key}-li-${idx}`}>{renderInline(item, `${key}-li-${idx}`)}</li>
+                ))}
+              </ol>
+            );
+          case 'hr':
+            return (
+              <hr key={key} className="my-2 border-slate-300/60 dark:border-white/[0.14]" />
+            );
+          default:
+            return (
+              <div key={key} className="whitespace-pre-wrap break-words">
+                {renderInline(block.text, key)}
+              </div>
+            );
+        }
+      })}
+    </div>
   );
 });

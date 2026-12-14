@@ -4,9 +4,11 @@ import {
   ChevronUp,
   Cpu,
   FileCode2,
+  FolderOpen,
   FolderSync,
   HardDrive,
   Layers,
+  Loader2,
   Plus,
   Sliders,
   Sparkles,
@@ -22,15 +24,17 @@ import type {
   SdTriState,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
-import type { EmbeddedNightmareSharedFile } from '../utils/nativeBridge';
+import type { EmbeddedNightmareSharedFile, SdVaultCategory } from '../utils/nativeBridge';
 import {
   createSdModelConfig,
   isDitModelCandidate,
+  pickSdFileWithVaultFallback,
   SD_LORA_APPLY_MODES,
   SD_PREDICTION_PILLS,
   SD_RUNTIME_BACKEND_PILLS,
   SD_VAE_FORMAT_PILLS,
   SD_WEIGHT_TYPE_PILLS,
+  stripModelFileExtension,
 } from '../utils/sdStudioHelpers';
 
 interface SdModelConfigModalProps {
@@ -108,9 +112,12 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
     performance: false,
   });
   const [newLoraName, setNewLoraName] = useState('');
+  const [newLoraFilePath, setNewLoraFilePath] = useState('');
   const [newLoraWeight, setNewLoraWeight] = useState('1.0');
   const [newEmbName, setNewEmbName] = useState('');
   const [newEmbPath, setNewEmbPath] = useState('');
+  const [pickingFieldKey, setPickingFieldKey] = useState<string | null>(null);
+  const [pickErrorMsg, setPickErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (open && model) {
@@ -171,24 +178,25 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   };
 
   const addPinnedLora = () => {
-    const clean = newLoraName.trim();
+    const clean = newLoraName.trim() || newLoraFilePath.trim();
     if (!clean) return;
     const parsedWeight = Number(newLoraWeight);
     const weight = Number.isFinite(parsedWeight) ? parsedWeight : 1;
     const item: ActiveLoraItem = {
       id: `pin-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      name: clean,
-      filePath: clean,
+      name: newLoraName.trim() ? stripModelFileExtension(newLoraName.trim()) : stripModelFileExtension(clean),
+      filePath: newLoraFilePath.trim() || clean,
       weight,
       enabled: true,
     };
     patchDraft({ pinnedLoras: [...(draft.pinnedLoras || []), item] });
     setNewLoraName('');
+    setNewLoraFilePath('');
     setNewLoraWeight('1.0');
   };
 
   const addEmbedding = () => {
-    const clean = newEmbName.trim();
+    const clean = newEmbName.trim() || (newEmbPath.trim() ? stripModelFileExtension(newEmbPath.trim()) : '');
     if (!clean) return;
     const item: SdEmbeddingItem = {
       id: `emb-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -198,6 +206,51 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
     patchDraft({ embeddings: [...(draft.embeddings || []), item] });
     setNewEmbName('');
     setNewEmbPath('');
+  };
+
+  const handlePickFieldFile = async (
+    fieldKey: string,
+    category: SdVaultCategory,
+    onPicked: (path: string, fileName: string) => void
+  ) => {
+    if (pickingFieldKey) return;
+    setPickErrorMsg(null);
+    setPickingFieldKey(fieldKey);
+    try {
+      const picked = await pickSdFileWithVaultFallback(category);
+      if (!picked) return;
+      onPicked(picked.path, picked.name);
+    } catch (err) {
+      setPickErrorMsg(
+        err instanceof Error ? err.message : '파일을 KORA 비공개 보관함으로 복사하지 못했습니다.'
+      );
+    } finally {
+      setPickingFieldKey(null);
+    }
+  };
+
+  const renderPickButton = (
+    fieldKey: string,
+    category: SdVaultCategory,
+    onPicked: (path: string, fileName: string) => void
+  ) => {
+    const busy = pickingFieldKey === fieldKey;
+    return (
+      <button
+        type="button"
+        disabled={Boolean(pickingFieldKey)}
+        onClick={() => void handlePickFieldFile(fieldKey, category, onPicked)}
+        className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+        title="기기 파일 탐색기에서 선택해 KORA 비공개 보관함으로 복사"
+      >
+        {busy ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+        ) : (
+          <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
+        )}
+        {busy ? '복사 중…' : '파일 선택'}
+      </button>
+    );
   };
 
   const renderAccordionHeader = (
@@ -235,17 +288,19 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
 
   const inputCls =
     'kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none';
+  const tileCls =
+    'bg-slate-100/95 dark:bg-[#171C26] border border-slate-200 dark:border-white/[0.08]';
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="SD 모델 설정"
     >
-      <div className="kora-surface w-full sm:max-w-2xl h-[92vh] sm:h-[88vh] rounded-t-3xl sm:rounded-3xl border border-slate-200/80 dark:border-white/[0.1] flex flex-col overflow-hidden shadow-2xl">
+      <div className="bg-white dark:bg-[#0F1218] w-full sm:max-w-2xl h-[92vh] sm:h-[88vh] rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-white/[0.12] flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
-        <div className="kora-header shrink-0 px-4 py-3 flex items-center justify-between gap-3 border-b border-slate-200/70 dark:border-white/[0.08]">
+        <div className="bg-slate-50 dark:bg-[#141821] shrink-0 px-4 py-3 flex items-center justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08]">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Sliders className="w-4 h-4 text-[#3B9EFF] shrink-0" />
@@ -274,8 +329,17 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+          {pickErrorMsg && (
+            <div className="rounded-xl bg-rose-500/12 border border-rose-500/35 px-3 py-2 flex items-center justify-between gap-2 text-xs text-rose-500">
+              <span>{pickErrorMsg}</span>
+              <button type="button" onClick={() => setPickErrorMsg(null)}>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Basic Name & Kind */}
-          <div className="kora-glass-tile rounded-2xl p-3.5 space-y-2.5">
+          <div className={`${tileCls} rounded-2xl p-3.5 space-y-2.5`}>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
@@ -370,7 +434,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           </datalist>
 
           {/* 1. 모델 파일 */}
-          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+          <div className={`${tileCls} rounded-2xl overflow-hidden`}>
             {renderAccordionHeader(
               'files',
               <HardDrive className="w-4 h-4 text-[#3B9EFF] shrink-0" />,
@@ -383,14 +447,22 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                     Checkpoint (SD 1.5 / SDXL / Illustrious)
                   </label>
-                  <input
-                    type="text"
-                    list="kora-sd-shared-models"
-                    value={draft.checkpointPath || ''}
-                    onChange={(e) => patchDraft({ checkpointPath: e.target.value })}
-                    placeholder="모델 파일명 또는 공유 경로"
-                    className={inputCls}
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      list="kora-sd-shared-models"
+                      value={draft.checkpointPath || ''}
+                      onChange={(e) => patchDraft({ checkpointPath: e.target.value })}
+                      placeholder="모델 파일명 또는 공유 경로"
+                      className={`${inputCls} flex-1 min-w-0`}
+                    />
+                    {renderPickButton('checkpointPath', 'checkpoints', (path, name) =>
+                      patchDraft({
+                        checkpointPath: path,
+                        name: draft.name.trim() ? draft.name : stripModelFileExtension(name),
+                      })
+                    )}
+                  </div>
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1">
@@ -401,67 +473,92 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       미지정 시 q4_0 자동 적용
                     </span>
                   </div>
-                  <input
-                    type="text"
-                    list="kora-sd-shared-models"
-                    value={draft.diffusionModelPath || ''}
-                    onChange={(e) => patchDraft({ diffusionModelPath: e.target.value })}
-                    placeholder="DiT standalone diffusion 파일 경로"
-                    className={inputCls}
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      list="kora-sd-shared-models"
+                      value={draft.diffusionModelPath || ''}
+                      onChange={(e) => patchDraft({ diffusionModelPath: e.target.value })}
+                      placeholder="DiT standalone diffusion 파일 경로"
+                      className={`${inputCls} flex-1 min-w-0`}
+                    />
+                    {renderPickButton('diffusionModelPath', 'checkpoints', (path, name) =>
+                      patchDraft({
+                        diffusionModelPath: path,
+                        kind: 'dit',
+                        name: draft.name.trim() ? draft.name : stripModelFileExtension(name),
+                      })
+                    )}
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       High-noise diffusion model
                     </label>
-                    <input
-                      type="text"
-                      list="kora-sd-shared-models"
-                      value={draft.highNoiseDiffusionModelPath || ''}
-                      onChange={(e) => patchDraft({ highNoiseDiffusionModelPath: e.target.value })}
-                      placeholder="선택 사항"
-                      className={inputCls}
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        list="kora-sd-shared-models"
+                        value={draft.highNoiseDiffusionModelPath || ''}
+                        onChange={(e) => patchDraft({ highNoiseDiffusionModelPath: e.target.value })}
+                        placeholder="선택 사항"
+                        className={`${inputCls} flex-1 min-w-0`}
+                      />
+                      {renderPickButton('highNoiseDiffusionModelPath', 'checkpoints', (path) =>
+                        patchDraft({ highNoiseDiffusionModelPath: path })
+                      )}
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       Unconditional diffusion model
                     </label>
-                    <input
-                      type="text"
-                      list="kora-sd-shared-models"
-                      value={draft.uncondDiffusionModelPath || ''}
-                      onChange={(e) => patchDraft({ uncondDiffusionModelPath: e.target.value })}
-                      placeholder="선택 사항"
-                      className={inputCls}
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        list="kora-sd-shared-models"
+                        value={draft.uncondDiffusionModelPath || ''}
+                        onChange={(e) => patchDraft({ uncondDiffusionModelPath: e.target.value })}
+                        placeholder="선택 사항"
+                        className={`${inputCls} flex-1 min-w-0`}
+                      />
+                      {renderPickButton('uncondDiffusionModelPath', 'checkpoints', (path) =>
+                        patchDraft({ uncondDiffusionModelPath: path })
+                      )}
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       VAE
                     </label>
-                    <input
-                      type="text"
-                      list="kora-sd-shared-vaes"
-                      value={draft.vaePath || ''}
-                      onChange={(e) => patchDraft({ vaePath: e.target.value })}
-                      placeholder="Nightmare 공유 VAE 또는 경로"
-                      className={inputCls}
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        list="kora-sd-shared-vaes"
+                        value={draft.vaePath || ''}
+                        onChange={(e) => patchDraft({ vaePath: e.target.value })}
+                        placeholder="Nightmare 공유 VAE 또는 경로"
+                        className={`${inputCls} flex-1 min-w-0`}
+                      />
+                      {renderPickButton('vaePath', 'vae', (path) => patchDraft({ vaePath: path }))}
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       TAE (Tiny AutoEncoder)
                     </label>
-                    <input
-                      type="text"
-                      list="kora-sd-shared-vaes"
-                      value={draft.taePath || ''}
-                      onChange={(e) => patchDraft({ taePath: e.target.value })}
-                      placeholder="선택 사항"
-                      className={inputCls}
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        list="kora-sd-shared-vaes"
+                        value={draft.taePath || ''}
+                        onChange={(e) => patchDraft({ taePath: e.target.value })}
+                        placeholder="선택 사항"
+                        className={`${inputCls} flex-1 min-w-0`}
+                      />
+                      {renderPickButton('taePath', 'vae', (path) => patchDraft({ taePath: path }))}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -469,7 +566,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           </div>
 
           {/* 2. TEXT & VISION ENCODERS */}
-          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+          <div className={`${tileCls} rounded-2xl overflow-hidden`}>
             {renderAccordionHeader(
               'encoders',
               <FileCode2 className="w-4 h-4 text-sky-400 shrink-0" />,
@@ -492,14 +589,19 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       {label}
                     </label>
-                    <input
-                      type="text"
-                      list="kora-sd-shared-encoders"
-                      value={draft[field] || ''}
-                      onChange={(e) => patchDraft({ [field]: e.target.value })}
-                      placeholder="기본값 (자동)"
-                      className={inputCls}
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        list="kora-sd-shared-encoders"
+                        value={draft[field] || ''}
+                        onChange={(e) => patchDraft({ [field]: e.target.value })}
+                        placeholder="기본값 (자동)"
+                        className={`${inputCls} flex-1 min-w-0`}
+                      />
+                      {renderPickButton(field, 'encoders', (path) =>
+                        patchDraft({ [field]: path })
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -507,7 +609,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           </div>
 
           {/* 3. LORAS & EMBEDDINGS */}
-          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+          <div className={`${tileCls} rounded-2xl overflow-hidden`}>
             {renderAccordionHeader(
               'loras',
               <Layers className="w-4 h-4 text-pink-400 shrink-0" />,
@@ -598,10 +700,17 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       type="text"
                       list="kora-sd-shared-loras"
                       value={newLoraName}
-                      onChange={(e) => setNewLoraName(e.target.value)}
-                      placeholder="LoRA 파일명 또는 Nightmare 공유 경로"
-                      className={`${inputCls} flex-1 min-w-[160px]`}
+                      onChange={(e) => {
+                        setNewLoraName(e.target.value);
+                        setNewLoraFilePath(e.target.value);
+                      }}
+                      placeholder="LoRA 파일명 또는 경로"
+                      className={`${inputCls} flex-1 min-w-[140px]`}
                     />
+                    {renderPickButton('pinnedLora', 'loras', (path, name) => {
+                      setNewLoraName(stripModelFileExtension(name));
+                      setNewLoraFilePath(path);
+                    })}
                     <input
                       type="number"
                       step="0.1"
@@ -660,15 +769,21 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       value={newEmbName}
                       onChange={(e) => setNewEmbName(e.target.value)}
                       placeholder="임베딩 트리거명"
-                      className={`${inputCls} flex-1 min-w-[120px]`}
+                      className={`${inputCls} flex-1 min-w-[110px]`}
                     />
                     <input
                       type="text"
                       value={newEmbPath}
                       onChange={(e) => setNewEmbPath(e.target.value)}
                       placeholder="파일 경로 (선택)"
-                      className={`${inputCls} flex-1 min-w-[140px]`}
+                      className={`${inputCls} flex-1 min-w-[120px]`}
                     />
+                    {renderPickButton('embedding', 'encoders', (path, name) => {
+                      setNewEmbPath(path);
+                      if (!newEmbName.trim()) {
+                        setNewEmbName(stripModelFileExtension(name));
+                      }
+                    })}
                     <button
                       type="button"
                       onClick={addEmbedding}
@@ -684,7 +799,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           </div>
 
           {/* 4. ADAPTERS */}
-          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+          <div className={`${tileCls} rounded-2xl overflow-hidden`}>
             {renderAccordionHeader(
               'adapters',
               <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />,
@@ -705,13 +820,18 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       {label}
                     </label>
-                    <input
-                      type="text"
-                      value={draft[field] || ''}
-                      onChange={(e) => patchDraft({ [field]: e.target.value })}
-                      placeholder="기본값 (미사용)"
-                      className={inputCls}
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={draft[field] || ''}
+                        onChange={(e) => patchDraft({ [field]: e.target.value })}
+                        placeholder="기본값 (미사용)"
+                        className={`${inputCls} flex-1 min-w-0`}
+                      />
+                      {renderPickButton(field, 'encoders', (path) =>
+                        patchDraft({ [field]: path })
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -719,7 +839,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           </div>
 
           {/* 5. RUNTIME & DEVICES */}
-          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+          <div className={`${tileCls} rounded-2xl overflow-hidden`}>
             {renderAccordionHeader(
               'runtime',
               <Cpu className="w-4 h-4 text-emerald-400 shrink-0" />,
@@ -809,7 +929,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           </div>
 
           {/* 6. PRECISION & FORMAT */}
-          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+          <div className={`${tileCls} rounded-2xl overflow-hidden`}>
             {renderAccordionHeader(
               'precision',
               <Sliders className="w-4 h-4 text-violet-400 shrink-0" />,
@@ -917,7 +1037,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           </div>
 
           {/* 7. PERFORMANCE & MEMORY */}
-          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+          <div className={`${tileCls} rounded-2xl overflow-hidden`}>
             {renderAccordionHeader(
               'performance',
               <Cpu className="w-4 h-4 text-cyan-400 shrink-0" />,
@@ -985,7 +1105,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="shrink-0 px-4 py-3 border-t border-slate-200/70 dark:border-white/[0.08] flex items-center justify-between gap-2">
+        <div className="bg-slate-50 dark:bg-[#141821] shrink-0 px-4 py-3 border-t border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2">
           {!isNew && onDelete ? (
             <button
               type="button"
