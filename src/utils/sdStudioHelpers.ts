@@ -7,6 +7,7 @@ import type {
   SdDitArch,
   SdModelConfig,
   SdModelKind,
+  SdModelRuntimeTag,
   SdSharedStoragePaths,
   SdStudioSettings,
   SdTriState,
@@ -60,6 +61,61 @@ export function syncSdModelsRegistry(
   } catch {
     // Ignore storage quota / SSR errors
   }
+}
+
+export async function pickSdFilesWithVaultFallback(
+  category: SdVaultCategory
+): Promise<PickedSdVaultFile[]> {
+  if (isNativeAndroidApp()) {
+    try {
+      const picked = await KoraOnDevice.pickSdModelFile({ category, multiple: true });
+      if (Array.isArray(picked?.files) && picked.files.length > 0) {
+        return picked.files.filter((f) => Boolean(f?.path));
+      }
+      if (picked?.path) return [picked];
+      return [];
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/취소|cancel/i.test(msg)) return [];
+      throw err;
+    }
+  }
+
+  if (typeof document === 'undefined') return [];
+  return new Promise<PickedSdVaultFile[]>((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = '.safetensors,.gguf,.ckpt,.pt,.pth,.bin,.json,.onnx,*/*';
+    let settled = false;
+    const finish = (val: PickedSdVaultFile[]) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(val);
+    };
+    input.onchange = () => {
+      const list = Array.from(input.files || []);
+      if (list.length === 0) {
+        finish([]);
+        return;
+      }
+      finish(
+        list.map((file) => ({
+          path: file.name,
+          name: file.name,
+          sizeBytes: file.size,
+          category,
+          copied: false,
+          inVault: false,
+        }))
+      );
+    };
+    input.oncancel = () => finish([]);
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    input.click();
+  });
 }
 
 export async function pickSdFileWithVaultFallback(
@@ -295,7 +351,6 @@ export const DEFAULT_SD_STUDIO_SETTINGS: SdStudioSettings = {
   showDiffusionProcess: true,
   previewStride: 1,
   sharedPaths: {
-    shareNightmarePaths: false,
     modelsDir: '',
     vaeDir: '',
     lorasDir: '',
@@ -590,7 +645,7 @@ export function applyModelSwitchCleanSet(
   targetModel: SdModelConfig,
   candidateFiles: SdCandidateFile[]
 ): SdModelConfig {
-  if (targetModel.kind === 'api' || targetModel.isNightmareShared || targetModel.nightmareModelId) {
+  if (targetModel.kind === 'api') {
     return {
       ...targetModel,
       tags: dedupeSdTags(targetModel.tags || []),
@@ -630,10 +685,13 @@ export function applyModelSwitchCleanSet(
 }
 
 export function resolveSdStudioSettings(raw?: Partial<SdStudioSettings>): SdStudioSettings {
-  const models = Array.isArray(raw?.models)
+    const models: SdModelConfig[] = Array.isArray(raw?.models)
     ? raw!.models.map((m) => ({
         ...m,
         tags: dedupeSdTags(Array.isArray(m.tags) ? m.tags : []),
+        runtimeTags: Array.isArray(m.runtimeTags)
+          ? m.runtimeTags
+          : (['downloaded'] as SdModelRuntimeTag[]),
       }))
     : [];
   const apiBodyTemplatePresets =
@@ -655,7 +713,6 @@ export function resolveSdStudioSettings(raw?: Partial<SdStudioSettings>): SdStud
         ? Math.round(raw.previewStride)
         : 1,
     sharedPaths: {
-      shareNightmarePaths: raw?.sharedPaths?.shareNightmarePaths ?? false,
       modelsDir: raw?.sharedPaths?.modelsDir || '',
       vaeDir: raw?.sharedPaths?.vaeDir || '',
       lorasDir: raw?.sharedPaths?.lorasDir || '',
@@ -801,13 +858,12 @@ export function resolveSharedSdFilePath(
   if (/^(\/|[a-zA-Z]:[\\/]|file:\/\/|content:\/\/)/.test(trimmed)) {
     return trimmed;
   }
-  if (!sharedPaths?.shareNightmarePaths) return trimmed;
   const baseDir =
     kind === 'vae'
-      ? sharedPaths.vaeDir || sharedPaths.modelsDir
+      ? sharedPaths?.vaeDir || sharedPaths?.modelsDir || ''
       : kind === 'lora'
-        ? sharedPaths.lorasDir || sharedPaths.modelsDir
-        : sharedPaths.modelsDir;
+        ? sharedPaths?.lorasDir || sharedPaths?.modelsDir || ''
+        : sharedPaths?.modelsDir || '';
   if (!baseDir.trim()) return trimmed;
   const cleanBase = baseDir.trim().replace(/[\\/]+$/, '');
   const cleanRel = trimmed.replace(/^[\\/]+/, '');
@@ -848,13 +904,12 @@ export function buildModelLatestImageMap(
 }
 
 export function findLatestGalleryImageForModel(
-  model: Pick<SdModelConfig, 'id' | 'name' | 'nightmareModelId' | 'checkpointPath' | 'diffusionModelPath'>,
+  model: Pick<SdModelConfig, 'id' | 'name' | 'checkpointPath' | 'diffusionModelPath'>,
   latestMap: Map<string, string>,
   galleryItems?: GeneratedImageItem[]
 ): string | null {
   const candidates = [
     model.name,
-    model.nightmareModelId,
     model.id,
     model.checkpointPath,
     model.diffusionModelPath,
@@ -891,12 +946,12 @@ export function getSelectedSdModelConfig(settings: EngineSettings): SdModelConfi
     const byId = studio.models.find((m) => m.id === studio.selectedModelId);
     if (byId) return byId;
   }
-  if (settings.sdModelName.trim()) {
-    const targetKey = normalizeModelMatchKey(settings.sdModelName);
+  const safeSdModelName = (settings.sdModelName || '').trim();
+  if (safeSdModelName) {
+    const targetKey = normalizeModelMatchKey(safeSdModelName);
     const byName = studio.models.find(
       (m) =>
         normalizeModelMatchKey(m.name) === targetKey ||
-        normalizeModelMatchKey(m.nightmareModelId) === targetKey ||
         normalizeModelMatchKey(m.apiModelName) === targetKey ||
         normalizeModelMatchKey(m.checkpointPath) === targetKey ||
         normalizeModelMatchKey(m.diffusionModelPath) === targetKey
@@ -1017,7 +1072,10 @@ export function buildActiveSdPayloadExtensions(
     putIfDefined(loadExt, 'vramBudgetMb', model.vramBudgetMb);
     putIfDefined(loadExt, 'autoFit', triToBool(model.autoFit));
     putIfDefined(loadExt, 'cpuThreads', model.cpuThreads);
-    if (model.weightType && model.weightType !== 'default') loadExt.weightType = model.weightType;
+    if (model.weightType && model.weightType !== 'default') {
+      loadExt.weightType = model.weightType;
+      loadExt.weight_type = model.weightType;
+    }
     if (model.prediction && model.prediction !== 'default') loadExt.prediction = model.prediction;
     if (model.vaeFormat && model.vaeFormat !== 'default') loadExt.vaeFormat = model.vaeFormat;
     if (model.rngType && model.rngType !== 'default') loadExt.rngType = model.rngType;
@@ -1039,10 +1097,11 @@ export function buildActiveSdPayloadExtensions(
     }
   }
 
-  // 2. Shared storage paths hint for native / local-dream servers
+  // 2. Shared storage paths hint for local SD servers
   if (
-    studio.sharedPaths.shareNightmarePaths &&
-    (studio.sharedPaths.modelsDir || studio.sharedPaths.vaeDir || studio.sharedPaths.lorasDir)
+    studio.sharedPaths.modelsDir ||
+    studio.sharedPaths.vaeDir ||
+    studio.sharedPaths.lorasDir
   ) {
     loadExt.sharedPaths = {
       ...(studio.sharedPaths.modelsDir ? { modelsDir: studio.sharedPaths.modelsDir } : {}),

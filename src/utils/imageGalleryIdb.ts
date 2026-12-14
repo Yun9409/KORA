@@ -335,7 +335,6 @@ export function getGallerySourceCategory(
 ): GallerySourceType {
   if (!item) return 'webui';
   if (
-    item.source === 'nightmare' ||
     item.source === 'webui' ||
     item.source === 'chat' ||
     item.source === 'import'
@@ -345,14 +344,6 @@ export function getGallerySourceCategory(
   const id = (item.id || '').toLowerCase();
   const model = (item.model || '').toLowerCase();
   const sampler = (item.sampler || '').toLowerCase();
-  if (
-    item.backend === 'nightmare' ||
-    id.includes('nightmare') ||
-    model.includes('nightmare') ||
-    model.includes('나이트메어')
-  ) {
-    return 'nightmare';
-  }
   if (
     id.startsWith('webui-') ||
     id.startsWith('ext-webui-') ||
@@ -707,7 +698,7 @@ export async function syncUnifiedGalleryFromNative(
         }
       }
 
-      // 2. Scan Nightmare & WebUI private vault folders (kora_vault) in safe incremental batches (no 24/99-image cap)
+      // 2. Scan WebUI private vault folder (kora_vault) in safe incremental batches (no 24/99-image cap)
       try {
         const maxBatches = drainAll ? NATIVE_SYNC_MAX_BATCHES : 1;
         let consecutiveEmptyBatches = 0;
@@ -719,7 +710,6 @@ export async function syncUnifiedGalleryFromNative(
               ? allKnownItems
                   .filter(
                     (it) =>
-                      it.id.startsWith('ext-nightmare-') ||
                       it.id.startsWith('ext-webui-') ||
                       it.id.startsWith('webui-') ||
                       Boolean(it.nativePath) ||
@@ -783,8 +773,6 @@ export async function syncUnifiedGalleryFromNative(
 
           for (const img of batchImages) {
             if (!img || !img.id) continue;
-            const isNightmare = img.source === 'nightmare';
-            const src = isNightmare ? 'nightmare' : 'webui';
             const isVid =
               img.mediaType === 'video' ||
               Boolean(img.mimeType?.startsWith('video/')) ||
@@ -808,23 +796,17 @@ export async function syncUnifiedGalleryFromNative(
               ...(typeof img.durationSec === 'number' && img.durationSec > 0 ? { durationSec: img.durationSec } : {}),
               prompt:
                 img.prompt ||
-                (isNightmare
-                  ? isVid
-                    ? 'Nightmare 생성 영상'
-                    : 'Nightmare 생성 이미지'
-                  : isVid
-                    ? 'WebUI 생성 영상'
-                    : 'WebUI 생성 이미지'),
+                (isVid ? 'WebUI 생성 영상' : 'WebUI 생성 이미지'),
               negativePrompt: '',
               width: img.width || 1024,
               height: img.height || 1024,
               steps: 0,
               cfgScale: 0,
-              sampler: isNightmare ? 'nightmare' : 'webui-browser',
+              sampler: 'webui-browser',
               seed: 0,
-              model: img.model || (isNightmare ? 'Nightmare' : 'WebUI 브라우저'),
-              backend: isNightmare ? 'nightmare' : 'comfyui',
-              source: src,
+              model: img.model || 'WebUI 브라우저',
+              backend: 'comfyui',
+              source: 'webui',
               fileName: img.fileName || '',
               ...(img.nativePath ? { nativePath: img.nativePath } : {}),
               ...(img.mediaUri ? { mediaUri: img.mediaUri } : {}),
@@ -1193,51 +1175,6 @@ export async function deleteGalleryItemsCompletely(
       } catch {
         // Keep local deletion & tombstones intact even if OS denies scoped storage delete on third-party files
       }
-    }
-  }
-
-  // 4. Best-effort delete against local Nightmare API (port 8820) when applicable
-  const nightmareTargets = expandedTargets.filter(
-    (t) =>
-      getGallerySourceCategory(t) === 'nightmare' &&
-      Boolean(extractCandidateFileName(t)) &&
-      (!t.sourceUrl || /^https?:\/\/(127\.0\.0\.1|localhost):8820\b/i.test(t.sourceUrl)),
-  );
-  const deleteFetch = getNativeWebViewFetch() || (typeof fetch === 'function' ? fetch : null);
-  if (nightmareTargets.length > 0 && deleteFetch) {
-    let nightmareBase = 'http://127.0.0.1:8820';
-    let nightmareToken = '';
-    if (isNativeAndroidApp()) {
-      try {
-        const st = await KoraOnDevice.getNightmareStatus();
-        if (st?.baseUrl) {
-          nightmareBase = st.baseUrl.replace(/\/+$/, '');
-        }
-        if (st?.token) {
-          nightmareToken = st.token;
-        }
-      } catch {
-        // Use default base/headers
-      }
-    }
-    const headers: Record<string, string> = {};
-    if (nightmareToken) {
-      headers.Authorization = `Bearer ${nightmareToken}`;
-    }
-    for (let i = 0; i < nightmareTargets.length; i += 6) {
-      const batch = nightmareTargets.slice(i, i + 6);
-      await Promise.allSettled(
-        batch.map((t) => {
-          const fn = encodeURIComponent(extractCandidateFileName(t));
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 1500);
-          return deleteFetch(`${nightmareBase}/api/outputs/${fn}`, {
-            method: 'DELETE',
-            headers,
-            signal: ctrl.signal,
-          }).finally(() => clearTimeout(timer));
-        }),
-      );
     }
   }
 

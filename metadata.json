@@ -1,6 +1,6 @@
 {
   "name": "코라 스튜디오 (Kora Studio)",
-  "description": "RisuAI, 나이트메어, 이미지 스튜디오, 웹UI 브라우저와 사용자 로컬 팩을 자유롭게 장착해 쓰는 모듈형 온디바이스 AI 워크벤치",
+  "description": "RisuAI, 이미지 스튜디오, 웹UI 브라우저와 사용자 로컬 팩을 자유롭게 장착해 쓰는 모듈형 온디바이스 AI 워크벤치",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

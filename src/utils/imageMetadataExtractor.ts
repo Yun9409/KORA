@@ -42,8 +42,6 @@ const PNG_TEXT_KEYS = new Set([
 ]);
 
 const PLACEHOLDER_PROMPTS = new Set([
-  'Nightmare 생성 이미지',
-  'Nightmare 생성 영상',
   'WebUI 생성 이미지',
   'WebUI 생성 영상',
   'WebUI 저장 이미지',
@@ -1368,7 +1366,7 @@ function resolveStructuredMetadata(container: RawContainerMetadata): ExtractedIm
     }
   }
 
-  // 2. A1111 / Forge / Nightmare `parameters`
+  // 2. A1111 / Forge / SD `parameters`
   if (textChunks.parameters) {
     const meta = parseA1111Parameters(textChunks.parameters, width, height);
     if (meta) return meta;

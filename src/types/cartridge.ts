@@ -4,7 +4,6 @@ export type CartridgeKind =
   | 'builtin_presets'
   | 'builtin_agents'
   | 'builtin_sd_studio'
-  | 'builtin_nightmare'
   | 'builtin_image'
   | 'builtin_chat'
   | 'builtin_group'

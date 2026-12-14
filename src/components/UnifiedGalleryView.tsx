@@ -50,10 +50,7 @@ import {
   syncUnifiedGalleryFromNative,
 } from '../utils/imageGalleryIdb';
 import { KoraOnDevice, isNativeAndroidApp } from '../utils/nativeBridge';
-import {
-  openEmbeddedNightmareWithLifecycle,
-  runWithImageBackendLifecycle,
-} from '../utils/onDeviceLifecycle';
+import { runWithImageBackendLifecycle } from '../utils/onDeviceLifecycle';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { MlKitImageDescribeButton } from './MlKitAssistWidgets';
 import {
@@ -95,13 +92,8 @@ const SOURCE_META: Record<
   GallerySourceType,
   { label: string; badgeClass: string }
 > = {
-  nightmare: {
-    label: 'Nightmare',
-    badgeClass:
-      'bg-rose-500/20 text-rose-200 border-rose-400/35',
-  },
   webui: {
-    label: 'WebUI',
+    label: 'SD · WebUI',
     badgeClass:
       'bg-sky-500/20 text-sky-200 border-sky-400/35',
   },
@@ -119,7 +111,6 @@ const SOURCE_META: Record<
 
 const BACKEND_LABEL_MAP: Record<EngineSettings['imageBackend'], string> = {
   sd: '로컬 이미지 (SD)',
-  nightmare: 'Nightmare',
   comfyui: 'ComfyUI',
   forge: 'WebUI Forge Neo',
   openrouter: 'OpenRouter',
@@ -128,8 +119,6 @@ const BACKEND_LABEL_MAP: Record<EngineSettings['imageBackend'], string> = {
 };
 
 const PLACEHOLDER_PROMPTS = new Set([
-  'Nightmare 생성 이미지',
-  'Nightmare 생성 영상',
   'WebUI 생성 이미지',
   'WebUI 생성 영상',
   'WebUI 저장 이미지',
@@ -534,7 +523,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     void runSync(true);
   }, [runSync]);
 
-  // Auto-sync when returning from embedded Nightmare or WebUI Browser Activity
+  // Auto-sync when returning from WebUI Browser Activity
   useEffect(() => {
     if (!isNative) return;
     const onResume = () => {
@@ -583,7 +572,6 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const counts = useMemo(() => {
     const map: Record<SourceFilter, number> = {
       all: items.length,
-      nightmare: 0,
       webui: 0,
       chat: 0,
       import: 0,
@@ -695,18 +683,6 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     [selectedItem],
   );
   const activeBackendLabel = BACKEND_LABEL_MAP[settings.imageBackend] || settings.imageBackend;
-
-  const handleOpenNightmare = async () => {
-    if (!isNative) {
-      showToast('Nightmare는 Android APK에서 실행할 수 있습니다.');
-      return;
-    }
-    try {
-      await openEmbeddedNightmareWithLifecycle();
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : 'Nightmare를 열 수 없습니다.');
-    }
-  };
 
   const handleImportFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -1059,11 +1035,9 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       if (!mountedRef.current) return;
 
       const resolvedSource: GallerySourceType =
-        res.backend === 'nightmare'
-          ? 'nightmare'
-          : res.backend === 'comfyui' || res.backend === 'forge' || res.backend === 'sd'
-            ? 'webui'
-            : 'chat';
+        res.backend === 'comfyui' || res.backend === 'forge' || res.backend === 'sd'
+          ? 'webui'
+          : 'chat';
 
       const newItem: GeneratedImageItem = {
         id: `remix-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1128,8 +1102,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
 
   const filterChips: Array<{ id: SourceFilter; label: string }> = [
     { id: 'all', label: '전체' },
-    { id: 'nightmare', label: 'Nightmare' },
-    { id: 'webui', label: 'WebUI' },
+    { id: 'webui', label: 'SD · WebUI' },
     { id: 'chat', label: '채팅' },
     ...(counts.import > 0 ? [{ id: 'import' as const, label: '가져옴' }] : []),
   ];
@@ -1169,16 +1142,6 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
 
           {/* Quick Actions */}
           <div className="grid grid-cols-2 sm:flex items-center gap-1.5 w-full sm:w-auto">
-            {isNative && (
-              <button
-                type="button"
-                onClick={() => void handleOpenNightmare()}
-                className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                Nightmare
-              </button>
-            )}
             {onOpenSdStudio && (
               <button
                 type="button"
@@ -1461,18 +1424,18 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 {items.length === 0 ? '저장된 이미지 · 영상이 없습니다' : '검색 결과가 없습니다'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Nightmare 또는 WebUI 브라우저에서 이미지나 영상을 생성하면 이곳에 모입니다.
+                이미지 스튜디오 또는 WebUI 브라우저에서 이미지나 영상을 생성하면 이곳에 모입니다.
               </p>
             </div>
             <div className="grid grid-cols-2 sm:flex items-center justify-center gap-2 pt-1 w-full sm:w-auto max-w-xs sm:max-w-none">
-              {isNative && (
+              {onOpenSdStudio && (
                 <button
                   type="button"
-                  onClick={() => void handleOpenNightmare()}
-                  className="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  onClick={onOpenSdStudio}
+                  className="h-9 px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2a8ff0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  Nightmare 열기
+                  이미지 스튜디오 열기
                 </button>
               )}
               <button

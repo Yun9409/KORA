@@ -379,7 +379,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       const lower = picked.name.toLowerCase();
       if (isExcludedImageModelPath(picked.path) || !isSupportedLocalLlmFile(lower)) {
         setError(
-          `지원하지 않는 파일입니다 (${picked.name}). 로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용이며, 이미지 모델은 Nightmare 또는 ComfyUI/Forge에서 관리해 주세요.`
+          `지원하지 않는 파일입니다 (${picked.name}). 로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용이며, 이미지 모델은 SD 스튜디오 또는 ComfyUI/Forge에서 관리해 주세요.`
         );
         return;
       }
@@ -406,7 +406,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     if (!file) return;
     if (!isSupportedLocalLlmFile(file.name)) {
       setError(
-        '로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용입니다. 이미지 모델은 Nightmare 또는 ComfyUI/Forge에서 설정해 주세요.'
+        '로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용입니다. 이미지 모델은 SD 스튜디오 또는 ComfyUI/Forge에서 설정해 주세요.'
       );
       return;
     }
@@ -458,7 +458,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     setUnloading(true);
     setError(null);
     try {
-      await unloadAllLocalLlm({ includeNightmare: true });
+      await unloadAllLocalLlm();
       if (
         settings.activeLlmRuntime === 'llama_native' ||
         settings.activeLlmRuntime === 'litert_native' ||
@@ -731,10 +731,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                       ? `로드됨 (${engineStatus.liteRtLoadedModel} · ${engineStatus.liteRtBackend})`
                       : '대기 중'
                     : '미포함'}
-                </p>
-                <p className="text-slate-600 dark:text-slate-300">
-                  Nightmare:{' '}
-                  {engineStatus.hasNightmareEmbedded ? '준비됨 (8820)' : '미포함'}
                 </p>
               </div>
               <div className="kora-glass-tile p-3 rounded-xl space-y-1 tabular-nums">

@@ -17,7 +17,10 @@ import {
   type OnDeviceEngineStatus,
   type StartLlamaResult,
 } from './nativeBridge';
-import { isExcludedImageModelPath } from './sdStudioHelpers';
+import {
+  getSelectedSdModelConfig,
+  isExcludedImageModelPath,
+} from './sdStudioHelpers';
 
 function parsePortFromBaseUrl(rawUrl?: string): number | undefined {
   if (!rawUrl) return undefined;
@@ -517,7 +520,7 @@ export function getLocalEngineActivitySnapshot(): LocalEngineActivitySnapshot {
     label: latest
       ? latest.label
       : activeImageRequests > 0
-        ? 'Nightmare 생성 중…'
+        ? '로컬 이미지 (SD) 생성 중…'
         : activeLlmRequests > 0
           ? '로컬 LLM 실행 중…'
           : '',
@@ -848,11 +851,10 @@ function dispatchEngineMemoryTrim(): void {
 }
 
 /**
- * Unloads all on-device LLM runtimes (llama.cpp & LiteRT-LM) — and optionally embedded Nightmare —
+ * Unloads all on-device LLM runtimes (llama.cpp & LiteRT-LM),
  * waiting until native processes/contexts exit and OS memory is reclaimed.
  */
 export async function unloadAllLocalLlm(options?: {
-  includeNightmare?: boolean;
   excludeAiCore?: boolean;
 }): Promise<void> {
   cancelLocalLlmIdleUnload();
@@ -874,7 +876,6 @@ export async function unloadAllLocalLlm(options?: {
   await withLocalEngineLock(async () => {
     try {
       await KoraOnDevice.unloadAllLocalEngines({
-        excludeNightmare: !options?.includeNightmare,
         excludeAiCore: Boolean(options?.excludeAiCore),
       });
       return;
@@ -891,9 +892,6 @@ export async function unloadAllLocalLlm(options?: {
       }
       if (!options?.excludeAiCore && status.aiCoreLoaded) {
         await KoraOnDevice.unloadAiCoreModel().catch(() => {});
-      }
-      if (options?.includeNightmare) {
-        await KoraOnDevice.unloadNightmareEngine().catch(() => {});
       }
     } catch {
       // Ignore errors when already unloaded
@@ -920,20 +918,8 @@ export function handleRemoteApiSwitchMemoryCleanup(
     activeLlmRequests === 0 &&
     isNativeAndroidApp()
   ) {
-    void unloadAllLocalLlm({ includeNightmare: false }).catch(() => undefined);
+    void unloadAllLocalLlm().catch(() => undefined);
   }
-}
-
-/**
- * Opens embedded Nightmare Studio ONLY AFTER completely unloading any active local LLM
- * and releasing native RAM / WebView caches so LLM and Nightmare never coexist in RAM.
- */
-export async function openEmbeddedNightmareWithLifecycle(): Promise<void> {
-  if (!isNativeAndroidApp()) {
-    throw new Error('내장 Nightmare는 Android APK에서 바로 실행됩니다.');
-  }
-  await unloadAllLocalLlm({ includeNightmare: false });
-  await KoraOnDevice.openNightmareStudio();
 }
 
 async function readAvailableRamSnapshot(): Promise<{
@@ -987,7 +973,7 @@ function getEffectiveRamGuard(settings: EngineSettings) {
 /**
  * Ensures the currently selected local LLM (.gguf, .litertlm, or Android AICore) is loaded on demand
  * without requiring the user to ever press a manual "Load" button.
- * Strictly enforces single-engine mutual exclusion: unloads Nightmare and any previous LLM first
+ * Strictly enforces single-engine mutual exclusion: unloads any previous LLM first
  * (with conditional RAM-checked coexistence when calling system AICore).
  */
 export async function ensureLocalLlmLoaded(
@@ -1014,7 +1000,7 @@ export async function ensureLocalLlmLoaded(
 
   await withLocalEngineLock(async () => {
     if (activeImageRequests > 0) {
-      throw new Error('현재 로컬 이미지 생성(Nightmare)이 진행 중입니다. 이미지 생성이 끝난 뒤 다시 시도해 주세요.');
+      throw new Error('현재 로컬 이미지 생성(SD)이 진행 중입니다. 이미지 생성이 끝난 뒤 다시 시도해 주세요.');
     }
 
     if (settings.activeLlmRuntime === 'aicore') {
@@ -1045,13 +1031,11 @@ export async function ensureLocalLlmLoaded(
         onStatus?.(options?.isAuxiliary ? '보조 모델 전환 중…' : '기존 로컬 엔진 메모리 해제 중...');
         try {
           await KoraOnDevice.unloadAllLocalEngines({
-            excludeNightmare: false,
             excludeAiCore: true,
           });
         } catch {
           if (status.llamaRunning) await KoraOnDevice.stopLlamaServer().catch(() => {});
           if (status.liteRtLoaded) await KoraOnDevice.unloadLiteRtModel().catch(() => {});
-          await KoraOnDevice.unloadNightmareEngine().catch(() => {});
         }
         if (options?.isAuxiliary) {
           mainModelSwappedOutForAux = true;
@@ -1173,18 +1157,17 @@ export async function ensureLocalLlmLoaded(
       }
     }
 
-    // Trim WebView buffers and unload any competing local engine (including embedded Nightmare) first
+    // Trim WebView buffers and unload any competing local engine first
     lastLoadedSignature = '';
     setActiveLiteRtRuntimeInfo(null);
     setActiveLlamaRuntimeInfo(null);
     dispatchEngineMemoryTrim();
     onStatus?.('기존 로컬 엔진 메모리 해제 중...');
     try {
-      await KoraOnDevice.unloadAllLocalEngines({ excludeNightmare: false });
+      await KoraOnDevice.unloadAllLocalEngines();
     } catch {
       if (status.llamaRunning) await KoraOnDevice.stopLlamaServer().catch(() => {});
       if (status.liteRtLoaded) await KoraOnDevice.unloadLiteRtModel().catch(() => {});
-      await KoraOnDevice.unloadNightmareEngine().catch(() => {});
     }
 
     const mmprojName = desiredMmprojPath
@@ -1278,7 +1261,7 @@ export async function preemptAuxiliaryTasksForMainChat(): Promise<void> {
         }
       });
     } else if (mainModelSwappedOutForAux) {
-      await unloadAllLocalLlm({ includeNightmare: false });
+      await unloadAllLocalLlm();
     }
   }
 }
@@ -1528,7 +1511,7 @@ async function unloadAuxEngineNow(
     });
     return;
   }
-  await unloadAllLocalLlm({ includeNightmare: false }).catch(() => undefined);
+  await unloadAllLocalLlm().catch(() => undefined);
 }
 
 function scheduleAuxIdleUnload(
@@ -1865,7 +1848,7 @@ export async function runWithMlKitCoordinator<T>(options: {
       }
       if (shouldUnload) {
         options.onStatus?.('여유 RAM 확보를 위해 기존 로컬 엔진을 안전 해제 중…');
-        await unloadAllLocalLlm({ includeNightmare: false, excludeAiCore: true }).catch(() => {});
+        await unloadAllLocalLlm({ excludeAiCore: true }).catch(() => {});
       }
     }
 
@@ -1890,19 +1873,20 @@ export async function runWithMlKitCoordinator<T>(options: {
 
 /**
  * Returns true ONLY when the selected image backend runs locally on the phone's RAM
- * (embedded Nightmare Mobile at localhost/127.0.0.1).
- * External server backends (ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API, remote Nightmare)
+ * (local loopback SD engine at localhost/127.0.0.1).
+ * External server backends (ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API, remote SD API)
  * return false so active local LLMs are NEVER unnecessarily unloaded!
  */
 export function isOnDeviceLocalImageBackend(settings: EngineSettings): boolean {
   if (!isNativeAndroidApp()) {
     return false;
   }
-  if (settings.imageBackend === 'nightmare') {
-    const rawUrl = (settings.nightmareBaseUrl || 'http://127.0.0.1:8820').trim().toLowerCase();
-    return !rawUrl || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
-  }
   if (settings.imageBackend === 'sd') {
+    const selectedModel = getSelectedSdModelConfig(settings);
+    if (selectedModel?.kind === 'api' && selectedModel.apiEndpoint?.trim()) {
+      const apiUrl = selectedModel.apiEndpoint.trim().toLowerCase();
+      return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(apiUrl);
+    }
     const rawUrl = (settings.sdBaseUrl || 'http://127.0.0.1:8081').trim().toLowerCase();
     return !rawUrl || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
   }
@@ -1934,18 +1918,17 @@ export async function reloadLocalLlmWithLifecycle(
   try {
     return await withLocalEngineLock(async () => {
       if (activeImageRequests > 0) {
-        throw new Error('현재 로컬 이미지 생성(Nightmare)이 진행 중입니다. 이미지 생성이 끝난 뒤 다시 시도해 주세요.');
+        throw new Error('현재 로컬 이미지 생성(SD)이 진행 중입니다. 이미지 생성이 끝난 뒤 다시 시도해 주세요.');
       }
       lastLoadedSignature = '';
       setActiveLiteRtRuntimeInfo(null);
       setActiveLlamaRuntimeInfo(null);
       dispatchEngineMemoryTrim();
       try {
-        await KoraOnDevice.unloadAllLocalEngines({ excludeNightmare: false });
+        await KoraOnDevice.unloadAllLocalEngines();
       } catch {
         await KoraOnDevice.stopLlamaServer().catch(() => {});
         await KoraOnDevice.unloadLiteRtModel().catch(() => {});
-        await KoraOnDevice.unloadNightmareEngine().catch(() => {});
       }
 
       const isLiteRt =
@@ -1999,49 +1982,22 @@ export async function reloadLocalLlmWithLifecycle(
 }
 
 /**
- * Coordinates embedded local Nightmare SDAPI endpoint (127.0.0.1:8820)
- * for external/iframe clients such as the embedded RisuAI mini-app so:
- * - Local Nightmare SDAPI requests cleanly unload competing LLMs and wake Nightmare's API server.
- * - Local LLM port 8080 is intentionally disconnected from RisuAI so RisuAI operates purely with APIs/Nightmare.
+ * Coordinates local loopback endpoints for external/iframe clients such as the embedded RisuAI mini-app.
+ * Local LLM port 8080 is intentionally disconnected from RisuAI so RisuAI operates purely with APIs/SD.
  */
 export async function prepareLocalEndpointForExternalClient(
-  rawUrl: string,
+  _rawUrl: string,
   _settings?: EngineSettings,
   _models?: LocalModel[]
 ): Promise<() => void> {
-  if (!isNativeAndroidApp() || !rawUrl) {
-    return () => {};
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return () => {};
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (host !== '127.0.0.1' && host !== 'localhost') {
-    return () => {};
-  }
-  const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
-
-  if (port === '8820') {
-    try {
-      await unloadAllLocalLlm({ includeNightmare: false });
-      await KoraOnDevice.ensureNightmareApi();
-    } catch {
-      // Ignore if Nightmare is not embedded or already running
-    }
-    return () => {};
-  }
-
   return () => {};
 }
 
 /**
  * Coordinates on-device RAM before running an image generation backend:
- * - On-device Nightmare Mobile (NPU/Vulkan/OpenCL): strictly unloads any resident local LLM
- *   (llama.cpp / LiteRT-LM) and confirms native memory release before Nightmare runs.
- * - External servers (ComfyUI / Forge Neo / cloud APIs): does NOT consume phone RAM, so
+ * - Local loopback SD engine: unloads any resident local LLM (llama.cpp / LiteRT-LM)
+ *   and confirms native memory release before image generation runs.
+ * - External servers (ComfyUI / Forge Neo / cloud APIs / remote SD API): does NOT consume phone RAM, so
  *   keeps any active local LLM resident untouched!
  */
 export async function runWithImageBackendLifecycle<T>(
@@ -2053,19 +2009,19 @@ export async function runWithImageBackendLifecycle<T>(
     activityLabel?: string;
   }
 ): Promise<T> {
-  const localNightmare = isOnDeviceLocalImageBackend(settings);
+  const localImage = isOnDeviceLocalImageBackend(settings);
   let acquiredImageSlot = false;
   let activityId = -1;
   try {
-    if (localNightmare) {
+    if (localImage) {
       if (activeLlmRequests > 0) {
-        throw new Error('현재 로컬 LLM 추론이 진행 중입니다. 응답이 끝난 뒤 Nightmare 이미지 생성을 실행해 주세요.');
+        throw new Error('현재 로컬 LLM 추론이 진행 중입니다. 응답이 끝난 뒤 로컬 이미지 생성을 실행해 주세요.');
       }
       activeImageRequests += 1;
       acquiredImageSlot = true;
-      activityId = pushLocalActivity('image', options?.activityLabel || 'Nightmare 생성 중…');
-      options?.onStatus?.('Nightmare 실행 전 로컬 LLM 메모리 해제 중...');
-      await unloadAllLocalLlm({ includeNightmare: false });
+      activityId = pushLocalActivity('image', options?.activityLabel || '로컬 이미지 (SD) 생성 중…');
+      options?.onStatus?.('로컬 이미지 (SD) 실행 전 로컬 LLM 메모리 해제 중...');
+      await unloadAllLocalLlm();
       if (options?.signal?.aborted) {
         const err = new Error('이미지 생성이 취소되었습니다.');
         err.name = 'AbortError';

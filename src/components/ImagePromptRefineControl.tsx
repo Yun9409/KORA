@@ -69,12 +69,7 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
       if (detail) setEngineMode(detail);
     };
     window.addEventListener(REFINE_ENGINE_EVENT, onEngineSync);
-    const refineSelectOptions = useMemo(
-    () => REFINE_ENGINE_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label })),
-    []
-  );
-
-  return () => window.removeEventListener(REFINE_ENGINE_EVENT, onEngineSync);
+    return () => window.removeEventListener(REFINE_ENGINE_EVENT, onEngineSync);
   }, []);
 
   useEffect(() => {
@@ -84,12 +79,7 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
   }, [value, undoDraft]);
 
   useEffect(() => {
-    const refineSelectOptions = useMemo(
-    () => REFINE_ENGINE_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label })),
-    []
-  );
-
-  return () => {
+    return () => {
       abortRef.current?.abort();
     };
   }, []);

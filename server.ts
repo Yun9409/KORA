@@ -245,7 +245,7 @@ app.get('/api/hub/huggingface', async (req, res) => {
 // CivitAI image model search removed — on-device hub is strictly LLM-only
 app.get('/api/hub/civitai', (_req, res) => {
   res.status(410).json({
-    error: '로컬 모델 검색은 언어 모델(LLM) 전용입니다. 이미지 모델은 나이트메어 또는 ComfyUI/Forge에서 관리해 주세요.',
+    error: '로컬 모델 검색은 언어 모델(LLM) 전용입니다. 이미지 모델은 SD 스튜디오 또는 ComfyUI/Forge에서 관리해 주세요.',
     items: [],
   });
 });

@@ -14,7 +14,6 @@ import {
   getEffectiveActiveSdLoras,
   getSelectedSdModelConfig,
   isSdVaultModelPath,
-  normalizeModelMatchKey,
   resolveSdStudioSettings,
 } from './sdStudioHelpers';
 import {
@@ -45,7 +44,7 @@ import {
   sanitizeBearerToken,
   sendLocalLlmChat,
 } from './localBackends';
-import { isNativeAndroidApp, KoraOnDevice } from './nativeBridge';
+import { isNativeAndroidApp } from './nativeBridge';
 import { runWithLocalLlmLifecycle } from './onDeviceLifecycle';
 
 export interface ImageGenerationProgress {
@@ -97,7 +96,6 @@ export interface ImageBackendProbeResult {
   latencyMs: number;
   message: string;
   models?: string[];
-  flows?: string[];
   samplers?: string[];
   schedulers?: string[];
   hasLastUsedWorkflow?: boolean;
@@ -128,7 +126,7 @@ export interface SchedulerOption {
 }
 
 /**
- * Full 2026 verified sampler suite (Nightmare + Forge + ComfyUI + NovelAI V5)
+ * Full 2026 verified sampler suite (SD + Forge + ComfyUI + NovelAI V5)
  */
 export const ALL_IMAGE_SAMPLERS: SamplerOption[] = [
   { value: 'default', label: '기본값 (모델 자동 선택)', forge: 'Euler a', comfy: 'euler', nai: 'k_euler_ancestral' },
@@ -159,7 +157,7 @@ export const ALL_IMAGE_SAMPLERS: SamplerOption[] = [
 ];
 
 /**
- * Full 2026 verified scheduler suite (Nightmare + Forge + ComfyUI + NovelAI V5)
+ * Full 2026 verified scheduler suite (SD + Forge + ComfyUI + NovelAI V5)
  */
 export const ALL_IMAGE_SCHEDULERS: SchedulerOption[] = [
   { value: 'default', label: 'Default / Automatic (모델 권장 자동)', forge: 'Automatic', comfy: 'normal', nai: 'karras' },
@@ -192,7 +190,7 @@ export function mapSamplerForBackend(rawSampler: string, backend: ImageBackendMo
       s.nai?.toLowerCase() === normalizedAlias.toLowerCase()
   );
   if (!found) return clean;
-  if (backend === 'forge' || backend === 'nightmare' || backend === 'sd') {
+  if (backend === 'forge' || backend === 'sd') {
     return found.forge || clean;
   }
   if (backend === 'comfyui') return found.comfy || clean;
@@ -210,7 +208,7 @@ export function mapSchedulerForBackend(rawScheduler: string, backend: ImageBacke
       s.nai?.toLowerCase() === clean.toLowerCase()
   );
   if (!found) return clean;
-  if (backend === 'forge' || backend === 'nightmare' || backend === 'sd') {
+  if (backend === 'forge' || backend === 'sd') {
     return found.forge || 'Automatic';
   }
   if (backend === 'comfyui') return found.comfy || 'normal';
@@ -272,8 +270,6 @@ export function getEffectiveImageToken(
   switch (backend) {
     case 'sd':
       return sanitizeBearerToken(settings.sdAccessToken);
-    case 'nightmare':
-      return sanitizeBearerToken(settings.nightmareAccessToken);
     case 'openrouter':
       return (
         sanitizeBearerToken(settings.imageAccessToken) ||
@@ -428,7 +424,7 @@ async function imageFetchOnce(
     if (url.toLowerCase().startsWith('http://') && !isPrivateOrLocalCleartextAllowed(url)) {
       throw new Error('공개 인터넷 주소는 HTTPS(https://)만 허용됩니다. 사설 LAN/Tailscale 주소만 HTTP 연결이 가능합니다.');
     }
-    // Use real WebView fetch with AbortController for loopback Nightmare/local endpoints so cancel closes the socket
+    // Use real WebView fetch with AbortController for loopback local endpoints so cancel closes the socket
     const webViewFetch = isLoopbackHttpUrl(url) ? getNativeWebViewFetch() : null;
     if (webViewFetch) {
       const controller = new AbortController();
@@ -1003,8 +999,8 @@ async function generateViaSdApi(
       }
     }
     const cleanOverrides: Record<string, unknown> = {};
-    if (settings.sdModelName.trim()) {
-      cleanOverrides.sd_model_checkpoint = settings.sdModelName.trim();
+    if ((settings.sdModelName || '').trim()) {
+      cleanOverrides.sd_model_checkpoint = (settings.sdModelName || '').trim();
     }
     for (const [k, v] of Object.entries(sdExt.overrideSettings)) {
       if (v !== null && v !== undefined && v !== '' && v !== 'default') {
@@ -1014,6 +1010,9 @@ async function generateViaSdApi(
     if (Object.keys(cleanOverrides).length > 0) {
       payload.override_settings = cleanOverrides;
       payload.override_settings_restore_afterwards = false;
+    }
+    if (sdExt.sdcppExt) {
+      payload.sdcpp = sdExt.sdcppExt;
     }
     for (const [k, v] of Object.entries(payload)) {
       if (v === null || v === undefined || v === 'default') {
@@ -1157,15 +1156,39 @@ async function generateViaSdApi(
 
   let res: { isBinary: boolean; contentType: string; data?: unknown; bytes?: Uint8Array };
   try {
-    res = await resolveRemoteOrJsonCall({
-      targetUrl,
-      method: 'POST',
-      token,
-      extraHeaders,
-      payload,
-      timeoutMs: 0,
-      signal: params.signal,
-    });
+    try {
+      res = await resolveRemoteOrJsonCall({
+        targetUrl,
+        method: 'POST',
+        token,
+        extraHeaders,
+        payload,
+        timeoutMs: 0,
+        signal: params.signal,
+      });
+    } catch (postErr) {
+      const errMsg = postErr instanceof Error ? postErr.message : String(postErr);
+      if (
+        backendTag === 'sd' &&
+        payload.sdcpp &&
+        !params.signal?.aborted &&
+        /HTTP (400|422)\b/i.test(errMsg)
+      ) {
+        const compatPayload = { ...payload };
+        delete compatPayload.sdcpp;
+        res = await resolveRemoteOrJsonCall({
+          targetUrl,
+          method: 'POST',
+          token,
+          extraHeaders,
+          payload: compatPayload,
+          timeoutMs: 0,
+          signal: params.signal,
+        });
+      } else {
+        throw postErr;
+      }
+    }
   } finally {
     pollStopped = true;
     if (progressInterval !== null) {
@@ -2635,465 +2658,6 @@ async function generateViaComfyUi(
   }
 }
 
-function normalizeNightmareFlowId(rawFlow?: string): string {
-  const clean = (rawFlow || '').trim();
-  if (!clean) return 'current';
-  if (/^saved:\s*current$/i.test(clean) || /^current$/i.test(clean)) {
-    return 'current';
-  }
-  return clean;
-}
-
-function formatNightmareLoraSpec(activeLoras: ActiveLoraItem[] = []): string {
-  const specs: string[] = [];
-  for (const lora of activeLoras) {
-    if (lora.enabled === false) continue;
-    const rawPathOrName = (lora.name || lora.filePath || '').trim();
-    const rawBase = rawPathOrName.split(/[\\/]/).pop() || rawPathOrName;
-    const cleanName = rawBase.replace(/\.(safetensors|ckpt|pt|gguf)$/i, '').trim();
-    if (!cleanName || !Number.isFinite(lora.weight) || lora.weight === 0) continue;
-    const weightStr = Number(lora.weight).toFixed(2).replace(/\.?0+$/, '');
-    specs.push(`${cleanName}@${weightStr}`);
-  }
-  return specs.join(', ');
-}
-
-function isLoopbackNightmareUrl(rawUrl: string): boolean {
-  const clean = (rawUrl || '').trim().toLowerCase();
-  if (!clean) return true;
-  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(clean);
-}
-
-async function resolveEmbeddedNightmareConnection(settings: EngineSettings): Promise<{
-  base: string;
-  token: string;
-  embedded: boolean;
-  running?: boolean;
-  version?: string;
-  installedCount?: number;
-  activeModelId?: string;
-  installedModels?: Array<{ id: string; label: string; family: string }>;
-}> {
-  const configuredBase = normalizeUrl(settings.nightmareBaseUrl || 'http://127.0.0.1:8820').replace(
-    /\/(sdapi\/v1.*|run|info)$/i,
-    ''
-  );
-  const configuredToken = getEffectiveImageToken(settings, 'nightmare');
-
-  if (isNativeAndroidApp() && isLoopbackNightmareUrl(configuredBase)) {
-    try {
-      let status = await KoraOnDevice.ensureNightmareApi();
-      if (status?.embedded && !status.running) {
-        await new Promise((r) => setTimeout(r, 900));
-        status = await KoraOnDevice.ensureNightmareApi().catch(() => status);
-      }
-      if (status?.embedded) {
-        const liveBase = normalizeUrl(status.baseUrl || 'http://127.0.0.1:8820').replace(
-          /\/(sdapi\/v1.*|run|info)$/i,
-          ''
-        );
-        return {
-          base: liveBase,
-          token: status.token || configuredToken,
-          embedded: true,
-          running: Boolean(status.running),
-          version: status.version,
-          installedCount: status.installedCount,
-          activeModelId: status.activeModelId,
-          installedModels: status.installedModels || [],
-        };
-      }
-    } catch {
-      // Fall back to configured URL/token if bridge call fails
-    }
-  }
-
-  return {
-    base: configuredBase,
-    token: configuredToken,
-    embedded: false,
-    running: false,
-  };
-}
-
-/**
- * 7. Nightmare Mobile Embedded / Local NPU API (`http://127.0.0.1:8820` — `AbrahamPaulJ/nightmare-mobile`)
- * Defaults to `current` (last-used workflow) and passes ONLY prompt (+ negative if non-empty + seed)
- * so Nightmare's own model, LoRAs, steps, CFG, and resolution settings are strictly preserved.
- */
-async function generateViaNightmare(
-  settings: EngineSettings,
-  params: GenerateImageParams
-): Promise<GenerateImageResult> {
-  params.onProgress?.({
-    phase: '내장 Nightmare NPU 엔진 준비 중...',
-    accelerator: 'Nightmare NPU',
-  });
-
-  const conn = await resolveEmbeddedNightmareConnection(settings);
-  if (conn.embedded && (conn.installedCount ?? 0) === 0 && !settings.nightmareModelName.trim()) {
-    throw new Error(
-      '내장 Nightmare에 다운로드된 NPU 모델이 아직 없습니다. 먼저 [Nightmare] 앱을 열어 모델을 받아주세요.'
-    );
-  }
-
-  const base = conn.base;
-  const token = conn.token;
-  const extraHeaders: Record<string, string> = {};
-  const usedSeed = resolveSeed(settings.imgSeed);
-  const isImg2Img = Boolean(params.initImageDataUrl);
-  const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
-  const configuredFlow = normalizeNightmareFlowId(settings.nightmareFlow || 'current');
-  const runFlow =
-    isImg2Img && (!configuredFlow || configuredFlow === 'txt2img')
-      ? 'img2img'
-      : configuredFlow || 'current';
-  const useNativeRun = isImg2Img || runFlow !== 'txt2img';
-
-  const onAbortNightmare = () => {
-    void resolveRemoteOrJsonCall({
-      targetUrl: `${base}/cancel`,
-      method: 'POST',
-      token,
-      extraHeaders,
-      payload: {},
-      timeoutMs: 5000,
-    }).catch(() => {});
-  };
-  if (params.signal) {
-    params.signal.addEventListener('abort', onAbortNightmare, { once: true });
-  }
-
-  let pollStopped = false;
-  let pollInFlight = false;
-  let lastPreviewDataUrl: string | undefined;
-  const showPreview = settings.sdStudio?.showDiffusionProcess ?? true;
-
-  params.onProgress?.({
-    phase: conn.embedded
-      ? `내장 Nightmare (${runFlow === 'current' ? '마지막 워크플로우' : runFlow}) 요청 중...`
-      : `Nightmare (${runFlow === 'current' ? '마지막 워크플로우' : runFlow}) 요청 중...`,
-    accelerator: 'Nightmare NPU',
-  });
-
-  let progressInterval: number | null = null;
-  progressInterval = params.onProgress
-    ? window.setInterval(() => {
-        if (pollStopped || pollInFlight || params.signal?.aborted) return;
-        pollInFlight = true;
-        void resolveRemoteOrJsonCall({
-          targetUrl: `${base}/sdapi/v1/progress?skip_current_image=${showPreview ? 'false' : 'true'}`,
-          method: 'GET',
-          token,
-          extraHeaders,
-          timeoutMs: 4000,
-        })
-          .then((progRes) => {
-            if (pollStopped || params.signal?.aborted) return;
-            const pData = progRes.data as
-              | {
-                  progress?: number;
-                  eta_relative?: number;
-                  current_image?: string | null;
-                  state?: {
-                    sampling_step?: number;
-                    sampling_steps?: number;
-                    job?: string;
-                  };
-                }
-              | undefined;
-
-            let previewDataUrl = showPreview ? lastPreviewDataUrl : undefined;
-            if (
-              showPreview &&
-              typeof pData?.current_image === 'string' &&
-              pData.current_image.trim().length > 64
-            ) {
-              const rawImg = pData.current_image.trim();
-              if (rawImg.startsWith('data:image/')) {
-                previewDataUrl = rawImg;
-              } else {
-                const mime = rawImg.startsWith('/9j/')
-                  ? 'image/jpeg'
-                  : rawImg.startsWith('UklGR')
-                    ? 'image/webp'
-                    : 'image/png';
-                previewDataUrl = `data:${mime};base64,${rawImg}`;
-              }
-              lastPreviewDataUrl = previewDataUrl;
-            }
-
-            const pct =
-              typeof pData?.progress === 'number' && pData.progress > 0
-                ? Math.min(100, Math.max(0, Math.round(pData.progress * 100)))
-                : undefined;
-            const step =
-              typeof pData?.state?.sampling_step === 'number'
-                ? pData.state.sampling_step
-                : undefined;
-            const totalSteps =
-              typeof pData?.state?.sampling_steps === 'number' && pData.state.sampling_steps > 0
-                ? pData.state.sampling_steps
-                : settings.imgSteps;
-            const etaSeconds =
-              typeof pData?.eta_relative === 'number' && pData.eta_relative > 0
-                ? Math.round(pData.eta_relative)
-                : undefined;
-
-            params.onProgress?.({
-              step,
-              totalSteps,
-              percent: pct,
-              etaSeconds,
-              phase:
-                step !== undefined && totalSteps
-                  ? `Nightmare NPU 샘플링 중 (${step}/${totalSteps})`
-                  : pct !== undefined
-                    ? `Nightmare NPU 렌더링 중 (${pct}%)`
-                    : pData?.state?.job || 'Nightmare NPU 이미지 생성 중...',
-              accelerator: 'Nightmare NPU',
-              previewDataUrl,
-            });
-          })
-          .catch((pollErr) => {
-            const errMsg = pollErr instanceof Error ? pollErr.message : String(pollErr);
-            if (/HTTP (400|404|405|501)\b/i.test(errMsg)) {
-              pollStopped = true;
-              if (progressInterval !== null) {
-                window.clearInterval(progressInterval);
-                progressInterval = null;
-              }
-            }
-          })
-          .finally(() => {
-            pollInFlight = false;
-          });
-      }, 450)
-    : null;
-
-  const callWithBootRetry = async (
-    opts: Parameters<typeof resolveRemoteOrJsonCall>[0]
-  ) => {
-    try {
-      return await resolveRemoteOrJsonCall(opts);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (
-        conn.embedded &&
-        !params.signal?.aborted &&
-        /failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)
-      ) {
-        await new Promise((r) => setTimeout(r, 750));
-        return await resolveRemoteOrJsonCall(opts);
-      }
-      throw err;
-    }
-  };
-
-  const runTxt2ImgFallback = async (preserveNightmareSettings: boolean): Promise<GenerateImageResult> => {
-    const samplerName = mapSamplerForBackend(settings.imgSampler, 'nightmare');
-    const payload: Record<string, unknown> = preserveNightmareSettings
-      ? {
-          prompt: params.prompt.trim(),
-          ...(negText ? { negative_prompt: negText } : {}),
-          seed: usedSeed,
-          batch_size: 1,
-        }
-      : {
-          prompt: params.prompt.trim(),
-          ...(negText ? { negative_prompt: negText } : {}),
-          steps: Math.max(1, settings.imgSteps),
-          cfg_scale: settings.imgCfgScale,
-          width: Math.max(256, Math.round(settings.imgWidth / 16) * 16),
-          height: Math.max(256, Math.round(settings.imgHeight / 16) * 16),
-          seed: usedSeed,
-          batch_size: 1,
-          ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
-          ...(settings.nightmareModelName.trim()
-            ? { override_settings: { sd_model_checkpoint: settings.nightmareModelName.trim() } }
-            : {}),
-        };
-
-    const res = await callWithBootRetry({
-      targetUrl: `${base}/sdapi/v1/txt2img`,
-      method: 'POST',
-      token,
-      extraHeaders,
-      payload,
-      timeoutMs: 0,
-      signal: params.signal,
-    });
-
-    const data = res.data as { images?: string[]; info?: string };
-    const firstImg = data?.images?.[0];
-    if (!firstImg) {
-      throw new Error('Nightmare API 응답에 생성된 이미지(images[0])가 없습니다.');
-    }
-    const bytes = base64ToUint8(firstImg);
-    const mime = detectImageMime(bytes);
-    return {
-      dataUrl: ensureDataUrl(firstImg, mime),
-      seed: usedSeed,
-      model: settings.nightmareModelName.trim() || 'Nightmare Mobile (NPU)',
-      backend: 'nightmare',
-    };
-  };
-
-  const executeNativeFlow = async (flowId: string): Promise<GenerateImageResult> => {
-    const isWorkflowPreserving =
-      flowId === 'current' || flowId.startsWith('saved:') || Boolean(params.promptOnly);
-    const shouldSendNegative =
-      Boolean(negText) &&
-      (!isWorkflowPreserving || settings.comfyPreserveWorkflowNegative === false);
-    const runPayload: Record<string, unknown> = {
-      flow: flowId,
-      prompt: params.prompt.trim(),
-      ...(shouldSendNegative ? { negative: negText } : {}),
-      seed: usedSeed,
-    };
-
-    // Preserve ALL model/LoRA/steps/CFG/resolution settings on workflow runs & chat prompt-only runs
-    if (!isWorkflowPreserving) {
-      if (settings.nightmareModelName.trim()) {
-        runPayload.model = settings.nightmareModelName.trim();
-      }
-      runPayload.steps = Math.max(1, settings.imgSteps);
-      runPayload.cfg = settings.imgCfgScale;
-      runPayload.width = Math.max(256, Math.round(settings.imgWidth / 16) * 16);
-      runPayload.height = Math.max(256, Math.round(settings.imgHeight / 16) * 16);
-      const loraSpec = formatNightmareLoraSpec(settings.activeLoras || []);
-      if (loraSpec) {
-        runPayload.loras = loraSpec;
-      }
-    }
-
-    if (isImg2Img && params.initImageDataUrl) {
-      runPayload.images = { image: stripDataUrlPrefix(params.initImageDataUrl) };
-      runPayload.denoise = Math.max(0.05, Math.min(1, settings.imgDenoisingStrength || 0.65));
-    }
-
-    const runRes = await callWithBootRetry({
-      targetUrl: `${base}/run`,
-      method: 'POST',
-      token,
-      extraHeaders,
-      payload: runPayload,
-      timeoutMs: 0,
-      signal: params.signal,
-    });
-
-    const runData = runRes.data as {
-      run?: string;
-      results?: Array<{ url?: string; name?: string }>;
-    };
-    const firstResult = runData?.results?.[0];
-    if (!firstResult?.url) {
-      throw new Error('Nightmare /run 응답에서 결과 이미지 경로를 찾지 못했습니다.');
-    }
-    const resultUrl = firstResult.url.startsWith('http')
-      ? firstResult.url
-      : `${base}${firstResult.url.startsWith('/') ? '' : '/'}${firstResult.url}`;
-
-    const imgRes = await resolveRemoteOrJsonCall({
-      targetUrl: resultUrl,
-      method: 'GET',
-      token,
-      extraHeaders,
-      expectBinary: true,
-      timeoutMs: 60000,
-      signal: params.signal,
-    });
-    if (!imgRes.bytes || imgRes.bytes.length === 0) {
-      throw new Error('Nightmare 결과 이미지를 다운로드하지 못했습니다.');
-    }
-    const mime = detectImageMime(imgRes.bytes);
-    const labelFlow =
-      flowId === 'current'
-        ? '마지막 워크플로우'
-        : flowId.startsWith('saved:')
-          ? flowId.slice(6)
-          : flowId;
-    return {
-      dataUrl: `data:${mime};base64,${uint8ToBase64(imgRes.bytes)}`,
-      seed: usedSeed,
-      model: `Nightmare (${labelFlow})`,
-      backend: 'nightmare',
-    };
-  };
-
-  try {
-    if (!useNativeRun) {
-      return await runTxt2ImgFallback(Boolean(params.promptOnly));
-    }
-
-    try {
-      return await executeNativeFlow(runFlow);
-    } catch (flowErr) {
-      if (flowErr instanceof Error && flowErr.name === 'AbortError') throw flowErr;
-      const errMsg = flowErr instanceof Error ? flowErr.message : String(flowErr);
-      // If `current` has no open workflow on canvas yet, automatically try first saved workflow or prompt-only txt2img
-      if (runFlow === 'current' && /HTTP (400|404|500)/i.test(errMsg) && !/409/.test(errMsg)) {
-        const flowsRes = await resolveRemoteOrJsonCall({
-          targetUrl: `${base}/flows`,
-          method: 'GET',
-          token,
-          extraHeaders,
-          timeoutMs: 6000,
-          signal: params.signal,
-        }).catch(() => null);
-        const fData = flowsRes?.data as
-          | { saved?: Array<string | { id?: string; name?: string }> }
-          | undefined;
-        const savedEntries = (Array.isArray(fData?.saved) ? fData.saved : [])
-          .map((item) => (typeof item === 'string' ? item : item?.id || item?.name || '').trim())
-          .filter((name) => Boolean(name) && !/^(saved:\s*)?current$/i.test(name));
-        const firstSavedName = savedEntries[0] || '';
-        if (firstSavedName) {
-          const savedFlowId = firstSavedName.startsWith('saved:')
-            ? firstSavedName
-            : `saved:${firstSavedName}`;
-          return await executeNativeFlow(savedFlowId);
-        }
-        if (!isImg2Img) {
-          return await runTxt2ImgFallback(true);
-        }
-      }
-      throw flowErr;
-    }
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') throw err;
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/409/.test(msg)) {
-      throw new Error(
-        'Nightmare 엔진이 현재 다른 이미지를 생성 중입니다. 잠시 후 다시 시도해 주세요.'
-      );
-    }
-    if (/401|403/.test(msg)) {
-      throw new Error(
-        conn.embedded
-          ? '내장 Nightmare API 토큰 동기화에 실패했습니다. [모델 · API → 연결 확인]을 눌러 다시 동기화해 주세요.'
-          : '외부 Nightmare API 토큰 인증에 실패했습니다. 원격 Nightmare 설정의 API 토큰을 확인해 주세요.'
-      );
-    }
-    if (/failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)) {
-      throw new Error(
-        conn.embedded
-          ? '내장 Nightmare NPU 서버가 아직 준비되지 않았습니다. 먼저 [Nightmare] 앱을 한 번 실행한 뒤 다시 시도해 주세요.'
-          : `Nightmare API(${base})에 연결할 수 없습니다. 주소와 네트워크 상태를 확인해 주세요.`
-      );
-    }
-    throw err;
-  } finally {
-    pollStopped = true;
-    if (progressInterval !== null) {
-      window.clearInterval(progressInterval);
-    }
-    if (params.signal) {
-      params.signal.removeEventListener('abort', onAbortNightmare);
-    }
-  }
-}
-
 const NUMERIC_TEMPLATE_VAR_RE = /^\{\{\s*(width|height|steps|cfg_scale|seed)\s*\}\}$/;
 
 export function validateSdApiBodyTemplate(templateJson: string): {
@@ -3254,342 +2818,8 @@ export function isDirectImageGenTriggerCommand(input: string): boolean {
 
 /**
  * 8. 로컬 이미지 (SD) (`http://127.0.0.1:8081` SDAPI `/sdapi/v1/txt2img` & `/sdapi/v1/img2img`)
- * Supports custom API model configurations (`kind === 'api'`) with body template JSON overrides,
- * and on Android APK falls back transparently to the embedded Nightmare engine when local loopback 8081 is offline.
+ * Supports custom API model configurations (`kind === 'api'`) with body template JSON overrides.
  */
-/**
- * Isolated SD Studio execution over embedded Nightmare HTTP API.
- * Strictly references ONLY the selected model identifier and SD Studio's own UI parameters
- * (Steps, CFG Scale, Resolution, Seed, and SD Studio Active LoRAs).
- * Never touches Nightmare's reserved `"current"` canvas flow, `"saved:current"`, or Nightmare session state.
- */
-async function generateSdStudioViaIsolatedNightmare(
-  settings: EngineSettings,
-  params: GenerateImageParams,
-  fallbackTargetBase: string
-): Promise<GenerateImageResult> {
-  const selectedModel = getSelectedSdModelConfig(settings);
-  const conn = await resolveEmbeddedNightmareConnection(settings);
-  const installedModels = conn.installedModels || [];
-
-  const candidateQueries = [
-    selectedModel?.nightmareModelId?.trim(),
-    selectedModel?.apiModelName?.trim(),
-    selectedModel?.name?.trim(),
-    settings.sdModelName?.trim(),
-  ].filter((v): v is string => Boolean(v));
-
-  let matchedModel: { id: string; label: string; family: string } | undefined;
-  for (const q of candidateQueries) {
-    const qLower = q.toLowerCase();
-    const qNorm = normalizeModelMatchKey(q);
-    matchedModel = installedModels.find(
-      (m) =>
-        m.id.toLowerCase() === qLower ||
-        m.label.toLowerCase() === qLower ||
-        (qNorm && (normalizeModelMatchKey(m.id) === qNorm || normalizeModelMatchKey(m.label) === qNorm))
-    );
-    if (matchedModel) break;
-  }
-
-  const isExplicitLocalVaultFileModel = Boolean(
-    selectedModel &&
-      !selectedModel.isNightmareShared &&
-      !selectedModel.nightmareModelId &&
-      (selectedModel.checkpointPath?.trim() || selectedModel.diffusionModelPath?.trim())
-  );
-
-  if (isExplicitLocalVaultFileModel && !matchedModel) {
-    throw new Error(
-      `로컬 SD 서버(${fallbackTargetBase})에 연결할 수 없습니다. 선택한 로컬 파일 모델(${selectedModel?.name || '모델'})을 실행하려면 로컬 SD 서버를 실행하거나 모델 선택창에서 실행 가능한 모델을 선택해 주세요.`
-    );
-  }
-
-  const resolvedModelId =
-    matchedModel?.id ||
-    selectedModel?.nightmareModelId?.trim() ||
-    (!selectedModel && settings.sdModelName.trim() && !isSdVaultModelPath(settings.sdModelName)
-      ? settings.sdModelName.trim()
-      : '');
-
-  if (conn.embedded && (conn.installedCount ?? installedModels.length) === 0 && !resolvedModelId) {
-    throw new Error(
-      `로컬 SD 서버(${fallbackTargetBase})가 응답하지 않으며, 사용 가능한 모델이 아직 없습니다. 로컬 SD 서버 주소를 확인하거나 모델을 먼저 준비해 주세요.`
-    );
-  }
-
-  const base = conn.base;
-  const token = conn.token;
-  const extraHeaders: Record<string, string> = {};
-  const usedSeed = resolveSeed(settings.imgSeed);
-  const steps = Math.max(1, settings.imgSteps);
-  const cfgScale = settings.imgCfgScale;
-  const width = Math.max(256, Math.round(settings.imgWidth / 8) * 8);
-  const height = Math.max(256, Math.round(settings.imgHeight / 8) * 8);
-  const isImg2Img = Boolean(params.initImageDataUrl);
-
-  const basePrompt = settings.imgPromptPrefix?.trim()
-    ? combineImagePrompt(settings.imgPromptPrefix.trim(), params.prompt)
-    : params.prompt.trim();
-  const effectiveLoras = getEffectiveActiveSdLoras(settings);
-  const promptWithLoras = appendActiveLorasToPrompt(basePrompt, effectiveLoras);
-  const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
-  const samplerName = mapSamplerForBackend(settings.imgSampler, 'sd');
-  const schedulerName = mapSchedulerForBackend(settings.imgScheduler, 'sd');
-  const showPreview = settings.sdStudio?.showDiffusionProcess ?? true;
-  const displayModelName =
-    selectedModel?.name || matchedModel?.label || resolvedModelId || 'SD Studio';
-
-  const onAbort = () => {
-    void resolveRemoteOrJsonCall({
-      targetUrl: `${base}/cancel`,
-      method: 'POST',
-      token,
-      extraHeaders,
-      payload: {},
-      timeoutMs: 5000,
-    }).catch(() => {});
-  };
-  if (params.signal) {
-    params.signal.addEventListener('abort', onAbort, { once: true });
-  }
-
-  let pollStopped = false;
-  let pollInFlight = false;
-  let lastPreviewDataUrl: string | undefined;
-  let progressInterval: number | null = null;
-
-  params.onProgress?.({
-    phase: `${displayModelName} 생성 요청 중 (${steps} Steps)...`,
-    totalSteps: steps,
-  });
-
-  if (params.onProgress) {
-    progressInterval = window.setInterval(() => {
-      if (pollStopped || pollInFlight || params.signal?.aborted) return;
-      pollInFlight = true;
-      void resolveRemoteOrJsonCall({
-        targetUrl: `${base}/sdapi/v1/progress?skip_current_image=${showPreview ? 'false' : 'true'}`,
-        method: 'GET',
-        token,
-        extraHeaders,
-        timeoutMs: 4000,
-      })
-        .then((progRes) => {
-          if (pollStopped || params.signal?.aborted) return;
-          const pData = progRes.data as
-            | {
-                progress?: number;
-                eta_relative?: number;
-                current_image?: string | null;
-                state?: {
-                  sampling_step?: number;
-                  sampling_steps?: number;
-                  job?: string;
-                };
-              }
-            | undefined;
-
-          let previewDataUrl = showPreview ? lastPreviewDataUrl : undefined;
-          if (
-            showPreview &&
-            typeof pData?.current_image === 'string' &&
-            pData.current_image.trim().length > 64
-          ) {
-            const rawImg = pData.current_image.trim();
-            if (rawImg.startsWith('data:image/')) {
-              previewDataUrl = rawImg;
-            } else {
-              const mime = rawImg.startsWith('/9j/')
-                ? 'image/jpeg'
-                : rawImg.startsWith('UklGR')
-                  ? 'image/webp'
-                  : 'image/png';
-              previewDataUrl = `data:${mime};base64,${rawImg}`;
-            }
-            lastPreviewDataUrl = previewDataUrl;
-          }
-
-          const pct =
-            typeof pData?.progress === 'number' && pData.progress > 0
-              ? Math.min(100, Math.max(0, Math.round(pData.progress * 100)))
-              : undefined;
-          const step =
-            typeof pData?.state?.sampling_step === 'number'
-              ? pData.state.sampling_step
-              : undefined;
-          const totalSteps =
-            typeof pData?.state?.sampling_steps === 'number' && pData.state.sampling_steps > 0
-              ? pData.state.sampling_steps
-              : steps;
-          const etaSeconds =
-            typeof pData?.eta_relative === 'number' && pData.eta_relative > 0
-              ? Math.round(pData.eta_relative)
-              : undefined;
-
-          params.onProgress?.({
-            step,
-            totalSteps,
-            percent: pct,
-            etaSeconds,
-            phase:
-              step !== undefined && totalSteps
-                ? `샘플링 중 (${step}/${totalSteps})`
-                : pct !== undefined
-                  ? `렌더링 중 (${pct}%)`
-                  : pData?.state?.job || '이미지 생성 중...',
-            previewDataUrl,
-          });
-        })
-        .catch((pollErr) => {
-          const errMsg = pollErr instanceof Error ? pollErr.message : String(pollErr);
-          if (/HTTP (400|404|405|501)\b/i.test(errMsg)) {
-            pollStopped = true;
-            if (progressInterval !== null) {
-              window.clearInterval(progressInterval);
-              progressInterval = null;
-            }
-          }
-        })
-        .finally(() => {
-          pollInFlight = false;
-        });
-    }, 450);
-  }
-
-  const callWithBootRetry = async (opts: Parameters<typeof resolveRemoteOrJsonCall>[0]) => {
-    try {
-      return await resolveRemoteOrJsonCall(opts);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (
-        conn.embedded &&
-        !params.signal?.aborted &&
-        /failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)
-      ) {
-        await new Promise((r) => setTimeout(r, 750));
-        return await resolveRemoteOrJsonCall(opts);
-      }
-      throw err;
-    }
-  };
-
-  try {
-    if (isImg2Img && params.initImageDataUrl) {
-      const runPayload: Record<string, unknown> = {
-        flow: 'img2img',
-        ...(resolvedModelId ? { model: resolvedModelId } : {}),
-        prompt: promptWithLoras,
-        ...(negText ? { negative: negText } : {}),
-        seed: usedSeed,
-        steps,
-        cfg: cfgScale,
-        width,
-        height,
-        denoise: Math.max(0.05, Math.min(1, settings.imgDenoisingStrength || 0.65)),
-        images: { image: stripDataUrlPrefix(params.initImageDataUrl) },
-      };
-      const runRes = await callWithBootRetry({
-        targetUrl: `${base}/run`,
-        method: 'POST',
-        token,
-        extraHeaders,
-        payload: runPayload,
-        timeoutMs: 0,
-        signal: params.signal,
-      });
-      const runData = runRes.data as {
-        results?: Array<{ url?: string; name?: string }>;
-      };
-      const firstResult = runData?.results?.[0];
-      if (!firstResult?.url) {
-        throw new Error('이미지 생성 응답에서 결과 이미지 경로를 찾지 못했습니다.');
-      }
-      const resultUrl = firstResult.url.startsWith('http')
-        ? firstResult.url
-        : `${base}${firstResult.url.startsWith('/') ? '' : '/'}${firstResult.url}`;
-      const imgRes = await resolveRemoteOrJsonCall({
-        targetUrl: resultUrl,
-        method: 'GET',
-        token,
-        extraHeaders,
-        expectBinary: true,
-        timeoutMs: 60000,
-        signal: params.signal,
-      });
-      if (!imgRes.bytes || imgRes.bytes.length === 0) {
-        throw new Error('결과 이미지를 다운로드하지 못했습니다.');
-      }
-      const mime = detectImageMime(imgRes.bytes);
-      return {
-        dataUrl: `data:${mime};base64,${uint8ToBase64(imgRes.bytes)}`,
-        seed: usedSeed,
-        model: displayModelName,
-        backend: 'sd',
-      };
-    }
-
-    const txt2ImgPayload: Record<string, unknown> = {
-      prompt: promptWithLoras,
-      ...(negText ? { negative_prompt: negText } : {}),
-      steps,
-      cfg_scale: cfgScale,
-      width,
-      height,
-      seed: usedSeed,
-      batch_size: 1,
-      ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
-      ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
-      ...(resolvedModelId
-        ? { override_settings: { sd_model_checkpoint: resolvedModelId } }
-        : {}),
-    };
-
-    const res = await callWithBootRetry({
-      targetUrl: `${base}/sdapi/v1/txt2img`,
-      method: 'POST',
-      token,
-      extraHeaders,
-      payload: txt2ImgPayload,
-      timeoutMs: 0,
-      signal: params.signal,
-    });
-    const data = res.data as { images?: string[] };
-    const firstImg = data?.images?.[0];
-    if (!firstImg) {
-      throw new Error('이미지 생성 응답에 결과 이미지(images[0])가 없습니다.');
-    }
-    const bytes = base64ToUint8(firstImg);
-    const mime = detectImageMime(bytes);
-    return {
-      dataUrl: ensureDataUrl(firstImg, mime),
-      seed: usedSeed,
-      model: displayModelName,
-      backend: 'sd',
-    };
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') throw err;
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/409/.test(msg)) {
-      throw new Error('엔진이 현재 다른 이미지를 생성 중입니다. 잠시 후 다시 시도해 주세요.');
-    }
-    if (/failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)) {
-      throw new Error(
-        `로컬 SD 서버(${fallbackTargetBase}) 및 내장 이미지 엔진에 연결할 수 없습니다. 엔진 실행 상태를 확인해 주세요.`
-      );
-    }
-    throw err;
-  } finally {
-    pollStopped = true;
-    if (progressInterval !== null) {
-      window.clearInterval(progressInterval);
-    }
-    if (params.signal) {
-      params.signal.removeEventListener('abort', onAbort);
-    }
-  }
-}
-
 async function generateViaLaylaSd(
   settings: EngineSettings,
   params: GenerateImageParams
@@ -3703,12 +2933,15 @@ async function generateViaLaylaSd(
     }
     return result;
   } catch (err) {
-    const isAbort =
-      params.signal?.aborted ||
-      (err instanceof Error && err.name === 'AbortError');
-    const isDefaultLoopback = /^https?:\/\/(127\.0\.0\.1|localhost):8081(\/|$)/i.test(targetBase);
-    if (!isAbort && isNativeAndroidApp() && isDefaultLoopback) {
-      return await generateSdStudioViaIsolatedNightmare(settings, params, targetBase);
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/409/.test(msg)) {
+      throw new Error('SD 엔진이 현재 다른 이미지를 생성 중입니다. 잠시 후 다시 시도해 주세요.');
+    }
+    if (/failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)) {
+      throw new Error(
+        `로컬 SD 서버(${targetBase})에 연결할 수 없습니다. SD 엔진 실행 상태와 엔드포인트 주소를 확인하거나 원격 API 모델을 선택해 주세요.`
+      );
     }
     throw err;
   }
@@ -3807,9 +3040,6 @@ export async function generateStudioImage(
   switch (settings.imageBackend) {
     case 'sd':
       return generateViaLaylaSd(settings, params);
-
-    case 'nightmare':
-      return generateViaNightmare(settings, params);
 
     case 'openrouter': {
       const effectiveToken = getEffectiveImageToken(settings, 'openrouter');
@@ -3953,125 +3183,6 @@ export async function testImageBackendConnection(
         models,
         samplers,
         schedulers,
-      };
-    }
-
-    if (backend === 'nightmare') {
-      const conn = await resolveEmbeddedNightmareConnection(settings);
-      const base = conn.base;
-      const token = conn.token;
-      const infoRes = await resolveRemoteOrJsonCall({
-        targetUrl: `${base}/info`,
-        method: 'GET',
-        extraHeaders,
-        timeoutMs: 8000,
-      }).catch(() => null);
-      const info = (infoRes?.data || {}) as {
-        app?: string;
-        version?: string;
-        busy?: boolean;
-      };
-
-      const [sdModelsRes, flowsRes, samplersRes] = await Promise.all([
-        resolveRemoteOrJsonCall({
-          targetUrl: `${base}/sdapi/v1/sd-models`,
-          method: 'GET',
-          token,
-          extraHeaders,
-          timeoutMs: 8000,
-        }).catch(() => null),
-        resolveRemoteOrJsonCall({
-          targetUrl: `${base}/flows`,
-          method: 'GET',
-          token,
-          extraHeaders,
-          timeoutMs: 8000,
-        }).catch(() => null),
-        resolveRemoteOrJsonCall({
-          targetUrl: `${base}/sdapi/v1/samplers`,
-          method: 'GET',
-          token,
-          extraHeaders,
-          timeoutMs: 6000,
-        }).catch(() => null),
-      ]);
-
-      const httpModels = Array.isArray(sdModelsRes?.data)
-        ? (sdModelsRes.data as Array<{ title?: string; model_name?: string }>)
-            .map((m) => m.title || m.model_name || '')
-            .filter(Boolean)
-        : [];
-      const fallbackBridgeModels = (conn.installedModels || []).map((m) => m.id).filter(Boolean);
-      const models = httpModels.length > 0 ? httpModels : fallbackBridgeModels;
-
-      const flowsData = flowsRes?.data as
-        | {
-            flows?: Array<string | { id?: string; name?: string }>;
-            recipes?: Array<string | { id?: string; name?: string }>;
-            saved?: Array<string | { id?: string; name?: string }>;
-          }
-        | Array<string | { id?: string; name?: string }>
-        | undefined;
-      const flowSet = new Set<string>(['current', 'txt2img', 'img2img']);
-      const collectFlows = (arr?: Array<string | { id?: string; name?: string }>, prefix = '') => {
-        if (!Array.isArray(arr)) return;
-        for (const item of arr) {
-          const rawVal = (typeof item === 'string' ? item : item?.id || item?.name || '').trim();
-          if (!rawVal) continue;
-          if (/^(saved:\s*)?current$/i.test(rawVal)) {
-            flowSet.add('current');
-            continue;
-          }
-          flowSet.add(prefix && !rawVal.startsWith(prefix) ? `${prefix}${rawVal}` : rawVal);
-        }
-      };
-      if (Array.isArray(flowsData)) {
-        collectFlows(flowsData);
-      } else if (flowsData && typeof flowsData === 'object') {
-        collectFlows(flowsData.saved, 'saved:');
-        collectFlows(flowsData.flows);
-        collectFlows(flowsData.recipes);
-      }
-
-      const samplers = Array.isArray(samplersRes?.data)
-        ? (samplersRes.data as Array<{ name?: string }>)
-            .map((s) => s.name || '')
-            .filter(Boolean)
-        : [];
-
-      const ok = Boolean(sdModelsRes || info.app || (conn.embedded && conn.running));
-      const versionTag = info.version || conn.version || '';
-      const modeLabel = conn.embedded ? '내장 Nightmare NPU' : 'Nightmare API';
-      if (!ok) {
-        return {
-          ok: false,
-          latencyMs: Math.round(performance.now() - start),
-          message: conn.embedded
-            ? `${modeLabel}${versionTag ? ` v${versionTag}` : ''} 서버(8820)가 아직 응답하지 않습니다. [Nightmare] 앱을 먼저 실행한 뒤 다시 확인해 주세요.`
-            : `${modeLabel}(${base})에 연결할 수 없습니다. 주소와 실행 상태를 확인해 주세요.`,
-          models,
-          flows: Array.from(flowSet),
-          samplers,
-        };
-      }
-      const emptyModelTip =
-        models.length === 0
-          ? ' · 설치된 모델 없음 (Nightmare에서 NPU 모델을 받아주세요)'
-          : ` · 설치 모델 ${models.length}개`;
-      const authWarning =
-        !conn.embedded && !sdModelsRes && !token
-          ? ' (원격 연결 시 API 토큰을 입력해 주세요)'
-          : !conn.embedded && !sdModelsRes && token
-            ? ' (토큰 인증 실패 · 원격 API 토큰을 다시 확인해 주세요)'
-            : '';
-
-      return {
-        ok,
-        latencyMs: Math.round(performance.now() - start),
-        message: `${modeLabel}${versionTag ? ` v${versionTag}` : ''} 연결됨${emptyModelTip}${info.busy ? ' (현재 렌더링 중)' : ''}${authWarning}`,
-        models,
-        flows: Array.from(flowSet),
-        samplers,
       };
     }
 
@@ -4687,11 +3798,11 @@ export async function buildScenePromptFromChat(
             ? 'You are an expert visual scene director for multimodal image generation models (Nano Banana, GPT Image, Imagen, FLUX.2). KORA automatically prepends the character fixed physical appearance and selected outfit before your output. Do NOT describe or repeat hair style/color, eye color, body build, facial traits, or clothing. Read the latest chat scene and output ONE concise, vivid English visual description covering ONLY current facial expression, pose/action, camera framing, lighting, and background/environment. Output ONLY the English scene description with zero commentary or markdown.'
             : 'You are an expert visual scene director for multimodal image generation models (Nano Banana, GPT Image, Imagen, FLUX.2). KORA automatically prepends the character fixed physical appearance before your output. Do NOT describe or repeat hair style/color, eye color, body build, or permanent facial traits. Read the latest chat scene and output ONE concise, vivid English visual description covering ONLY facial expression, scene-appropriate clothing, pose/action, camera framing, lighting, and background/environment. Output ONLY the English scene description with zero commentary or markdown.'
           : hasSelectedOutfit
-            ? 'You are an expert visual scene prompt generator for anime/illustration diffusion models (Nightmare, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). KORA automatically prepends the character fixed physical appearance and selected outfit tags before your output. Do NOT repeat hair, eyes, body build, identity traits, or clothing tags. Read the latest chat scene and output ONE concise comma-separated English tag prompt covering ONLY facial expression, pose/action, camera framing, lighting, and background. Output ONLY comma-separated English tags with zero explanation or markdown.'
-            : 'You are an expert visual scene prompt generator for anime/illustration diffusion models (Nightmare, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). KORA automatically prepends the character fixed physical appearance tags before your output. Do NOT repeat hair, eyes, body build, or permanent identity tags. Read the latest chat scene and output ONE concise comma-separated English tag prompt covering ONLY facial expression, scene-appropriate clothing, pose/action, camera framing, lighting, and background. Output ONLY comma-separated English tags with zero explanation or markdown.'
+            ? 'You are an expert visual scene prompt generator for anime/illustration diffusion models (SD, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). KORA automatically prepends the character fixed physical appearance and selected outfit tags before your output. Do NOT repeat hair, eyes, body build, identity traits, or clothing tags. Read the latest chat scene and output ONE concise comma-separated English tag prompt covering ONLY facial expression, pose/action, camera framing, lighting, and background. Output ONLY comma-separated English tags with zero explanation or markdown.'
+            : 'You are an expert visual scene prompt generator for anime/illustration diffusion models (SD, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). KORA automatically prepends the character fixed physical appearance tags before your output. Do NOT repeat hair, eyes, body build, or permanent identity tags. Read the latest chat scene and output ONE concise comma-separated English tag prompt covering ONLY facial expression, scene-appropriate clothing, pose/action, camera framing, lighting, and background. Output ONLY comma-separated English tags with zero explanation or markdown.'
         : preferNatural
           ? 'You are an expert visual scene director for multimodal image generation models (Nano Banana, GPT Image, Imagen, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid English visual description capturing the exact current moment: character appearance, expression, pose, clothing, camera framing, lighting, and background. When Selected Outfit is provided, strictly preserve it without contradicting it. Output ONLY the English visual prompt with zero commentary or markdown.'
-          : 'You are an expert visual scene prompt generator for anime/illustration diffusion models (Nightmare, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid comma-separated English visual prompt/tags describing the current moment: character appearance, facial expression, pose, clothing, lighting, camera framing, and background. When Selected Outfit is provided, strictly preserve those clothing tags without contradicting them. Output ONLY the English visual prompt/tags with zero explanation or markdown.';
+          : 'You are an expert visual scene prompt generator for anime/illustration diffusion models (SD, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid comma-separated English visual prompt/tags describing the current moment: character appearance, facial expression, pose, clothing, lighting, camera framing, and background. When Selected Outfit is provided, strictly preserve those clothing tags without contradicting them. Output ONLY the English visual prompt/tags with zero explanation or markdown.';
       const userMsg = [
         `Character: ${options.charName}`,
         fixedAppearance

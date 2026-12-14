@@ -81,7 +81,7 @@ export const CartridgeIcon: React.FC<CartridgeIconProps> = ({
       );
 
     case 'sparkles':
-      // Nightmare: Crystalline image-generation prism radiating starlight
+      // SD Studio: Crystalline image-generation prism radiating starlight
       return (
         <svg {...shared}>
           <path

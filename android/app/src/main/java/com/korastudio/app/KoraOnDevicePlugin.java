@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.LocaleManager;
 import android.app.WallpaperManager;
+import android.content.ClipData;
 import android.content.ComponentCallbacks2;
 import android.content.ComponentName;
 import android.content.ContentValues;
@@ -191,11 +192,11 @@ public class KoraOnDevicePlugin extends Plugin {
         KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
         if (plugin == null) return;
         // When Android signals background moderate/complete memory pressure, proactively unload
-        // resident local LLM engines (never touching active Nightmare Activity in the same process).
+        // resident local LLM engines.
         if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
             IO_EXECUTOR.execute(() -> {
                 if (plugin.activeLiteRtConversation == null) {
-                    plugin.ensureAllLocalEnginesUnloadedInternal("onTrimMemory(" + level + ")", true);
+                    plugin.ensureAllLocalEnginesUnloadedInternal("onTrimMemory(" + level + ")");
                 }
             });
         }
@@ -282,7 +283,7 @@ public class KoraOnDevicePlugin extends Plugin {
         return "127.0.0.1".equals(h) || "localhost".equals(h);
     }
 
-    // Global mutual-exclusion lock so ONLY ONE on-device AI engine (llama.cpp, LiteRT-LM, or Nightmare) is ever resident in RAM
+    // Global mutual-exclusion lock so ONLY ONE on-device LLM engine (llama.cpp or LiteRT-LM) is ever resident in RAM
     private final Object engineSwitchLock = new Object();
 
     // Embedded Google AI Edge LiteRT-LM state (.litertlm / .task)
@@ -548,7 +549,7 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
 
-        // Include sibling app processes belonging to this package (e.g. embedded Nightmare :vlm) if readable
+        // Include sibling app processes belonging to this package if readable
         try {
             if (am != null && ctx != null) {
                 String myPkg = ctx.getPackageName();
@@ -1317,8 +1318,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 MemoryStats before = readRealMemoryStats();
                 JSArray stopped = new JSArray();
 
-                // Strictly unload ALL active on-device engines (llama.cpp, LiteRT-LM, and embedded Nightmare)
-                List<String> unloadedList = ensureAllLocalEnginesUnloadedInternal("cleanupDeviceMemory", false);
+                // Strictly unload ALL active on-device engines (llama.cpp and LiteRT-LM)
+                List<String> unloadedList = ensureAllLocalEnginesUnloadedInternal("cleanupDeviceMemory");
                 for (String engName : unloadedList) {
                     stopped.put(engName);
                 }
@@ -1489,7 +1490,6 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
                     ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
                     ret.put("hasAllFilesAccess", hasAllFilesAccess());
-                    ret.put("hasNightmareEmbedded", isNightmareEmbeddedAvailable());
                     ret.put("llamaLogTail", getLlamaLogTail());
                 } else {
                     ret.put("hasLlamaBinary", llamaAlive);
@@ -2004,6 +2004,9 @@ public class KoraOnDevicePlugin extends Plugin {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (safeBool(call, "multiple", false)) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
         startActivityForResult(call, intent, "handlePickSdModelFile");
     }
 
@@ -2014,8 +2017,20 @@ public class KoraOnDevicePlugin extends Plugin {
             call.reject("파일 선택이 취소되었습니다.");
             return;
         }
-        final Uri uri = result.getData().getData();
-        if (uri == null) {
+        final Intent data = result.getData();
+        final List<Uri> selectedUris = new ArrayList<>();
+        final ClipData clipData = data.getClipData();
+        if (clipData != null && clipData.getItemCount() > 0) {
+            for (int i = 0; i < clipData.getItemCount(); i++) {
+                ClipData.Item item = clipData.getItemAt(i);
+                if (item != null && item.getUri() != null) {
+                    selectedUris.add(item.getUri());
+                }
+            }
+        } else if (data.getData() != null) {
+            selectedUris.add(data.getData());
+        }
+        if (selectedUris.isEmpty()) {
             call.reject("선택된 파일 URI가 비어 있습니다.");
             return;
         }
@@ -2025,7 +2040,7 @@ public class KoraOnDevicePlugin extends Plugin {
             : "checkpoints";
 
         IO_EXECUTOR.execute(() -> {
-            File tmpFile = null;
+            File activeTmpFile = null;
             try {
                 Context ctx = getContext();
                 File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
@@ -2043,65 +2058,92 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 ensureNoMediaFile(targetDir, false);
 
-                String displayName = queryDisplayName(ctx, uri);
-                long displaySize = queryDisplaySize(ctx, uri);
-                final String safeName = sanitizeVaultModelFileName(
-                    displayName,
-                    "sd_" + System.currentTimeMillis() + ".safetensors"
-                );
+                JSArray filesArr = new JSArray();
+                JSObject firstObj = null;
 
-                File outFile = new File(targetDir, safeName);
-                tmpFile = new File(targetDir, safeName + ".tmp." + System.currentTimeMillis());
+                for (int idx = 0; idx < selectedUris.size(); idx++) {
+                    Uri uri = selectedUris.get(idx);
+                    if (uri == null) continue;
+                    String displayName = queryDisplayName(ctx, uri);
+                    long displaySize = queryDisplaySize(ctx, uri);
+                    String safeName = sanitizeVaultModelFileName(
+                        displayName,
+                        "sd_" + System.currentTimeMillis() + "_" + idx + ".safetensors"
+                    );
 
-                try (
-                    InputStream in = ctx.getContentResolver().openInputStream(uri);
-                    FileOutputStream out = new FileOutputStream(tmpFile)
-                ) {
-                    if (in == null) {
-                        call.reject("선택한 파일 스트림을 열 수 없습니다.");
-                        return;
-                    }
-                    byte[] buf = new byte[256 * 1024];
-                    int read;
-                    while ((read = in.read(buf)) != -1) {
-                        out.write(buf, 0, read);
-                    }
-                    out.flush();
-                }
+                    File outFile = new File(targetDir, safeName);
+                    File tmpFile = new File(targetDir, safeName + ".tmp." + System.currentTimeMillis() + "_" + idx);
+                    activeTmpFile = tmpFile;
 
-                if (outFile.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    outFile.delete();
-                }
-                if (!tmpFile.renameTo(outFile)) {
                     try (
-                        FileInputStream fis = new FileInputStream(tmpFile);
-                        FileOutputStream fos = new FileOutputStream(outFile)
+                        InputStream in = ctx.getContentResolver().openInputStream(uri);
+                        FileOutputStream out = new FileOutputStream(tmpFile)
                     ) {
+                        if (in == null) {
+                            call.reject("선택한 파일 스트림을 열 수 없습니다: " + safeName);
+                            return;
+                        }
                         byte[] buf = new byte[256 * 1024];
                         int read;
-                        while ((read = fis.read(buf)) != -1) {
-                            fos.write(buf, 0, read);
+                        while ((read = in.read(buf)) != -1) {
+                            out.write(buf, 0, read);
                         }
-                        fos.flush();
+                        out.flush();
                     }
-                    //noinspection ResultOfMethodCallIgnored
-                    tmpFile.delete();
+
+                    if (outFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        outFile.delete();
+                    }
+                    if (!tmpFile.renameTo(outFile)) {
+                        try (
+                            FileInputStream fis = new FileInputStream(tmpFile);
+                            FileOutputStream fos = new FileOutputStream(outFile)
+                        ) {
+                            byte[] buf = new byte[256 * 1024];
+                            int read;
+                            while ((read = fis.read(buf)) != -1) {
+                                fos.write(buf, 0, read);
+                            }
+                            fos.flush();
+                        }
+                        //noinspection ResultOfMethodCallIgnored
+                        tmpFile.delete();
+                    }
+                    activeTmpFile = null;
+
+                    long finalSize = outFile.length() > 0 ? outFile.length() : displaySize;
+                    JSObject fileObj = new JSObject();
+                    fileObj.put("path", outFile.getAbsolutePath());
+                    fileObj.put("name", outFile.getName());
+                    fileObj.put("sizeBytes", finalSize);
+                    fileObj.put("category", safeCategory);
+                    fileObj.put("copied", true);
+                    fileObj.put("inVault", true);
+                    filesArr.put(fileObj);
+                    if (firstObj == null) {
+                        firstObj = fileObj;
+                    }
                 }
-                tmpFile = null;
+
+                if (firstObj == null) {
+                    call.reject("선택된 파일을 복사하지 못했습니다.");
+                    return;
+                }
 
                 JSObject ret = new JSObject();
-                ret.put("path", outFile.getAbsolutePath());
-                ret.put("name", outFile.getName());
-                ret.put("sizeBytes", outFile.length() > 0 ? outFile.length() : displaySize);
+                ret.put("path", firstObj.optString("path", ""));
+                ret.put("name", firstObj.optString("name", ""));
+                ret.put("sizeBytes", firstObj.optLong("sizeBytes", 0L));
                 ret.put("category", safeCategory);
                 ret.put("copied", true);
                 ret.put("inVault", true);
+                ret.put("files", filesArr);
                 call.resolve(ret);
             } catch (Exception e) {
-                if (tmpFile != null && tmpFile.exists()) {
+                if (activeTmpFile != null && activeTmpFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
-                    tmpFile.delete();
+                    activeTmpFile.delete();
                 }
                 call.reject("SD 파일 비공개 보관함 복사 실패: " + e.getMessage());
             }
@@ -2219,7 +2261,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 String lowerDisplay = displayName != null ? displayName.toLowerCase(Locale.ROOT) : "";
                 final boolean strictModelExt = safeBool(call, "strictModelExt", false);
                 if (lowerDisplay.endsWith(".safetensors") || lowerDisplay.endsWith(".ckpt")) {
-                    call.reject("로컬 모델 관리는 온디바이스 모델(.gguf, .litertlm, .task, .tflite, .onnx) 전용입니다. 이미지 디퓨전 모델은 Nightmare 또는 ComfyUI에서 관리해 주세요.");
+                    call.reject("로컬 모델 관리는 온디바이스 모델(.gguf, .litertlm, .task, .tflite, .onnx) 전용입니다. 이미지 디퓨전 모델은 SD 스튜디오 또는 ComfyUI에서 관리해 주세요.");
                     return;
                 }
                 if (strictModelExt) {
@@ -2354,7 +2396,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             || resolvedPath.equals(liteRtLoadedPath)))
                         || (!effectiveName.isEmpty() && (effectiveName.equalsIgnoreCase(llamaLoadedModel)
                             || effectiveName.equalsIgnoreCase(liteRtLoadedModel)))) {
-                        ensureAllLocalEnginesUnloadedInternal("deleteLocalModelFile", true);
+                        ensureAllLocalEnginesUnloadedInternal("deleteLocalModelFile");
                     }
 
                     List<File> allowedModelRoots = new ArrayList<>();
@@ -2680,9 +2722,9 @@ public class KoraOnDevicePlugin extends Plugin {
         IO_EXECUTOR.execute(() -> {
             synchronized (engineSwitchLock) {
                 try {
-                    // Strictly unload ALL competing local engines (LiteRT-LM, previous llama.cpp, embedded Nightmare)
+                    // Strictly unload ALL competing local engines (LiteRT-LM, previous llama.cpp)
                     // and confirm native memory release BEFORE loading a new GGUF model.
-                    ensureAllLocalEnginesUnloadedInternal("startLlamaServer", false);
+                    ensureAllLocalEnginesUnloadedInternal("startLlamaServer");
 
                     long totalWeightBytes = modelFile.length() + (resolvedMmproj != null ? resolvedMmproj.length() : 0L);
                     if (maxMemoryMode && totalWeightBytes > 2L * 1024L * 1024L * 1024L) {
@@ -3384,12 +3426,10 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void unloadAllLocalEngines(PluginCall call) {
-        final boolean excludeNightmare = safeBool(call, "excludeNightmare", false);
         final boolean excludeAiCore = safeBool(call, "excludeAiCore", false);
         IO_EXECUTOR.execute(() -> {
             List<String> unloaded = ensureAllLocalEnginesUnloadedInternal(
                 "plugin.unloadAllLocalEngines",
-                excludeNightmare,
                 excludeAiCore,
                 null
             );
@@ -3404,36 +3444,16 @@ public class KoraOnDevicePlugin extends Plugin {
         });
     }
 
-    @PluginMethod
-    public void unloadNightmareEngine(PluginCall call) {
-        IO_EXECUTOR.execute(() -> {
-            boolean unloaded;
-            synchronized (engineSwitchLock) {
-                unloaded = unloadNightmareInternal();
-                if (unloaded) {
-                    System.runFinalization();
-                    Runtime.getRuntime().gc();
-                    System.gc();
-                }
-            }
-            JSObject ret = new JSObject();
-            ret.put("ok", true);
-            ret.put("unloaded", unloaded);
-            call.resolve(ret);
-        });
+    private List<String> ensureAllLocalEnginesUnloadedInternal(String reason) {
+        return ensureAllLocalEnginesUnloadedInternal(reason, false, null);
     }
 
-    private List<String> ensureAllLocalEnginesUnloadedInternal(String reason, boolean excludeNightmare) {
-        return ensureAllLocalEnginesUnloadedInternal(reason, excludeNightmare, false, null);
-    }
-
-    private List<String> ensureAllLocalEnginesUnloadedInternal(String reason, boolean excludeNightmare, Context ctxOverride) {
-        return ensureAllLocalEnginesUnloadedInternal(reason, excludeNightmare, false, ctxOverride);
+    private List<String> ensureAllLocalEnginesUnloadedInternal(String reason, Context ctxOverride) {
+        return ensureAllLocalEnginesUnloadedInternal(reason, false, ctxOverride);
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(
         String reason,
-        boolean excludeNightmare,
         boolean excludeAiCore,
         Context ctxOverride
     ) {
@@ -3457,9 +3477,6 @@ public class KoraOnDevicePlugin extends Plugin {
                         unloaded.add("MLKit:" + rf);
                     }
                 }
-            }
-            if (!excludeNightmare && unloadNightmareInternal(ctxOverride)) {
-                unloaded.add("Nightmare");
             }
 
             if (!unloaded.isEmpty()) {
@@ -3547,24 +3564,6 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
         return wasRunning;
-    }
-
-    private boolean unloadNightmareInternal() {
-        return unloadNightmareInternal(null);
-    }
-
-    private boolean unloadNightmareInternal(Context ctxOverride) {
-        try {
-            Context baseCtx = ctxOverride != null ? ctxOverride : getContext();
-            if (baseCtx == null) return false;
-            Context appCtx = baseCtx.getApplicationContext() != null ? baseCtx.getApplicationContext() : baseCtx;
-            Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
-            Method unloadMethod = bridge.getMethod("unloadAll", Context.class);
-            Object res = unloadMethod.invoke(null, appCtx);
-            return Boolean.TRUE.equals(res);
-        } catch (Throwable ignored) {
-            return false;
-        }
     }
 
     private void pushLlamaLog(String line) {
@@ -4554,9 +4553,9 @@ public class KoraOnDevicePlugin extends Plugin {
             synchronized (engineSwitchLock) {
                 synchronized (liteRtLock) {
                     try {
-                        // Strictly unload ALL competing local engines (llama.cpp, previous LiteRT-LM, embedded Nightmare)
+                        // Strictly unload ALL competing local engines (llama.cpp, previous LiteRT-LM)
                         // and wait for native memory reclamation BEFORE initializing LiteRT-LM (prevents E4B OOM!)
-                        ensureAllLocalEnginesUnloadedInternal("loadLiteRtModel", false);
+                        ensureAllLocalEnginesUnloadedInternal("loadLiteRtModel");
 
                         long modelBytes = modelFile.length();
                         if (modelBytes > 2L * 1024L * 1024L * 1024L) {
@@ -8281,84 +8280,7 @@ public class KoraOnDevicePlugin extends Plugin {
         dir.delete();
     }
 
-    // ==================== 6. Embedded Nightmare Mobile Native Library (:nightmare) ====================
-
-    private boolean isNightmareEmbeddedAvailable() {
-        try {
-            Class.forName("com.abrah.nightmare.KoraBridge");
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private JSObject buildNightmareUnavailableResult() {
-        JSObject ret = new JSObject();
-        ret.put("embedded", false);
-        ret.put("running", false);
-        ret.put("baseUrl", "http://127.0.0.1:8820");
-        ret.put("token", "");
-        ret.put("version", "");
-        ret.put("activeModelId", "");
-        ret.put("installedCount", 0);
-        ret.put("installedModels", new JSArray());
-        ret.put("koreanTagCount", 0);
-        return ret;
-    }
-
-    @PluginMethod
-    public void openNightmareStudio(PluginCall call) {
-        Activity activity = getActivity();
-        Context ctx = activity != null ? activity : getContext();
-        if (ctx == null) {
-            call.reject("안드로이드 컨텍스트를 찾을 수 없습니다.");
-            return;
-        }
-        IO_EXECUTOR.execute(() -> {
-            synchronized (engineSwitchLock) {
-                try {
-                    // Strictly unload any active local LLM (llama.cpp / LiteRT-LM) and verify native RAM release
-                    // BEFORE opening embedded Nightmare Studio so both engines NEVER coexist in RAM.
-                    ensureAllLocalEnginesUnloadedInternal("openNightmareStudio", true);
-                    getKoraVaultNightmareOutDir(ctx);
-
-                    Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
-                    Method openMethod = bridge.getMethod("openStudio", Context.class);
-                    if (activity != null) {
-                        CountDownLatch launchLatch = new CountDownLatch(1);
-                        activity.runOnUiThread(() -> {
-                            try {
-                                openMethod.invoke(null, ctx);
-                                JSObject ret = new JSObject();
-                                ret.put("ok", true);
-                                call.resolve(ret);
-                            } catch (Throwable t) {
-                                Throwable cause = t.getCause() != null ? t.getCause() : t;
-                                call.reject("내장 Nightmare 실행 실패: " + cause.getMessage());
-                            } finally {
-                                launchLatch.countDown();
-                            }
-                        });
-                        try {
-                            launchLatch.await(2000L, TimeUnit.MILLISECONDS);
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
-                        }
-                    } else {
-                        openMethod.invoke(null, ctx);
-                        JSObject ret = new JSObject();
-                        ret.put("ok", true);
-                        call.resolve(ret);
-                    }
-                } catch (ClassNotFoundException e) {
-                    call.reject("이 APK 빌드에는 내장 Nightmare 라이브러리가 포함되어 있지 않습니다.");
-                } catch (Throwable t) {
-                    Throwable cause = t.getCause() != null ? t.getCause() : t;
-                    call.reject("내장 Nightmare 실행 오류: " + cause.getMessage());
-                }
-            }
-        });
-    }
+    // ==================== 6. App Locale & WebUI Browser ====================
 
     @PluginMethod
     public void setAppLocale(PluginCall call) {
@@ -8369,27 +8291,22 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         String raw = call.getString("language", "ko");
         String norm = raw == null ? "ko" : raw.trim().toLowerCase(java.util.Locale.ROOT);
-        String appLang;
+        final String appLang;
         if (norm.startsWith("en")) appLang = "en";
         else if (norm.startsWith("ja")) appLang = "ja";
         else if (norm.startsWith("zh")) appLang = "zh";
         else if (norm.startsWith("fr")) appLang = "fr";
         else appLang = "ko";
 
-        // Embedded Nightmare ships locales ko, en, ja, zh, ru (with Korean as base values/).
-        // Map fr -> en so French users see English instead of falling back to Korean.
-        String nightmareLocale = "fr".equals(appLang) ? "en" : appLang;
-
         try {
             SharedPreferences prefs = ctx.getApplicationContext()
                     .getSharedPreferences("kora_locale_sync", Context.MODE_PRIVATE);
             prefs.edit()
                     .putString("app_locale", appLang)
-                    .putString("nightmare_locale", nightmareLocale)
                     .apply();
         } catch (Throwable ignored) {}
 
-        final String targetTag = nightmareLocale;
+        final String targetTag = appLang;
         Runnable applyLocale = () -> {
             try {
                 if (Build.VERSION.SDK_INT >= 33) {
@@ -8419,50 +8336,7 @@ public class KoraOnDevicePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         ret.put("language", appLang);
-        ret.put("nightmareLocale", nightmareLocale);
         call.resolve(ret);
-    }
-
-    @PluginMethod
-    public void ensureNightmareApi(PluginCall call) {
-        IO_EXECUTOR.execute(() -> {
-            synchronized (engineSwitchLock) {
-                try {
-                    // Strictly unload any active local LLM (llama.cpp / LiteRT-LM) BEFORE starting embedded Nightmare API
-                    ensureAllLocalEnginesUnloadedInternal("ensureNightmareApi", true);
-                    getKoraVaultNightmareOutDir(getContext());
-
-                    Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
-                    Method method = bridge.getMethod("ensureApiRunning", Context.class);
-                    Object raw = method.invoke(null, getContext().getApplicationContext());
-                    String json = raw != null ? raw.toString() : "{}";
-                    call.resolve(new JSObject(json));
-                } catch (ClassNotFoundException e) {
-                    call.resolve(buildNightmareUnavailableResult());
-                } catch (Throwable t) {
-                    Throwable cause = t.getCause() != null ? t.getCause() : t;
-                    call.reject("내장 Nightmare API 자동 시작 실패: " + cause.getMessage());
-                }
-            }
-        });
-    }
-
-    @PluginMethod
-    public void getNightmareStatus(PluginCall call) {
-        IO_EXECUTOR.execute(() -> {
-            try {
-                Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
-                java.lang.reflect.Method method = bridge.getMethod("getStatus", Context.class);
-                Object raw = method.invoke(null, getContext().getApplicationContext());
-                String json = raw != null ? raw.toString() : "{}";
-                call.resolve(new JSObject(json));
-            } catch (ClassNotFoundException e) {
-                call.resolve(buildNightmareUnavailableResult());
-            } catch (Throwable t) {
-                Throwable cause = t.getCause() != null ? t.getCause() : t;
-                call.reject("내장 Nightmare 상태 조회 실패: " + cause.getMessage());
-            }
-        });
     }
 
     @PluginMethod
@@ -8942,7 +8816,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private static final class ExternalGalleryCandidate {
         final String id;
-        final String source; // "nightmare" | "webui"
+        final String source; // "webui"
         final String fileName;
         final String mime;
         final long modifiedMs;
@@ -9143,13 +9017,11 @@ public class KoraOnDevicePlugin extends Plugin {
                 return false;
             }
         }
-        if (normRel.contains("nightmare") || normRel.contains("korastudio")) {
+        if (normRel.contains("korastudio")) {
             return true;
         }
         if (nameLower != null && (
-            nameLower.startsWith("nightmare")
-            || nameLower.startsWith("nm_")
-            || nameLower.startsWith("webui")
+            nameLower.startsWith("webui")
             || nameLower.startsWith("comfyui")
             || nameLower.startsWith("kora_gen")
         )) {
@@ -9160,14 +9032,10 @@ public class KoraOnDevicePlugin extends Plugin {
             // never arbitrary Download/<game>/ or Documents/ or unpacked game directories.
             String trimmed = normRel.replaceAll("^/+", "");
             if (trimmed.equals("pictures/") || trimmed.equals("pictures")
-                || trimmed.startsWith("pictures/nightmare")
                 || trimmed.startsWith("pictures/korastudio")
-                || trimmed.startsWith("dcim/nightmare")
                 || trimmed.startsWith("dcim/korastudio")
                 || trimmed.equals("movies/") || trimmed.equals("movies")
-                || trimmed.startsWith("movies/nightmare")
                 || trimmed.startsWith("movies/korastudio")
-                || trimmed.startsWith("download/nightmare")
                 || trimmed.startsWith("download/korastudio")) {
                 return true;
             }
@@ -9344,26 +9212,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 Set<String> seenCandidateNameSizes = new HashSet<>();
                 Set<String> excludedRoots = loadExcludedGameRootsCanonical(ctx);
 
-                // Scan ONLY KORA's private output vaults (kora_vault/gallery, kora_vault/nightmare_out, internal results)
+                // Scan ONLY KORA's private output vault (kora_vault/gallery)
                 // Never scan public MediaStore or Pictures/KoraStudio to keep user device gallery & KORA vault strictly separated.
                 File filesDir = ctx.getFilesDir();
                 File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
-                File vaultNightmareDir = getKoraVaultNightmareOutDir(ctx);
-                File nightmareResultsDir = new File(filesDir, "results");
-                if (nightmareResultsDir.isDirectory()) {
-                    ensureNoMediaFile(nightmareResultsDir, false);
-                }
-
-                File[] nightmareDirs = new File[] {
-                    vaultNightmareDir,
-                    nightmareResultsDir
-                };
-                for (File d : nightmareDirs) {
-                    collectDirectoryGalleryCandidates(
-                        d, "nightmare", 0, 8192L, true, dedup,
-                        seenCandidatePaths, seenCandidateNameSizes, excludedRoots
-                    );
-                }
 
                 File[] webuiDirs = new File[] {
                     vaultGalleryDir
@@ -9379,8 +9231,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 JSArray pruneIdsArr = new JSArray();
                 List<File> privateGalleryRoots = Arrays.asList(
                     vaultGalleryDir,
-                    vaultNightmareDir,
-                    nightmareResultsDir,
                     new File(filesDir, "kora_gallery_videos"),
                     new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR)
                 );
@@ -9410,7 +9260,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             }
 
                             // Only inspect auto-scanned external items for game-asset pruning or missing private-vault files
-                            if (!itemId.startsWith("ext-nightmare-") && !itemId.startsWith("ext-webui-")) {
+                            if (!itemId.startsWith("ext-webui-")) {
                                 continue;
                             }
                             if (dedup.containsKey(itemId)) {
@@ -9472,7 +9322,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         item.put("source", cand.source);
                         item.put("fileName", cand.fileName != null ? cand.fileName : "");
                         item.put("mediaUri", cand.contentUri != null ? cand.contentUri.toString() : "");
-                        item.put("model", "nightmare".equals(cand.source) ? "Nightmare" : "WebUI 브라우저");
+                        item.put("model", "WebUI 브라우저");
                         item.put("createdAt", formatIsoUtc(cand.modifiedMs));
                         if (cand.sizeBytes > 0L) item.put("fileSize", cand.sizeBytes);
                         if (isVid) {
@@ -9485,7 +9335,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             item.put("mimeType", cand.mime != null && !cand.mime.isEmpty() ? cand.mime : guessMediaMime(cand.fileName));
                             item.put("thumbnailDataUrl", thumbDataUrl);
                             item.put("dataUrl", thumbDataUrl);
-                            item.put("prompt", cand.fileName != null ? cand.fileName : ("nightmare".equals(cand.source) ? "Nightmare 생성 영상" : "WebUI 생성 영상"));
+                            item.put("prompt", cand.fileName != null ? cand.fileName : "WebUI 생성 영상");
                             item.put("width", vDims[0] > 0 ? vDims[0] : 720);
                             item.put("height", vDims[1] > 0 ? vDims[1] : 1280);
                             if (vDur[0] > 0.0) item.put("durationSec", vDur[0]);
@@ -9506,7 +9356,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             item.put("mediaType", "image");
                             item.put("mimeType", outMime[0]);
                             item.put("dataUrl", "data:" + outMime[0] + ";base64," + b64);
-                            item.put("prompt", cand.fileName != null ? cand.fileName : ("nightmare".equals(cand.source) ? "Nightmare 생성 이미지" : "WebUI 생성 이미지"));
+                            item.put("prompt", cand.fileName != null ? cand.fileName : "WebUI 생성 이미지");
                             item.put("width", outDims[0] > 0 ? outDims[0] : 1024);
                             item.put("height", outDims[1] > 0 ? outDims[1] : 1024);
                             item.put("nativePath", cand.file != null ? cand.file.getAbsolutePath() : "");
@@ -9647,7 +9497,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 Set<String> targetIds = new HashSet<>();
                 Set<String> targetIdsLower = new HashSet<>();
-                Set<String> nightmareDeleteNames = new HashSet<>();
                 Set<String> targetNativePaths = new HashSet<>();
                 Set<String> targetMediaUris = new HashSet<>();
                 Set<String> targetHashes = new HashSet<>();
@@ -9657,7 +9506,6 @@ public class KoraOnDevicePlugin extends Plugin {
                     JSONObject obj = itemsArr.optJSONObject(i);
                     if (obj == null) continue;
                     String id = obj.optString("id", "").trim();
-                    String sourceCat = obj.optString("source", "").trim().toLowerCase(Locale.ROOT);
                     String fileName = obj.optString("fileName", "").trim();
                     String nativePath = obj.optString("nativePath", "").trim();
                     String mediaUri = obj.optString("mediaUri", "").trim();
@@ -9671,18 +9519,12 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (!fileName.isEmpty()) {
                         String baseLower = new File(fileName).getName().toLowerCase(Locale.ROOT);
                         if (fileSize > 0L) targetFileKeys.add(baseLower + ":" + fileSize);
-                        if ("nightmare".equals(sourceCat)) {
-                            nightmareDeleteNames.add(new File(fileName).getName());
-                        }
                     }
                     if (!nativePath.isEmpty()) {
                         targetNativePaths.add(nativePath);
                         String baseLower = new File(nativePath).getName().toLowerCase(Locale.ROOT);
                         targetFileKeys.add("path:" + nativePath.replace('\\', '/').toLowerCase(Locale.ROOT));
                         if (fileSize > 0L) targetFileKeys.add(baseLower + ":" + fileSize);
-                        if ("nightmare".equals(sourceCat)) {
-                            nightmareDeleteNames.add(new File(nativePath).getName());
-                        }
                     }
                     if (!mediaUri.isEmpty()) {
                         targetMediaUris.add(mediaUri);
@@ -9692,8 +9534,6 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 File filesDir = ctx.getFilesDir();
                 File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
-                File vaultNightmareDir = getKoraVaultNightmareOutDir(ctx);
-                File nightmareResultsDir = new File(filesDir, "results");
                 File vidCacheDir = new File(filesDir, "kora_gallery_videos");
                 File queueDir = new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR);
 
@@ -9701,8 +9541,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 // Never delete user-downloaded copies in public Pictures/KoraStudio or Movies/KoraStudio, nor MediaStore rows.
                 List<File> allowedRoots = Arrays.asList(
                     vaultGalleryDir,
-                    vaultNightmareDir,
-                    nightmareResultsDir,
                     vidCacheDir,
                     queueDir
                 );
@@ -9738,18 +9576,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                // 2. Delete matching files in private Nightmare vault, WebUI vault, and internal cache/queue dirs
-                File[] nightmareDirs = new File[] {
-                    vaultNightmareDir,
-                    nightmareResultsDir
-                };
-                for (File d : nightmareDirs) {
-                    deletedFiles += deleteMatchingGalleryFilesInDir(
-                        d, "nightmare", 0, true, targetIds, Collections.emptySet(),
-                        targetHashes, targetFileKeys, deletedVaultPaths, excludedRoots
-                    );
-                }
-
+                // 2. Delete matching files in private WebUI vault and internal cache/queue dirs
                 File[] webuiDirs = new File[] {
                     vaultGalleryDir
                 };
@@ -9805,17 +9632,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 // Persist native tombstones so deleted items never resurrect in KORA Unified Gallery
                 WebUiBrowserActivity.recordNativeGalleryTombstones(ctx, targetIds, targetHashes, targetFileKeys);
 
-                // 5. Best-effort embedded Nightmare library notification
-                try {
-                    Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
-                    Method delMethod = bridge.getMethod("deleteImage", Context.class, String.class);
-                    for (String fn : nightmareDeleteNames) {
-                        delMethod.invoke(null, ctx.getApplicationContext(), fn);
-                    }
-                } catch (Throwable ignored) {
-                    // Method/class absent when Nightmare module has no dedicated delete hook
-                }
-
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
                 ret.put("deletedFiles", deletedFiles);
@@ -9835,17 +9651,12 @@ public class KoraOnDevicePlugin extends Plugin {
             List<File> allowedRoots = new ArrayList<>();
             File filesDir = ctx.getFilesDir();
             if (filesDir != null) {
-                allowedRoots.add(new File(filesDir, "results"));
                 allowedRoots.add(new File(filesDir, "kora_gallery_videos"));
                 allowedRoots.add(new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR));
             }
             File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
             if (vaultGalleryDir != null) {
                 allowedRoots.add(vaultGalleryDir);
-            }
-            File vaultNightmareDir = getKoraVaultNightmareOutDir(ctx);
-            if (vaultNightmareDir != null) {
-                allowedRoots.add(vaultNightmareDir);
             }
             File extFiles = ctx.getExternalFilesDir(null);
             if (extFiles != null) {
@@ -9859,7 +9670,6 @@ public class KoraOnDevicePlugin extends Plugin {
             }) {
                 File pubRoot = Environment.getExternalStoragePublicDirectory(pubDir);
                 if (pubRoot != null) {
-                    allowedRoots.add(new File(pubRoot, "Nightmare"));
                     allowedRoots.add(new File(pubRoot, "KoraStudio"));
                     allowedRoots.add(new File(pubRoot, "KoraSaved"));
                 }
@@ -10138,13 +9948,6 @@ public class KoraOnDevicePlugin extends Plugin {
         );
     }
 
-    private File getKoraVaultNightmareOutDir(Context ctx) {
-        return WebUiBrowserActivity.getKoraVaultSubDir(
-            ctx != null ? ctx : getContext(),
-            WebUiBrowserActivity.KORA_VAULT_NIGHTMARE_SUBDIR
-        );
-    }
-
     private File getKoraVaultGamesDir(Context ctx) {
         return WebUiBrowserActivity.getKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
@@ -10309,11 +10112,10 @@ public class KoraOnDevicePlugin extends Plugin {
         synchronized (gameDirMigrationLock) {
             try {
                 Context ctx = getContext();
-                // 1. Protect private KORA Vault root & subdirs (gallery, nightmare_out, games) with .nomedia (no MediaScanner)
+                // 1. Protect private KORA Vault root & subdirs (gallery, sd_models, games) with .nomedia (no MediaScanner)
                 if (ctx != null) {
                     ensureNoMediaFile(getKoraVaultRoot(ctx), false);
                     ensureNoMediaFile(getKoraVaultGalleryDir(ctx), false);
-                    ensureNoMediaFile(getKoraVaultNightmareOutDir(ctx), false);
                     File vaultSdModels = getKoraVaultSdModelsDir(ctx);
                     if (vaultSdModels != null) {
                         ensureNoMediaFile(vaultSdModels, false);
@@ -14326,7 +14128,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     } catch (Throwable ignored) {
                     }
                 }
-                ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false, appCtx);
+                ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", appCtx);
             }, "kora-destroy-cleanup");
             cleanupThread.setDaemon(true);
             cleanupThread.start();

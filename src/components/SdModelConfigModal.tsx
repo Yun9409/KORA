@@ -25,11 +25,12 @@ import type {
   SdTriState,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
-import type { EmbeddedNightmareSharedFile, SdVaultCategory } from '../utils/nativeBridge';
+import type { SdVaultCategory } from '../utils/nativeBridge';
 import {
   createSdModelConfig,
   dedupeSdTags,
   isDitModelCandidate,
+  pickSdFilesWithVaultFallback,
   pickSdFileWithVaultFallback,
   SD_CHECKPOINT_ARCH_OPTIONS,
   SD_DIT_ARCH_OPTIONS,
@@ -52,7 +53,6 @@ interface SdModelConfigModalProps {
   model: SdModelConfig | null;
   isNew?: boolean;
   sharedPaths: SdSharedStoragePaths;
-  nightmareSharedFiles?: EmbeddedNightmareSharedFile[];
   onClose: () => void;
   onSave: (updated: SdModelConfig) => void;
   onDelete?: (id: string) => void;
@@ -104,7 +104,6 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   model,
   isNew = false,
   sharedPaths,
-  nightmareSharedFiles = [],
   onClose,
   onSave,
   onDelete,
@@ -513,7 +512,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       Diffusion model (DiT · FLUX / MOSS / Z-Image / Qwen)
                     </label>
                     <span className="text-[10px] font-mono text-violet-500 dark:text-violet-300">
-                      미지정 시 q4_0 자동 적용
+                      미지정 시 로드 옵션 q4_0 기본 지정
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -687,51 +686,84 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                   <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                     모델 고정 LoRA (가중치 범위 제한 없음 · Slider LoRA 지원)
                   </span>
-                  {(draft.pinnedLoras || []).map((l, idx) => (
-                    <div
-                      key={l.id}
-                      className="flex items-center gap-2 rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] px-2.5 py-2 border border-slate-200/60 dark:border-white/[0.06]"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={l.enabled !== false}
-                        onChange={(e) => {
-                          const next = [...(draft.pinnedLoras || [])];
-                          next[idx] = { ...l, enabled: e.target.checked };
-                          patchDraft({ pinnedLoras: next });
-                        }}
-                        className="accent-[#3B9EFF] shrink-0"
-                        aria-label={`${l.name} 활성`}
-                      />
-                      <span className="flex-1 min-w-0 text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
-                        {l.name}
-                      </span>
-                      <NumericInput
-                        value={l.weight}
-                        allowFloat
-                        fallbackOnEmpty={1}
-                        ariaLabel={`${l.name} 가중치`}
-                        onChange={(v) => {
-                          const next = [...(draft.pinnedLoras || [])];
-                          next[idx] = { ...l, weight: v };
-                          patchDraft({ pinnedLoras: next });
-                        }}
-                        className="kora-input w-20 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          patchDraft({
-                            pinnedLoras: (draft.pinnedLoras || []).filter((_, i) => i !== idx),
-                          })
-                        }
-                        className="text-slate-400 hover:text-rose-500 p-1"
-                        aria-label="고정 LoRA 제거"
+                  {(draft.pinnedLoras || []).map((l, idx) => {
+                    const enabled = l.enabled !== false;
+                    return (
+                      <div
+                        key={l.id}
+                        className={`space-y-2 rounded-xl px-2.5 py-2 border transition-colors ${
+                          enabled
+                            ? 'bg-slate-900/[0.04] dark:bg-white/[0.04] border-pink-500/25'
+                            : 'bg-slate-900/[0.02] dark:bg-white/[0.02] border-slate-200/50 dark:border-white/[0.05] opacity-75'
+                        }`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={enabled}
+                            aria-label={`${l.name} ON/OFF`}
+                            onClick={() => {
+                              const next = [...(draft.pinnedLoras || [])];
+                              next[idx] = { ...l, enabled: !enabled };
+                              patchDraft({ pinnedLoras: next });
+                            }}
+                            className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 ${
+                              enabled ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
+                            }`}
+                          >
+                            <div
+                              className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+                                enabled ? 'translate-x-4' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                          <span className="flex-1 min-w-0 text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
+                            {l.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              patchDraft({
+                                pinnedLoras: (draft.pinnedLoras || []).filter((_, i) => i !== idx),
+                              })
+                            }
+                            className="text-slate-400 hover:text-rose-500 p-1"
+                            aria-label="고정 LoRA 제거"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="range"
+                            min={-15}
+                            max={15}
+                            step={0.1}
+                            value={Math.min(15, Math.max(-15, l.weight))}
+                            onChange={(e) => {
+                              const next = [...(draft.pinnedLoras || [])];
+                              next[idx] = { ...l, weight: Number(e.target.value) };
+                              patchDraft({ pinnedLoras: next });
+                            }}
+                            className="flex-1 accent-pink-500"
+                          />
+                          <NumericInput
+                            value={l.weight}
+                            allowFloat
+                            fallbackOnEmpty={1}
+                            ariaLabel={`${l.name} 가중치`}
+                            onChange={(v) => {
+                              const next = [...(draft.pinnedLoras || [])];
+                              next[idx] = { ...l, weight: v };
+                              patchDraft({ pinnedLoras: next });
+                            }}
+                            className="kora-input w-20 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
                   <div className="flex flex-wrap items-center gap-1.5">
                     <input
                       type="text"
@@ -743,10 +775,61 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       placeholder="LoRA 파일명 또는 경로"
                       className={`${inputCls} flex-1 min-w-[140px]`}
                     />
-                    {renderPickButton('pinnedLora', 'loras', (path, name) => {
-                      setNewLoraName(stripModelFileExtension(name));
-                      setNewLoraFilePath(path);
-                    })}
+                    <button
+                      type="button"
+                      disabled={Boolean(pickingFieldKey)}
+                      onClick={async () => {
+                        if (pickingFieldKey) return;
+                        setPickErrorMsg(null);
+                        setPickingFieldKey('pinnedLora');
+                        try {
+                          const pickedList = await pickSdFilesWithVaultFallback('loras');
+                          if (pickedList.length === 0) return;
+                          const parsedW = Number(newLoraWeight);
+                          const w = Number.isFinite(parsedW) ? parsedW : 1;
+                          const nextPinned = [...(draft.pinnedLoras || [])];
+                          for (const picked of pickedList) {
+                            const pathTrim = (picked.path || picked.name).trim();
+                            const displayName = stripModelFileExtension(picked.name || pathTrim);
+                            if (!pathTrim && !displayName) continue;
+                            const exists = nextPinned.some(
+                              (item) =>
+                                (item.filePath && item.filePath === pathTrim) ||
+                                item.name === displayName
+                            );
+                            if (exists) continue;
+                            nextPinned.push({
+                              id: `pin-lora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                              name: displayName,
+                              filePath: pathTrim,
+                              weight: w,
+                              enabled: true,
+                            });
+                          }
+                          patchDraft({ pinnedLoras: nextPinned });
+                          setNewLoraName('');
+                          setNewLoraFilePath('');
+                          setNewLoraWeight('1.0');
+                        } catch (err) {
+                          setPickErrorMsg(
+                            err instanceof Error
+                              ? err.message
+                              : 'LoRA 파일을 KORA 비공개 보관함으로 복사하지 못했습니다.'
+                          );
+                        } finally {
+                          setPickingFieldKey(null);
+                        }
+                      }}
+                      className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                      title="기기 파일 탐색기에서 여러 LoRA를 다중 선택해 KORA 비공개 보관함으로 복사"
+                    >
+                      {pickingFieldKey === 'pinnedLora' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                      ) : (
+                        <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                      )}
+                      {pickingFieldKey === 'pinnedLora' ? '복사 중…' : '파일 선택 (다중)'}
+                    </button>
                     <input
                       type="text"
                       inputMode="decimal"
@@ -976,11 +1059,11 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      Weight type (양자화)
+                      Weight type (런타임 로드 정밀도 · 양자화)
                     </label>
                     {isDit && (
                       <span className="text-[10px] text-violet-500 dark:text-violet-300">
-                        DiT 등록 시 기본 q4_0 자동 선택됨
+                        DiT 기본값 q4_0 (파일 변환 아님)
                       </span>
                     )}
                   </div>
@@ -1003,6 +1086,9 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       );
                     })}
                   </div>
+                  <p className="mt-1.5 text-[10.5px] text-slate-500 dark:text-slate-400">
+                    ※ 모델 파일을 직접 변환·재양자화하지 않으며, 연결된 SD 엔진(sd.cpp 등)에 런타임 로드 옵션(weightType)으로 전달됩니다.
+                  </p>
                 </div>
 
                 <div>

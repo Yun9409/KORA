@@ -9,7 +9,6 @@
 export interface StoredTokens {
   llmAccessToken: string;
   sdAccessToken?: string;
-  nightmareAccessToken?: string;
   imageAccessToken?: string;
   novelAiAccessToken?: string;
   customImageAccessToken?: string;
@@ -200,7 +199,6 @@ function sanitizeLoadedTokenRecord(
   const keys: Array<keyof StoredTokens> = [
     'llmAccessToken',
     'sdAccessToken',
-    'nightmareAccessToken',
     'imageAccessToken',
     'novelAiAccessToken',
     'customImageAccessToken',

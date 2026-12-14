@@ -135,7 +135,6 @@ import { syncUnifiedGalleryFromNative } from './utils/imageGalleryIdb';
 import {
   handleRemoteApiSwitchMemoryCleanup,
   isMmprojModelFile,
-  openEmbeddedNightmareWithLifecycle,
   prepareLocalEndpointForExternalClient,
 } from './utils/onDeviceLifecycle';
 import { isExcludedImageModelPath } from './utils/sdStudioHelpers';
@@ -162,11 +161,9 @@ const LTM_MEMORIES_KEY = 'kora_ltm_memories_v1';
 const LTM_SETTINGS_KEY = 'kora_ltm_settings_v1';
 function migrateLegacyImageSettings(saved: Partial<EngineSettings>): Partial<EngineSettings> {
   const patched: Partial<EngineSettings> = { ...saved };
-  if (String(patched.imageBackend || '') === 'sd_native') {
-    patched.imageBackend = isNativeAndroidApp() ? 'nightmare' : 'openrouter';
-    if (!patched.nightmareFlow || patched.nightmareFlow === 'txt2img') {
-      patched.nightmareFlow = 'current';
-    }
+  const rawBackend = String(patched.imageBackend || '');
+  if (rawBackend === 'sd_native' || rawBackend === 'nightmare') {
+    patched.imageBackend = 'sd';
   }
   if (!Array.isArray(patched.comfySavedWorkflows)) {
     patched.comfySavedWorkflows = [];
@@ -388,7 +385,7 @@ export default function App() {
     }
   }, []);
 
-  // Auto-sync newly generated Nightmare / WebUI images & refresh system font whenever returning from native Activity
+  // Auto-sync newly generated WebUI images & refresh system font whenever returning from native Activity
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
     const onNativeResume = () => {
@@ -878,7 +875,6 @@ export default function App() {
         rememberTokens: remember,
         llmAccessToken: syncTokens?.llmAccessToken || '',
         sdAccessToken: syncTokens?.sdAccessToken || '',
-        nightmareAccessToken: syncTokens?.nightmareAccessToken || '',
         imageAccessToken: syncTokens?.imageAccessToken || '',
         novelAiAccessToken: syncTokens?.novelAiAccessToken || '',
         forgeAccessToken: syncTokens?.forgeAccessToken || '',
@@ -1018,7 +1014,6 @@ export default function App() {
                   },
                   llmAccessToken: prev.llmAccessToken,
                   sdAccessToken: prev.sdAccessToken,
-                  nightmareAccessToken: prev.nightmareAccessToken,
                   imageAccessToken: prev.imageAccessToken,
                   novelAiAccessToken: prev.novelAiAccessToken,
                   forgeAccessToken: prev.forgeAccessToken,
@@ -1113,8 +1108,6 @@ export default function App() {
             ...prev,
             llmAccessToken: prev.llmAccessToken || stored.llmAccessToken || '',
             sdAccessToken: prev.sdAccessToken || stored.sdAccessToken || '',
-            nightmareAccessToken:
-              prev.nightmareAccessToken || stored.nightmareAccessToken || '',
             imageAccessToken: prev.imageAccessToken || stored.imageAccessToken || '',
             novelAiAccessToken: prev.novelAiAccessToken || stored.novelAiAccessToken || '',
             forgeAccessToken: prev.forgeAccessToken || stored.forgeAccessToken || '',
@@ -1137,7 +1130,6 @@ export default function App() {
   const pendingTokenSaveRef = useRef<{
     llmAccessToken: string;
     sdAccessToken?: string;
-    nightmareAccessToken?: string;
     imageAccessToken?: string;
     novelAiAccessToken?: string;
     forgeAccessToken: string;
@@ -1177,7 +1169,6 @@ export default function App() {
     const payload = {
       llmAccessToken: settings.llmAccessToken,
       sdAccessToken: settings.sdAccessToken,
-      nightmareAccessToken: settings.nightmareAccessToken,
       imageAccessToken: settings.imageAccessToken,
       novelAiAccessToken: settings.novelAiAccessToken,
       forgeAccessToken: settings.forgeAccessToken,
@@ -1205,7 +1196,6 @@ export default function App() {
     settings.rememberTokens,
     settings.llmAccessToken,
     settings.sdAccessToken,
-    settings.nightmareAccessToken,
     settings.imageAccessToken,
     settings.novelAiAccessToken,
     settings.forgeAccessToken,
@@ -1235,7 +1225,7 @@ export default function App() {
     return () => mq.removeListener(onChange);
   }, [settings.theme]);
 
-  // Sync app-wide UI language (KO default, plus EN / JA / ZH / FR) + RisuAI / Nightmare locales
+  // Sync app-wide UI language (KO default, plus EN / JA / ZH / FR) + RisuAI locale
   useEffect(() => {
     const lang = normalizeAppLanguage(settings.language);
     setAppLanguage(lang);
@@ -1300,7 +1290,7 @@ export default function App() {
     };
   }, [activeCharId, activeTab, storageHydrated]);
 
-  // Register parent-side local endpoint coordinator for embedded RisuAI iframe (127.0.0.1:8820 Nightmare SDAPI)
+  // Register parent-side local endpoint coordinator for embedded RisuAI iframe
   const latestSettingsRef = useRef(settings);
   latestSettingsRef.current = settings;
 
@@ -1400,7 +1390,6 @@ export default function App() {
       ...settings,
       llmAccessToken: '',
       sdAccessToken: '',
-      nightmareAccessToken: '',
       imageAccessToken: '',
       novelAiAccessToken: '',
       forgeAccessToken: '',
@@ -1552,17 +1541,6 @@ export default function App() {
         case 'builtin_ltm':
           setLtmInitialSessionId(null);
           navigateToTab('ltm');
-          return;
-        case 'builtin_nightmare':
-          if (isNativeAndroidApp()) {
-            try {
-              await openEmbeddedNightmareWithLifecycle();
-              return;
-            } catch {
-              // Fall back to unified gallery
-            }
-          }
-          navigateToTab('image');
           return;
         case 'builtin_rpgmaker':
           navigateToTab('rpgmaker');
@@ -1719,7 +1697,6 @@ export default function App() {
       ...settings,
       llmAccessToken: '',
       sdAccessToken: '',
-      nightmareAccessToken: '',
       imageAccessToken: '',
       novelAiAccessToken: '',
       forgeAccessToken: '',
@@ -1932,7 +1909,6 @@ export default function App() {
               },
               llmAccessToken: prev.llmAccessToken,
               sdAccessToken: prev.sdAccessToken,
-              nightmareAccessToken: prev.nightmareAccessToken,
               imageAccessToken: prev.imageAccessToken,
               novelAiAccessToken: prev.novelAiAccessToken,
               forgeAccessToken: prev.forgeAccessToken,
@@ -2767,7 +2743,6 @@ export default function App() {
                   updateSettings({
                     llmAccessToken: '',
                     sdAccessToken: '',
-                    nightmareAccessToken: '',
                     imageAccessToken: '',
                     novelAiAccessToken: '',
                     forgeAccessToken: '',

@@ -123,7 +123,6 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     public static final String GALLERY_QUEUE_DIR = "kora_browser_gallery";
     public static final String KORA_VAULT_DIR = "kora_vault";
     public static final String KORA_VAULT_GALLERY_SUBDIR = "gallery";
-    public static final String KORA_VAULT_NIGHTMARE_SUBDIR = "nightmare_out";
     public static final String KORA_VAULT_GAMES_SUBDIR = "games";
     public static final String KORA_VAULT_SD_MODELS_SUBDIR = "sd_models";
 

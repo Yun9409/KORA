@@ -5,7 +5,7 @@
  * 1) Rewrites RisuAI root-relative static fetches (/lua/, /token/, /icon/, etc.) to /risu/...
  * 2) Provides window.userScriptFetch backed by Kora Studio's native CapacitorHttp / fetch,
  *    bypassing risuai.xyz/proxy2 and browser CORS limits for OpenRouter, OpenAI, Anthropic,
- *    Google Gemini, Ollama, LM Studio, and embedded Nightmare SDAPI (127.0.0.1:8820).
+ *    Google Gemini, Ollama, LM Studio, and local SD endpoints.
  * 3) Neutralizes RisuAI Service Worker registration so it never conflicts with Kora Studio.
  */
 (function () {
@@ -464,7 +464,7 @@
     var loopback = isLoopbackUrl(targetUrl);
     var wantStream = isLikelyStreamingRequest(headers, body);
 
-    // Coordinate embedded Nightmare SDAPI (127.0.0.1:8820) lifecycle with parent Kora Studio
+    // Coordinate local loopback endpoint lifecycle with parent Kora Studio
     var releaseLocalEndpoint = null;
     if (loopback) {
       try {
@@ -494,7 +494,6 @@
           if (
             !hasAuth &&
             targetPort &&
-            targetPort !== '8820' &&
             targetPort !== '8188' &&
             targetPort !== '7860' &&
             targetPort !== '11434'

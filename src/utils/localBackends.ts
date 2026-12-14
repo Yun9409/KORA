@@ -125,7 +125,7 @@ function looksLikePrivateOrPlainHttpTarget(hostAndPath: string): boolean {
 
   if (port === 443) return false;
   if (port !== null && port !== 80) {
-    // Explicit non-443 custom port (8188, 7860, 8080, 11434, 1234, 8820, 5000, etc.) -> plain HTTP by default
+    // Explicit non-443 custom port (8188, 7860, 8080, 11434, 1234, 5000, etc.) -> plain HTTP by default
     return true;
   }
 
@@ -469,7 +469,7 @@ async function safeFetchOnce(
     if (url.toLowerCase().startsWith('http://') && !isPrivateOrLocalCleartextAllowed(url)) {
       throw new Error('공개 인터넷 주소는 HTTPS(https://)만 허용됩니다. 사설 LAN/Tailscale 주소만 HTTP 연결이 가능합니다.');
     }
-    // For local on-device loopback servers (llama-server / LiteRT bridge / Nightmare), use WebView's
+    // For local on-device loopback servers (llama-server / LiteRT bridge / local SD), use WebView's
     // unpatched fetch with a real AbortController so cancellation/timeout actually closes the TCP socket
     // and frees llama.cpp's `--parallel 1` slot immediately!
     const webViewFetch = isLoopbackHttpUrl(url) ? getNativeWebViewFetch() : null;
@@ -627,7 +627,6 @@ async function resolveLoopbackToken(endpointUrl: string, token?: string): Promis
     }
     try {
       const parsedEndpoint = new URL(endpointUrl);
-      if (parsedEndpoint.port === '8820') return undefined;
       const st = await KoraOnDevice.getEngineStatus();
       let llmPort: number | undefined;
       if (st?.llamaBaseUrl) {

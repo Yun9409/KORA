@@ -426,15 +426,13 @@ export function createLaylaHostBridge(
         img2img:
           backend === 'sd' ||
           backend === 'comfyui' ||
-          backend === 'forge' ||
-          backend === 'nightmare',
+          backend === 'forge',
         reference_images: false,
-        use_gpu: backend === 'nightmare' || backend === 'sd',
+        use_gpu: backend === 'sd',
         preview:
           backend === 'sd' ||
           backend === 'comfyui' ||
-          backend === 'forge' ||
-          backend === 'nightmare',
+          backend === 'forge',
         transparent_output: false,
         size_range: { min: 256, max: 2048, step: 64 },
         size_presets: [
@@ -462,15 +460,9 @@ export function createLaylaHostBridge(
     const candidates: Array<{ backend: ImageBackendMode; name: string; desc: string; enabled: boolean }> = [
       {
         backend: 'sd',
-        name: s.sdModelName || 'Layla SD (Local Dream)',
-        desc: 'KORA 기본 이미지 백엔드 (Local Dream / SDAPI)',
+        name: s.sdModelName || 'SD 스튜디오',
+        desc: 'KORA 기본 이미지 백엔드 (SD Studio / SDAPI)',
         enabled: isNative || Boolean(s.sdBaseUrl.trim()),
-      },
-      {
-        backend: 'nightmare',
-        name: s.nightmareModelName || 'Nightmare (On-Device)',
-        desc: 'KORA Nightmare 로컬 이미지 엔진',
-        enabled: isNative || Boolean(s.nightmareBaseUrl.trim()),
       },
       {
         backend: 'comfyui',
@@ -722,7 +714,7 @@ export function createLaylaHostBridge(
       let targetBackend: ImageBackendMode = base.imageBackend;
       if (requestedModelId.startsWith('kora:')) {
         const candidate = requestedModelId.slice(5) as ImageBackendMode;
-        if (['sd', 'nightmare', 'comfyui', 'forge', 'novelai', 'openrouter', 'custom_api'].includes(candidate)) {
+        if (['sd', 'comfyui', 'forge', 'novelai', 'openrouter', 'custom_api'].includes(candidate)) {
           targetBackend = candidate;
         }
       }
@@ -844,7 +836,7 @@ export function createLaylaHostBridge(
             seed: result.seed,
             scheduler: null,
             denoise_strength: nextDenoise,
-            use_gpu: targetBackend === 'nightmare',
+            use_gpu: targetBackend === 'sd',
             show_preview: Boolean(data.show_preview),
             upscale: false,
           },
@@ -974,7 +966,7 @@ export function createLaylaHostBridge(
         }
 
         case 'unload_model': {
-          await unloadAllLocalLlm({ includeNightmare: true });
+          await unloadAllLocalLlm();
           postEvent('on_unload_model_response', null, jobId);
           return;
         }
@@ -1746,7 +1738,7 @@ export function createLaylaHostBridge(
           }
           if (
             typeof dataObj.imageBackend === 'string' &&
-            ['sd', 'nightmare', 'comfyui', 'forge', 'openrouter', 'novelai', 'custom_api'].includes(
+            ['sd', 'comfyui', 'forge', 'openrouter', 'novelai', 'custom_api'].includes(
               dataObj.imageBackend
             )
           ) {
@@ -1787,7 +1779,7 @@ export function createLaylaHostBridge(
           const itemId = `layla-gal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
           const rawBackend =
             typeof dataObj.backend === 'string' &&
-            ['sd', 'nightmare', 'comfyui', 'forge', 'openrouter', 'novelai', 'custom_api'].includes(
+            ['sd', 'comfyui', 'forge', 'openrouter', 'novelai', 'custom_api'].includes(
               dataObj.backend
             )
               ? (dataObj.backend as ImageBackendMode)
@@ -1810,7 +1802,7 @@ export function createLaylaHostBridge(
               seed: typeof dataObj.seed === 'number' ? dataObj.seed : -1,
               model: typeof dataObj.model === 'string' ? dataObj.model : s.sdModelName || rawBackend,
               backend: rawBackend,
-              source: rawBackend === 'nightmare' ? 'nightmare' : 'webui',
+              source: 'webui',
               createdAt: new Date().toISOString(),
             },
             { force: true }

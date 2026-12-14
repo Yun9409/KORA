@@ -151,19 +151,6 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     createdAt: 'builtin',
   },
   {
-    id: 'pack-nightmare',
-    name: '이미지 생성',
-    subtitle: '기기 내 그림 생성 (Nightmare)',
-    version: '1.6.358',
-    author: 'Nightmare',
-    kind: 'builtin_nightmare',
-    icon: 'sparkles',
-    accent: '#EC4899',
-    mounted: true,
-    builtin: true,
-    createdAt: 'builtin',
-  },
-  {
     id: 'pack-ltm',
     name: '기억',
     subtitle: '대화 속 핵심 기억 관리',
@@ -232,7 +219,6 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
 
 const LEGACY_BUILTIN_ORDER = [
   'pack-risu',
-  'pack-nightmare',
   'pack-webui',
   'pack-image',
   'pack-workshop',
@@ -244,6 +230,7 @@ const LEGACY_BUILTIN_ORDER = [
 ];
 
 const REMOVED_BUILTIN_MINIAPP_IDS = new Set<string>([
+  'pack-nightmare',
   'pack-layla-sd',
   'pack-layla-upscaler',
   'pack-layla-tags-manager',
@@ -264,7 +251,10 @@ export async function purgeRemovedBuiltinMiniAppsFromIdb(): Promise<void> {
 
 function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
   const cleanedSaved = savedList.filter(
-    (item) => item?.id && !REMOVED_BUILTIN_MINIAPP_IDS.has(item.id)
+    (item) =>
+      item?.id &&
+      !REMOVED_BUILTIN_MINIAPP_IDS.has(item.id) &&
+      (item.kind as string) !== 'builtin_nightmare'
   );
   const savedBuiltins = cleanedSaved.filter((item) =>
     BUILTIN_CARTRIDGES.some((b) => b.id === item?.id)
@@ -335,9 +325,9 @@ function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
         }
       }
       if (b.id === 'pack-sd-studio') {
-        const nmIdx = merged.findIndex((m) => m.id === 'pack-nightmare');
-        if (nmIdx >= 0) {
-          merged.splice(nmIdx, 0, { ...b });
+        const imgIdx = merged.findIndex((m) => m.id === 'pack-image');
+        if (imgIdx >= 0) {
+          merged.splice(imgIdx + 1, 0, { ...b });
           continue;
         }
       }

@@ -167,16 +167,13 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   customLlmApiPresets: [],
   rememberTokens: true,
 
-  // Image Generation Studio (Layla SD / Local Dream, Nightmare NPU, ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API)
+  // Image Generation Studio (SD Studio, ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API)
   imageBackend: 'sd',
   activeLoras: [],
 
   sdBaseUrl: 'http://127.0.0.1:8081',
   sdModelName: '',
   sdStudio: DEFAULT_SD_STUDIO_SETTINGS,
-  nightmareBaseUrl: 'http://127.0.0.1:8820',
-  nightmareModelName: '',
-  nightmareFlow: 'current',
   openRouterImageBaseUrl: 'https://openrouter.ai/api/v1',
   openRouterImageModel: 'google/gemini-nano-banana-2.1',
   novelAiBaseUrl: 'https://image.novelai.net',
@@ -200,7 +197,6 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   customImageApiProtocol: 'openai_images',
   customImageExtraHeadersJson: '',
   sdAccessToken: '',
-  nightmareAccessToken: '',
   imageAccessToken: '',
   novelAiAccessToken: '',
   forgeAccessToken: '',

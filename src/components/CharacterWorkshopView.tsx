@@ -370,7 +370,6 @@ function normalizeGeneratedCharacterDraft(
 
 const WORKSHOP_BACKEND_LABELS: Record<EngineSettings['imageBackend'], string> = {
   sd: '로컬 이미지 (SD)',
-  nightmare: 'Nightmare',
   comfyui: 'ComfyUI',
   forge: 'WebUI Forge Neo',
   openrouter: 'OpenRouter',
@@ -3056,11 +3055,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       if (controller.signal.aborted) return;
 
       const resolvedSource =
-        res.backend === 'nightmare'
-          ? ('nightmare' as const)
-          : res.backend === 'comfyui' || res.backend === 'forge' || res.backend === 'sd'
-            ? ('webui' as const)
-            : ('chat' as const);
+        res.backend === 'comfyui' || res.backend === 'forge' || res.backend === 'sd'
+          ? ('webui' as const)
+          : ('chat' as const);
 
       const item: GeneratedImageItem = {
         id: `workshop-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

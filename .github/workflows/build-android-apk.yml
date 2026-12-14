@@ -454,53 +454,6 @@ jobs:
           VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
           WEB_SHA="${GITHUB_SHA}"
           WEB_SHORT=$(echo "${GITHUB_SHA}" | cut -c1-7)
-          # Auto-resolve latest Nightmare Mobile upstream release INCLUDING alpha/pre-releases (requiring an .apk asset)
-          eval "$(node -e '
-            (async () => {
-              let tag = "v1.6.364";
-              let apkUrl = "";
-              let prerelease = false;
-              const headers = { Accept: "application/vnd.github+json", "User-Agent": "KoraStudio-CI" };
-              if (process.env.GH_TOKEN) headers.Authorization = `Bearer ${process.env.GH_TOKEN}`;
-              try {
-                const res = await fetch("https://api.github.com/repos/AbrahamPaulJ/nightmare-mobile/releases?per_page=30", { headers });
-                if (res.ok) {
-                  const list = await res.json();
-                  const candidates = (Array.isArray(list) ? list : [])
-                    .filter((r) => r && !r.draft && Array.isArray(r.assets))
-                    .map((r) => {
-                      const apk = r.assets.find((a) => typeof a?.name === "string" && a.name.toLowerCase().endsWith(".apk") && a.browser_download_url);
-                      return apk ? { r, apk, ts: Date.parse(r.published_at || r.created_at || "") || 0 } : null;
-                    })
-                    .filter(Boolean)
-                    .sort((a, b) => b.ts - a.ts);
-                  if (candidates.length > 0) {
-                    tag = String(candidates[0].r.tag_name || tag).trim();
-                    apkUrl = candidates[0].apk.browser_download_url;
-                    prerelease = Boolean(candidates[0].r.prerelease);
-                  }
-                }
-              } catch (_) {}
-              if (!apkUrl) {
-                try {
-                  const res = await fetch("https://api.github.com/repos/AbrahamPaulJ/nightmare-mobile/releases/latest", { headers });
-                  if (res.ok) {
-                    const data = await res.json();
-                    if (data.tag_name) tag = String(data.tag_name).trim();
-                    prerelease = Boolean(data.prerelease);
-                    const asset = (data.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
-                    if (asset && asset.browser_download_url) apkUrl = asset.browser_download_url;
-                  }
-                } catch (_) {}
-              }
-              const ver = tag.replace(/^v/i, "");
-              if (!apkUrl) apkUrl = `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${tag}/nightmare-${ver}.apk`;
-              console.log(`NIGHTMARE_TAG=${JSON.stringify(tag)}`);
-              console.log(`NIGHTMARE_VER=${JSON.stringify(ver)}`);
-              console.log(`NIGHTMARE_APK_URL=${JSON.stringify(apkUrl)}`);
-              console.log(`NIGHTMARE_PRERELEASE=${JSON.stringify(prerelease ? "true" : "false")}`);
-            })();
-          ')"
           LATEST_LITERT=$(python3 - << 'PYEOF'
           import urllib.request, xml.etree.ElementTree as ET, zipfile, io, struct
           base = "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android"
@@ -531,18 +484,12 @@ jobs:
           )
           LITERT_VER="${LATEST_LITERT:-0.20.1}"
           {
-            echo "NIGHTMARE_TAG=${NIGHTMARE_TAG}"
-            echo "NIGHTMARE_VER=${NIGHTMARE_VER}"
-            echo "NIGHTMARE_APK_URL=${NIGHTMARE_APK_URL}"
-            echo "NIGHTMARE_PRERELEASE=${NIGHTMARE_PRERELEASE}"
             echo "LITERT_VER=${LITERT_VER}"
           } >> /tmp/kora-versions.env
-          echo "Resolved latest Nightmare Mobile release: ${NIGHTMARE_TAG} (prerelease=${NIGHTMARE_PRERELEASE}, ${NIGHTMARE_APK_URL})"
           echo "Resolved latest Java-25-compatible litertlm-android (incl. alpha/rc): ${LITERT_VER}"
           RPG_BRIDGE_VER=$(grep -oE "BRIDGE_BUILD_TAG = '[^']+'" public/kora-rpgmaker-bridge.js | head -n 1 | sed -E "s/.*'([^']+)'/\1/")
           VERSION_CODE="$VERSION_CODE" VERSION_NAME="$VERSION_NAME" WEB_SHA="$WEB_SHA" WEB_SHORT="$WEB_SHORT" \
           RPG_BRIDGE_VER="${RPG_BRIDGE_VER:-}" \
-          NIGHTMARE_TAG="${NIGHTMARE_TAG:-v1.6.364}" NIGHTMARE_VER="${NIGHTMARE_VER:-1.6.364}" NIGHTMARE_PRERELEASE="${NIGHTMARE_PRERELEASE:-false}" \
           LITERT_VER="$LITERT_VER" \
           LLAMA_SHA="${LLAMA_SHA:-}" LLAMA_SHORT="${LLAMA_SHORT:-}" LLAMA_DATE="${LLAMA_DATE:-}" \
           RISU_BRANCH="${RISU_BRANCH:-main}" RISU_SHA="${RISU_SHA:-}" RISU_SHORT="${RISU_SHORT:-}" RISU_DATE="${RISU_DATE:-}" \
@@ -581,11 +528,6 @@ jobs:
                 },
                 liteRtLm: {
                   version: process.env.LITERT_VER
-                },
-                nightmare: {
-                  tag: process.env.NIGHTMARE_TAG || "",
-                  version: process.env.NIGHTMARE_VER,
-                  prerelease: process.env.NIGHTMARE_PRERELEASE === "true"
                 }
               };
               fs.writeFileSync("dist/kora-components.json", JSON.stringify(manifest, null, 2));
@@ -626,15 +568,6 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Embed Nightmare Mobile native library (:nightmare, Korean UI & CSV)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          source /tmp/kora-versions.env || true
-          NIGHTMARE_TAG="${NIGHTMARE_TAG:-latest}" NIGHTMARE_APK_URL="${NIGHTMARE_APK_URL:-}" node scripts/embed-nightmare.mjs
-          rm -rf /tmp/kora-nightmare-stage || true
-          df -h /
-
       - name: Build Signed APK (Persistent Keystore & Latest Compatible LiteRT-LM)
         working-directory: android
         env:
@@ -664,14 +597,10 @@ jobs:
             -PkoraVersionName="$VERSION_NAME"
           rm -f /tmp/kora-release.p12
 
-      - name: Verify embedded ARM64 native LLM, Nightmare NPU engines & RisuAI inside APK
+      - name: Verify embedded ARM64 native LLM & RisuAI inside APK
         run: |
-          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -E "libllama_server\.so|libggml.*\.so|libstable_diffusion_core\.so|libnmjs\.so|libnmqnn\.so|assets/ditlibs/|assets/tags/danbooru_ko\.csv|assets/kora_ime_bridge(64)?\.exe|litert|assets/public/risu/index\.html"
+          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -E "libllama_server\.so|libggml.*\.so|assets/kora_ime_bridge(64)?\.exe|litert|assets/public/risu/index\.html"
           test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libllama_server.so") -ge 1
-          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libstable_diffusion_core.so") -ge 1
-          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libnmjs.so") -ge 1
-          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libnmqnn.so") -ge 1
-          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "assets/tags/danbooru_ko.csv") -ge 1
           test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "assets/kora_ime_bridge64.exe") -ge 1
           test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "assets/kora_ime_bridge.exe") -ge 1
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)

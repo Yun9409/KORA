@@ -79,7 +79,6 @@ import {
 import {
   isNativeAndroidApp,
   KoraOnDevice,
-  type EmbeddedNightmareModelInfo,
   type OnDeviceEngineStatus,
   type SdVaultFileEntry,
 } from '../utils/nativeBridge';
@@ -93,7 +92,7 @@ import {
   getSelectedSdModelConfig,
   isExcludedImageModelPath,
   normalizeModelMatchKey,
-  pickSdFileWithVaultFallback,
+  pickSdFilesWithVaultFallback,
   resolveSdStudioSettings,
   stripModelFileExtension,
   syncSdModelsRegistry,
@@ -353,7 +352,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [fetchedSchedulersByBackend, setFetchedSchedulersByBackend] = useState<
     Record<string, string[]>
   >({});
-  const [fetchedNightmareFlows, setFetchedNightmareFlows] = useState<string[]>([]);
   const [reloadingLocal, setReloadingLocal] = useState(false);
   const [apiNotice, setApiNotice] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -384,7 +382,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [sdEditingModel, setSdEditingModel] = useState<SdModelConfig | null>(null);
   const [sdEditingIsNew, setSdEditingIsNew] = useState(false);
   const [sdGalleryItems, setSdGalleryItems] = useState<GeneratedImageItem[]>([]);
-  const [sdNightmareModels, setSdNightmareModels] = useState<EmbeddedNightmareModelInfo[]>([]);
   const [sdVaultFiles, setSdVaultFiles] = useState<SdVaultFileEntry[]>([]);
   const [showSdServerAdvanced, setShowSdServerAdvanced] = useState(false);
   const [sdLoadingCatalog, setSdLoadingCatalog] = useState(false);
@@ -655,12 +652,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           }
         })
         .catch(() => {});
-      KoraOnDevice.getNightmareStatus()
-        .then((st) => {
-          if (!active) return;
-          setSdNightmareModels(st.installedModels || []);
-        })
-        .catch(() => {});
     }
     return () => {
       active = false;
@@ -758,7 +749,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     if (!isNative || unloadingRam) return;
     setUnloadingRam(true);
     try {
-      await unloadAllLocalLlm({ includeNightmare: false });
+      await unloadAllLocalLlm();
       const s = await KoraOnDevice.getEngineStatus().catch(() => null);
       if (s) {
         setEngineStatus(s);
@@ -3165,7 +3156,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             (
               {
                 sd: '기본 툴: 로컬 이미지 (SD)',
-                nightmare: '기본 툴: Nightmare',
                 comfyui: '기본 툴: ComfyUI',
                 forge: '기본 툴: WebUI Forge Neo',
                 openrouter: '기본 툴: OpenRouter',
@@ -3201,11 +3191,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       id: 'sd',
                       label: '로컬 이미지 (SD)',
                       desc: '온디바이스 · SDAPI',
-                    },
-                    {
-                      id: 'nightmare',
-                      label: 'Nightmare',
-                      desc: '로컬 생성 · 노드 그래프',
                     },
                     {
                       id: 'comfyui',
@@ -3304,13 +3289,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </div>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                온디바이스 이미지 생성 엔진을 사용합니다. 미응답 시 공유 모델 엔진으로 자동 전환됩니다.
+                로컬 SDAPI 서버 및 원격 SD API 모델을 사용해 이미지를 생성합니다.
               </p>
-              {settings.sdStudio?.sharedPaths?.shareNightmarePaths && (
-                <div className="text-[10.5px] text-emerald-600 dark:text-emerald-300 font-medium">
-                  공유 모델·VAE·LoRA 보관함 경로 활성화됨
-                </div>
-              )}
               {showSdServerAdvanced && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                   <input
@@ -3449,17 +3429,36 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             if (sdPickingLora) return;
                             setSdPickingLora(true);
                             try {
-                              const picked = await pickSdFileWithVaultFallback('loras');
-                              if (!picked) return;
+                              const pickedList = await pickSdFilesWithVaultFallback('loras');
+                              if (!pickedList.length) return;
                               const parsedW = Number(sdLoraWeight);
-                              const item: ActiveLoraItem = {
-                                id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-                                name: stripModelFileExtension(picked.name),
-                                filePath: picked.path,
-                                weight: Number.isFinite(parsedW) ? parsedW : 1,
-                                enabled: true,
-                              };
-                              const nextLoras = [...(settings.activeLoras || []), item];
+                              const defaultWeight = Number.isFinite(parsedW) ? parsedW : 1;
+                              const existing = [...(settings.activeLoras || [])];
+                              const nextLoras = [...existing];
+                              pickedList.forEach((picked, index) => {
+                                const strippedName = stripModelFileExtension(picked.name);
+                                const existingIdx = nextLoras.findIndex(
+                                  (item) =>
+                                    (item.filePath && item.filePath === picked.path) ||
+                                    item.name === strippedName
+                                );
+                                if (existingIdx >= 0) {
+                                  nextLoras[existingIdx] = {
+                                    ...nextLoras[existingIdx],
+                                    name: strippedName,
+                                    filePath: picked.path,
+                                    enabled: true,
+                                  };
+                                } else {
+                                  nextLoras.push({
+                                    id: `sd-lora-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 5)}`,
+                                    name: strippedName,
+                                    filePath: picked.path,
+                                    weight: defaultWeight,
+                                    enabled: true,
+                                  });
+                                }
+                              });
                               onUpdateSettings({ activeLoras: nextLoras });
                               syncSdModelsRegistry(sdStudio.models, nextLoras);
                               setSdLoraInput('');
@@ -3482,7 +3481,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           ) : (
                             <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
                           )}
-                          {sdPickingLora ? '복사 중…' : '파일 선택'}
+                          {sdPickingLora ? '복사 중…' : '파일 선택 (다중)'}
                         </button>
                         <input
                           type="text"
@@ -3530,62 +3529,88 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     )}
                     {(settings.activeLoras || []).length > 0 && (
                       <div className="space-y-1.5">
-                        {(settings.activeLoras || []).map((lora, idx) => (
-                          <div
-                            key={lora.id}
-                            className="flex items-center gap-2 rounded-lg bg-slate-900/[0.04] dark:bg-white/[0.04] px-2.5 py-1.5"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={lora.enabled !== false}
-                              onChange={(e) => {
-                                const nextLoras = [...(settings.activeLoras || [])];
-                                nextLoras[idx] = { ...lora, enabled: e.target.checked };
-                                onUpdateSettings({ activeLoras: nextLoras });
-                                syncSdModelsRegistry(sdStudio.models, nextLoras);
-                              }}
-                              className="accent-[#3B9EFF]"
-                            />
-                            <span className="flex-1 min-w-0 text-xs font-mono truncate text-slate-800 dark:text-slate-100">
-                              {lora.name}
-                            </span>
-                            <NumericInput
-                              value={lora.weight}
-                              allowFloat
-                              fallbackOnEmpty={1}
-                              onChange={(v) => {
-                                const nextLoras = [...(settings.activeLoras || [])];
-                                nextLoras[idx] = {
-                                  ...lora,
-                                  weight: v,
-                                };
-                                onUpdateSettings({ activeLoras: nextLoras });
-                                syncSdModelsRegistry(sdStudio.models, nextLoras);
-                              }}
-                              ariaLabel={`${lora.name} 가중치`}
-                              className="kora-input w-16 h-7 px-1.5 rounded-lg text-[11px] font-mono text-right text-slate-900 dark:text-white"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const nextLoras = (settings.activeLoras || []).filter(
-                                  (_, i) => i !== idx
-                                );
-                                onUpdateSettings({ activeLoras: nextLoras });
-                                syncSdModelsRegistry(sdStudio.models, nextLoras);
-                                void cleanupUnusedSdVaultFiles(
-                                  [lora.filePath || lora.name],
-                                  sdStudio.models,
-                                  nextLoras
-                                );
-                              }}
-                              className="text-slate-400 hover:text-rose-500 p-1"
-                              aria-label={`${lora.name} 제거`}
+                        {(settings.activeLoras || []).map((lora, idx) => {
+                          const isEnabled = lora.enabled !== false;
+                          return (
+                            <div
+                              key={lora.id}
+                              className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors ${
+                                isEnabled
+                                  ? 'bg-[#3B9EFF]/10 dark:bg-[#3B9EFF]/15 border border-[#3B9EFF]/30'
+                                  : 'bg-slate-900/[0.04] dark:bg-white/[0.04] border border-transparent opacity-75'
+                              }`}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ))}
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isEnabled}
+                                aria-label={`${lora.name} ${isEnabled ? '끄기' : '켜기'}`}
+                                onClick={() => {
+                                  const nextLoras = [...(settings.activeLoras || [])];
+                                  nextLoras[idx] = { ...lora, enabled: !isEnabled };
+                                  onUpdateSettings({ activeLoras: nextLoras });
+                                  syncSdModelsRegistry(sdStudio.models, nextLoras);
+                                }}
+                                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                                  isEnabled ? 'bg-[#3B9EFF]' : 'bg-slate-300 dark:bg-slate-600'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                                    isEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                                  }`}
+                                />
+                              </button>
+                              <span className="flex-1 min-w-0 text-xs font-mono truncate text-slate-800 dark:text-slate-100">
+                                {lora.name}
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                                  isEnabled
+                                    ? 'bg-[#3B9EFF]/20 text-[#0B6CD9] dark:text-[#7CC4FF]'
+                                    : 'bg-slate-200/80 dark:bg-white/10 text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {isEnabled ? 'ON' : 'OFF'}
+                              </span>
+                              <NumericInput
+                                value={lora.weight}
+                                allowFloat
+                                fallbackOnEmpty={1}
+                                onChange={(v) => {
+                                  const nextLoras = [...(settings.activeLoras || [])];
+                                  nextLoras[idx] = {
+                                    ...lora,
+                                    weight: v,
+                                  };
+                                  onUpdateSettings({ activeLoras: nextLoras });
+                                  syncSdModelsRegistry(sdStudio.models, nextLoras);
+                                }}
+                                ariaLabel={`${lora.name} 가중치`}
+                                className="kora-input w-16 h-7 px-1.5 rounded-lg text-[11px] font-mono text-right text-slate-900 dark:text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextLoras = (settings.activeLoras || []).filter(
+                                    (_, i) => i !== idx
+                                  );
+                                  onUpdateSettings({ activeLoras: nextLoras });
+                                  syncSdModelsRegistry(sdStudio.models, nextLoras);
+                                  void cleanupUnusedSdVaultFiles(
+                                    [lora.filePath || lora.name],
+                                    sdStudio.models,
+                                    nextLoras
+                                  );
+                                }}
+                                className="text-slate-400 hover:text-rose-500 p-1"
+                                aria-label={`${lora.name} 제거`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -3628,103 +3653,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onCursorAdvance={setImgPromptCursorPos}
                       onInteract={markImgPromptDropdownInteraction}
                       onClose={() => setImgPromptFocusField(null)}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Nightmare Connection */}
-            <div className="p-3.5 rounded-xl border border-violet-500/30 bg-violet-500/5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Nightmare
-                </label>
-                <span className="text-[11px] font-mono text-violet-500 dark:text-violet-400">
-                  자동 연결
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                기본 내장 연결 · 외부 LAN Nightmare 사용 시에만 입력하세요.
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  inputMode="url"
-                  value={settings.nightmareBaseUrl}
-                  onChange={(e) => onUpdateSettings({ nightmareBaseUrl: e.target.value })}
-                  placeholder="127.0.0.1:8820"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  className={numInputClass}
-                />
-                <input
-                  type={showImageTokens ? 'text' : 'password'}
-                  value={settings.nightmareAccessToken}
-                  onChange={(e) => onUpdateSettings({ nightmareAccessToken: e.target.value })}
-                  onInput={(e) => onUpdateSettings({ nightmareAccessToken: e.currentTarget.value })}
-                  placeholder="원격 연결 시에만 입력 (선택)"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className={numInputClass}
-                />
-              </div>
-              {settings.imageBackend === 'nightmare' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                  <div className="space-y-1">
-                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">
-                      Nightmare 워크플로우 (Flow)
-                    </label>
-                    <select
-                      value={settings.nightmareFlow || 'current'}
-                      onChange={(e) => onUpdateSettings({ nightmareFlow: e.target.value })}
-                      className={numInputClass}
-                    >
-                      <option value="current">current (마지막 사용 워크플로우)</option>
-                      <option value="txt2img">txt2img (표준 파라미터)</option>
-                      {fetchedNightmareFlows
-                        .filter((f) => f && f !== 'current' && f !== 'txt2img')
-                        .map((f) => (
-                          <option key={f} value={f}>
-                            {f}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">
-                      Nightmare 모델 지정 (선택 · txt2img용)
-                    </label>
-                    {(fetchedImageModelsByBackend.nightmare || []).length > 0 && (
-                      <select
-                        value={
-                          (fetchedImageModelsByBackend.nightmare || []).includes(settings.nightmareModelName)
-                            ? settings.nightmareModelName
-                            : '__custom__'
-                        }
-                        onChange={(e) => {
-                          if (e.target.value !== '__custom__') {
-                            onUpdateSettings({ nightmareModelName: e.target.value });
-                          }
-                        }}
-                        className={numInputClass}
-                        aria-label="Nightmare 모델 목록 선택"
-                      >
-                        <option value="__custom__">직접 입력 ({settings.nightmareModelName || '현재 모델'})</option>
-                        {(fetchedImageModelsByBackend.nightmare || []).map((id) => (
-                          <option key={id} value={id}>
-                            {id}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    <input
-                      type="text"
-                      value={settings.nightmareModelName}
-                      onChange={(e) => onUpdateSettings({ nightmareModelName: e.target.value })}
-                      placeholder="비워두면 Nightmare 현재 모델 사용"
-                      className={numInputClass}
                     />
                   </div>
                 </div>
@@ -4628,9 +4556,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       ...prev,
                       [settings.imageBackend]: res.schedulers!,
                     }));
-                  }
-                  if (res.flows && res.flows.length > 0) {
-                    setFetchedNightmareFlows(res.flows);
                   }
                   if (res.ok) setImageApiNotice(`${res.message} (${res.latencyMs}ms)`);
                   else setImageApiError(res.message);
@@ -6709,7 +6634,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           initialShowAddModal={sdPickerAdd}
           models={sdStudio.models}
           serverModels={fetchedImageModelsByBackend.sd || []}
-          nightmareModels={sdNightmareModels}
           vaultFiles={sdVaultFiles}
           apiBodyTemplatePresets={sdStudio.apiBodyTemplatePresets}
           onUpdateApiBodyTemplatePresets={(nextPresets) =>
@@ -6738,7 +6662,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               ? sdStudio.models.map((m) => (m.id === cleaned.id ? cleaned : m))
               : [cleaned, ...sdStudio.models];
             const checkpointOrName =
-              cleaned.nightmareModelId ||
               cleaned.apiModelName ||
               cleaned.checkpointPath ||
               cleaned.diffusionModelPath ||
@@ -6795,7 +6718,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               ...(shouldSyncName
                 ? {
                     sdModelName:
-                      updated.nightmareModelId ||
                       updated.apiModelName ||
                       updated.checkpointPath ||
                       updated.diffusionModelPath ||

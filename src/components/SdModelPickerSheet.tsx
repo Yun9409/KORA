@@ -7,7 +7,6 @@ import {
   Eye,
   EyeOff,
   FolderOpen,
-  FolderSync,
   Image as ImageIcon,
   Loader2,
   Plus,
@@ -30,11 +29,7 @@ import type {
   SdModelRuntimeTag,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
-import type {
-  EmbeddedNightmareModelInfo,
-  EmbeddedNightmareSharedFile,
-  SdVaultFileEntry,
-} from '../utils/nativeBridge';
+import type { SdVaultFileEntry } from '../utils/nativeBridge';
 import { validateSdApiBodyTemplate } from '../utils/imageBackends';
 import {
   autoPairFamilyEncodersAndVae,
@@ -58,8 +53,6 @@ interface SdModelPickerSheetProps {
   initialShowAddModal?: boolean;
   models: SdModelConfig[];
   serverModels: string[];
-  nightmareModels?: EmbeddedNightmareModelInfo[];
-  nightmareSharedFiles?: EmbeddedNightmareSharedFile[];
   vaultFiles?: SdVaultFileEntry[];
   apiBodyTemplatePresets?: SdApiBodyTemplatePreset[];
   onUpdateApiBodyTemplatePresets?: (next: SdApiBodyTemplatePreset[]) => void;
@@ -82,8 +75,6 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   initialShowAddModal = false,
   models,
   serverModels,
-  nightmareModels = [],
-  nightmareSharedFiles = [],
   vaultFiles = [],
   apiBodyTemplatePresets,
   onUpdateApiBodyTemplatePresets,
@@ -171,44 +162,15 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
     }
   }, [open, initialShowAddModal]);
 
-  // Merge user-registered models + server checkpoints + Nightmare model list (name/id only)
+  // Merge user-registered models + server checkpoints
   const mergedModels = useMemo(() => {
     const out: SdModelConfig[] = [...models];
     const knownKeys = new Set<string>();
     for (const m of out) {
-      [m.name, m.nightmareModelId, m.checkpointPath, m.diffusionModelPath]
+      [m.name, m.checkpointPath, m.diffusionModelPath]
         .map((v) => normalizeModelMatchKey(v) || (v ? v.trim().toLowerCase() : ''))
         .filter(Boolean)
         .forEach((k) => knownKeys.add(k));
-    }
-
-    for (const nm of nightmareModels) {
-      const rawId = (nm.id || '').trim();
-      const rawLabel = (nm.label || rawId).trim();
-      if (!rawId && !rawLabel) continue;
-      const keyLabel = normalizeModelMatchKey(rawLabel) || rawLabel.toLowerCase();
-      const keyId = normalizeModelMatchKey(rawId) || rawId.toLowerCase();
-      if ((keyLabel && knownKeys.has(keyLabel)) || (keyId && knownKeys.has(keyId))) continue;
-      if (keyLabel) knownKeys.add(keyLabel);
-      if (keyId) knownKeys.add(keyId);
-      const isDitFamily = isDitModelCandidate({
-        name: `${rawLabel} ${nm.family || ''}`,
-      });
-      out.push(
-        createSdModelConfig({
-          id: `nm-model-${rawId || keyLabel}`,
-          name: rawLabel,
-          nightmareModelId: rawId || rawLabel,
-          kind: isDitFamily ? 'dit' : 'checkpoint',
-          tags: [
-            ...(nm.family ? [nm.family.toLowerCase()] : []),
-            ...(isDitFamily ? ['dit', 'q4_0'] : ['sdcpp']),
-          ],
-          runtimeTags: ['downloaded', 'npu'],
-          downloaded: true,
-          isNightmareShared: true,
-        })
-      );
     }
 
     for (const srv of serverModels) {
@@ -231,7 +193,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
     }
 
     return out;
-  }, [models, nightmareModels, serverModels]);
+  }, [models, serverModels]);
 
   const allAvailableTags = useMemo(() => {
     const counts = new Map<string, { label: string; count: number }>();
@@ -279,13 +241,11 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
 
   const isModelSelected = (m: SdModelConfig) => {
     if (selectedModelId && m.id === selectedModelId) return true;
-    const selKey = normalizeModelMatchKey(selectedModelName) || selectedModelName.trim().toLowerCase();
+    const safeSel = (selectedModelName || '').trim();
+    const selKey = normalizeModelMatchKey(safeSel) || safeSel.toLowerCase();
     if (!selKey) return false;
     const mNameKey = normalizeModelMatchKey(m.name) || m.name.trim().toLowerCase();
-    const mNmKey = m.nightmareModelId
-      ? normalizeModelMatchKey(m.nightmareModelId) || m.nightmareModelId.trim().toLowerCase()
-      : '';
-    return mNameKey === selKey || (Boolean(mNmKey) && mNmKey === selKey);
+    return mNameKey === selKey;
   };
 
   const handleOpenAddForm = () => {
@@ -614,7 +574,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                   표시할 SD 모델이 없습니다
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  [+ 모델 추가]로 DiT(q4_0 자동) 또는 Checkpoint 모델을 등록하거나 서버 목록을 새로고침하세요.
+                  [+ 모델 추가]로 DiT(기본 weightType: q4_0) 또는 Checkpoint 모델을 등록하거나 서버 목록을 새로고침하세요.
                 </p>
               </div>
               <button
@@ -700,13 +660,6 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                           title="원격/미설치"
                         >
                           <Download className="w-3.5 h-3.5" />
-                        </span>
-                      )}
-
-                      {m.isNightmareShared && (
-                        <span className="px-1.5 py-0.5 rounded-md bg-violet-600/85 text-[9.5px] font-semibold text-white flex items-center gap-0.5 shadow">
-                          <FolderSync className="w-2.5 h-2.5" />
-                          공유
                         </span>
                       )}
                     </div>
@@ -827,7 +780,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                     className="kora-input w-full h-9 px-2.5 rounded-xl text-xs text-slate-900 dark:text-white"
                   />
                   <p className="text-[11px] text-violet-600 dark:text-violet-300">
-                    계열 태그와 <span className="font-mono font-semibold">q4_0</span> 양자화가 자동 지정되며, 보관함의 같은 계열 인코더·VAE가 자동으로 짝 맞춰 연결됩니다.
+                    DiT 등록 시 런타임 로드 정밀도(weightType)가 기본 <span className="font-mono font-semibold">q4_0</span>으로 지정되며, 보관함의 같은 계열 인코더·VAE가 자동 연결됩니다. (원본 모델 파일을 직접 변환·재양자화하지 않으며, 연결된 SD 엔진이 지원할 때 로드 시 적용됩니다.)
                   </p>
                 </div>
               )}
@@ -955,34 +908,39 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        양자화 (Weight type)
-                      </label>
-                      <ViewportSelect
-                        ariaLabel="양자화 (Weight type)"
-                        value={addWeightType}
-                        options={SD_WEIGHT_TYPE_PILLS.map((wt) => ({
-                          value: wt,
-                          label: wt === 'default' ? '기본값' : wt,
-                        }))}
-                        onChange={setAddWeightType}
-                        className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
-                      />
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          런타임 로드 정밀도 (Weight type)
+                        </label>
+                        <ViewportSelect
+                          ariaLabel="런타임 로드 정밀도 (Weight type)"
+                          value={addWeightType}
+                          options={SD_WEIGHT_TYPE_PILLS.map((wt) => ({
+                            value: wt,
+                            label: wt === 'default' ? '기본값' : wt,
+                          }))}
+                          onChange={setAddWeightType}
+                          className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          태그 (쉼표 구분)
+                        </label>
+                        <input
+                          type="text"
+                          value={addTagsText}
+                          onChange={(e) => setAddTagsText(e.target.value)}
+                          placeholder={addKind === 'dit' ? 'safetensor, fp8' : 'anime, sdxl'}
+                          className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        태그 (쉼표 구분)
-                      </label>
-                      <input
-                        type="text"
-                        value={addTagsText}
-                        onChange={(e) => setAddTagsText(e.target.value)}
-                        placeholder={addKind === 'dit' ? 'safetensor, fp8' : 'anime, sdxl'}
-                        className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
-                      />
-                    </div>
+                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                      ※ 파일 자체를 재양자화하지 않고, 연결된 SD 엔진(sd.cpp 등)에 로드 옵션으로 전달됩니다.
+                    </p>
                   </div>
                 </>
               ) : (

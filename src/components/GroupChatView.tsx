@@ -2875,7 +2875,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
           setGalleryPickerOpen(false);
         }}
         title="비전 첨부 이미지 선택"
-        subtitle="Nightmare · WebUI 저장 이미지를 그룹 채팅에 첨부합니다"
+        subtitle="SD · WebUI 저장 이미지를 그룹 채팅에 첨부합니다"
         currentImageUrl={pendingImage || undefined}
         settings={settings}
       />

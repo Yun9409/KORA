@@ -54,7 +54,6 @@ export interface CleanupMemoryResult extends DeviceHardwareMetrics {
 export interface OnDeviceEngineStatus {
   hasLlamaBinary: boolean;
   hasLiteRtEngine: boolean;
-  hasNightmareEmbedded?: boolean;
   llamaBinaryPath: string;
   nativeLibDir: string;
   hasAllFilesAccess: boolean;
@@ -473,36 +472,6 @@ export interface WebOtaUpdateResult {
   message?: string;
 }
 
-export interface EmbeddedNightmareModelInfo {
-  id: string;
-  label: string;
-  family: string;
-  path?: string;
-}
-
-export interface EmbeddedNightmareSharedFile {
-  name: string;
-  path: string;
-  kind: 'model' | 'vae' | 'lora' | 'encoder';
-  sizeBytes?: number;
-}
-
-export interface EmbeddedNightmareStatus {
-  embedded: boolean;
-  version: string;
-  running: boolean;
-  baseUrl: string;
-  token: string;
-  activeModelId: string;
-  installedCount: number;
-  installedModels: EmbeddedNightmareModelInfo[];
-  koreanTagCount: number;
-  modelsRoot?: string;
-  vaeDir?: string;
-  lorasDir?: string;
-  sharedModelFiles?: EmbeddedNightmareSharedFile[];
-}
-
 export interface PcRuntimeStatus {
   installed: boolean;
   packageName: string;
@@ -568,7 +537,10 @@ export interface KoraOnDevicePlugin {
     hasAllFilesAccess: boolean;
   }>;
   pickModelFile(options?: { strictModelExt?: boolean }): Promise<PickedLocalFile>;
-  pickSdModelFile(options?: { category?: SdVaultCategory }): Promise<PickedSdVaultFile>;
+  pickSdModelFile(options?: {
+    category?: SdVaultCategory;
+    multiple?: boolean;
+  }): Promise<PickedSdVaultFile & { files?: PickedSdVaultFile[] }>;
   deleteSdVaultFile(options: { filePath: string }): Promise<{
     ok: boolean;
     deleted: boolean;
@@ -588,7 +560,6 @@ export interface KoraOnDevicePlugin {
   startLlamaServer(options: StartLlamaParams): Promise<StartLlamaResult>;
   stopLlamaServer(): Promise<{ ok: boolean }>;
   unloadAllLocalEngines(options?: {
-    excludeNightmare?: boolean;
     excludeAiCore?: boolean;
   }): Promise<
     DeviceHardwareMetrics & {
@@ -596,7 +567,6 @@ export interface KoraOnDevicePlugin {
       unloadedEngines: string[];
     }
   >;
-  unloadNightmareEngine(): Promise<{ ok: boolean; unloaded: boolean }>;
   downloadModelFile(options: {
     url: string;
     fileName: string;
@@ -731,9 +701,6 @@ export interface KoraOnDevicePlugin {
     force?: boolean;
   }): Promise<RisuOtaUpdateResult>;
   resetRisuOta(): Promise<{ ok: boolean }>;
-  openNightmareStudio(): Promise<{ ok: boolean }>;
-  ensureNightmareApi(): Promise<EmbeddedNightmareStatus>;
-  getNightmareStatus(): Promise<EmbeddedNightmareStatus>;
   openWebUiBrowser(options: {
     url: string;
     title?: string;
@@ -795,7 +762,7 @@ export interface KoraOnDevicePlugin {
       width: number;
       height: number;
       model: string;
-      source: 'nightmare' | 'webui';
+      source: 'webui';
       fileName?: string;
       nativePath?: string;
       mediaUri?: string;
@@ -944,7 +911,7 @@ export interface KoraOnDevicePlugin {
   }): Promise<{ ok: boolean; enabled: boolean }>;
   setAppLocale(options: {
     language: string;
-  }): Promise<{ ok: boolean; language: string; nightmareLocale: string }>;
+  }): Promise<{ ok: boolean; language: string }>;
   addListener?(
     eventName: 'liteRtChunk',
     listenerFunc: (event: { requestId?: string; delta?: string; replace?: boolean; text?: string }) => void

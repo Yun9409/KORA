@@ -100,7 +100,6 @@ export type ChatTemplatePreset =
 
 export type ImageBackendMode =
   | 'sd'
-  | 'nightmare'
   | 'openrouter'
   | 'novelai'
   | 'forge'
@@ -178,8 +177,6 @@ export interface SdModelConfig {
   apiModelName?: string;
   apiBodyTemplate?: string;
   apiBodyTemplatePresetId?: string;
-  isNightmareShared?: boolean;
-  nightmareModelId?: string;
 
   // Model files
   checkpointPath?: string;
@@ -319,7 +316,6 @@ export interface SdStepCacheConfig {
 }
 
 export interface SdSharedStoragePaths {
-  shareNightmarePaths: boolean;
   modelsDir: string;
   vaeDir: string;
   lorasDir: string;
@@ -345,7 +341,7 @@ export interface SdStudioSettings {
   apiBodyTemplatePresets?: SdApiBodyTemplatePreset[];
 }
 
-export type GallerySourceType = 'nightmare' | 'webui' | 'chat' | 'import';
+export type GallerySourceType = 'webui' | 'chat' | 'import';
 
 export interface GeneratedImageItem {
   id: string;
@@ -926,16 +922,13 @@ export interface EngineSettings {
   customLlmApiPresets: CustomApiEndpointPreset[];
   rememberTokens: boolean;
 
-  // Image Generation Studio (Layla SD / Local Dream, Nightmare NPU, ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API)
+  // Image Generation Studio (SD Studio, ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API)
   imageBackend: ImageBackendMode;
   activeLoras: ActiveLoraItem[];
 
   sdBaseUrl: string;
   sdModelName: string;
   sdStudio?: SdStudioSettings;
-  nightmareBaseUrl: string;
-  nightmareModelName: string;
-  nightmareFlow: string;
   openRouterImageBaseUrl: string;
   openRouterImageModel: string;
   novelAiBaseUrl: string;
@@ -964,7 +957,6 @@ export interface EngineSettings {
   customImageExtraHeadersJson: string;
   /** Centralized API keys managed exclusively in 설정 → 모델 · API */
   sdAccessToken: string;
-  nightmareAccessToken: string;
   imageAccessToken: string;
   novelAiAccessToken: string;
   forgeAccessToken: string;

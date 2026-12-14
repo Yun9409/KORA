@@ -46,8 +46,6 @@ export function getWorkspaceBadgeMeta(
       return { bg: '#EA4335', meta: '1:1 대화' };
     case 'builtin_sd_studio':
       return { bg: '#3B9EFF', meta: 'SD 스튜디오' };
-    case 'builtin_nightmare':
-      return { bg: '#E37400', meta: '로컬 생성' };
     case 'builtin_image':
       return { bg: '#1A73E8', meta: '보관함' };
     case 'builtin_webui':

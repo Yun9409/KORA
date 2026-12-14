@@ -1,6 +1,3 @@
 include ':app'
-if (new File(settingsDir, 'nightmare/build.gradle.kts').exists()) {
-    include ':nightmare'
-}
 
 apply from: 'capacitor.settings.gradle'

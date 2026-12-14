@@ -57,7 +57,6 @@ import {
 import {
   isNativeAndroidApp,
   KoraOnDevice,
-  type EmbeddedNightmareModelInfo,
   type SdVaultFileEntry,
 } from '../utils/nativeBridge';
 import { runWithImageBackendLifecycle } from '../utils/onDeviceLifecycle';
@@ -71,7 +70,7 @@ import {
   getSelectedSdModelConfig,
   isDitModelCandidate,
   normalizeModelMatchKey,
-  pickSdFileWithVaultFallback,
+  pickSdFilesWithVaultFallback,
   resolveSdStudioSettings,
   SD_HIRES_UPSCALERS,
   SD_PULID_MODES,
@@ -164,7 +163,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   // Accordion state (PROMPT & PARAMETERS open by default, Advanced collapsed by default)
   const [openCards, setOpenCards] = useState<Record<string, boolean>>({
     prompt: true,
-    loras: false,
+    loras: true,
     sampling: false,
     hires: false,
     advanced: false,
@@ -181,13 +180,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const toggleCard = (id: string) =>
     setOpenCards((prev) => ({ ...prev, [id]: !prev[id] }));
 
-  // Live catalog, gallery tile mapping, Nightmare shared storage discovery
+  // Live catalog, gallery tile mapping, KORA vault discovery
   const [galleryItems, setGalleryItems] = useState<GeneratedImageItem[]>([]);
   const [serverModels, setServerModels] = useState<string[]>([]);
   const [serverLoras, setServerLoras] = useState<string[]>([]);
   const [serverUpscalers, setServerUpscalers] = useState<string[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
-  const [nightmareModels, setNightmareModels] = useState<EmbeddedNightmareModelInfo[]>([]);
   const [vaultFiles, setVaultFiles] = useState<SdVaultFileEntry[]>([]);
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
 
@@ -263,7 +261,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     [galleryItems]
   );
 
-  // Discover KORA private vault files + Nightmare model list ONLY (no Nightmare session/path/file coupling)
+  // Discover KORA private vault files
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
     let active = true;
@@ -271,12 +269,6 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       .then((res) => {
         if (!active || !res) return;
         setVaultFiles(Array.isArray(res.files) ? res.files : []);
-      })
-      .catch(() => undefined);
-    KoraOnDevice.getNightmareStatus()
-      .then((st) => {
-        if (!active || !st) return;
-        setNightmareModels(Array.isArray(st.installedModels) ? st.installedModels : []);
       })
       .catch(() => undefined);
     return () => {
@@ -310,19 +302,31 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     }
   };
 
+  const safeSdModelName = settings.sdModelName || '';
+  const safePositivePrompt = settings.imgPositivePrompt || '';
+  const safeNegativePrompt = settings.imgNegativePrompt || '';
+  const safePromptPrefix = settings.imgPromptPrefix || '';
+  const safeWidth = typeof settings.imgWidth === 'number' && Number.isFinite(settings.imgWidth) ? settings.imgWidth : 1024;
+  const safeHeight = typeof settings.imgHeight === 'number' && Number.isFinite(settings.imgHeight) ? settings.imgHeight : 1024;
+  const safeSteps = typeof settings.imgSteps === 'number' && Number.isFinite(settings.imgSteps) ? settings.imgSteps : 28;
+  const safeCfgScale = typeof settings.imgCfgScale === 'number' && Number.isFinite(settings.imgCfgScale) ? settings.imgCfgScale : 6.5;
+  const safeSeed = typeof settings.imgSeed === 'number' && Number.isFinite(settings.imgSeed) ? settings.imgSeed : -1;
+  const safeDistilledCfg = typeof settings.imgDistilledCfg === 'number' && Number.isFinite(settings.imgDistilledCfg) ? settings.imgDistilledCfg : 3.5;
+  const safeDenoising = typeof settings.imgDenoisingStrength === 'number' && Number.isFinite(settings.imgDenoisingStrength) ? settings.imgDenoisingStrength : 0.65;
+
   const activeModelPoster = useMemo(() => {
     if (selectedModel) {
       return findLatestGalleryImageForModel(selectedModel, galleryLatestByModel, galleryItems);
     }
-    if (settings.sdModelName.trim()) {
+    if (safeSdModelName.trim()) {
       return findLatestGalleryImageForModel(
-        { id: settings.sdModelName, name: settings.sdModelName },
+        { id: safeSdModelName, name: safeSdModelName },
         galleryLatestByModel,
         galleryItems
       );
     }
     return null;
-  }, [selectedModel, settings.sdModelName, galleryLatestByModel, galleryItems]);
+  }, [selectedModel, safeSdModelName, galleryLatestByModel, galleryItems]);
 
   const tagDictEntries = useMemo(() => {
     if (!tagDictOpen) return [];
@@ -332,13 +336,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   }, [tagDictOpen, deferredTagSearch, modalDictEntries]);
 
   const appendTagToPrompt = (tag: string) => {
-    const cur = settings.imgPositivePrompt.trim();
+    const cur = safePositivePrompt.trim();
     const next = cur ? `${cur}, ${tag}` : tag;
     onUpdateSettings({ imgPositivePrompt: next });
   };
 
   const adjustDimension = (field: 'imgWidth' | 'imgHeight', delta: number) => {
-    const cur = settings[field];
+    const cur = field === 'imgWidth' ? safeWidth : safeHeight;
     const next = Math.min(2048, Math.max(512, Math.round((cur + delta) / 8) * 8));
     onUpdateSettings({ [field]: next });
   };
@@ -373,7 +377,6 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       ? studio.models.map((m) => (m.id === cleanedModel.id ? cleanedModel : m))
       : [cleanedModel, ...studio.models];
     const checkpointOrName =
-      cleanedModel.nightmareModelId ||
       cleanedModel.apiModelName ||
       cleanedModel.checkpointPath ||
       cleanedModel.diffusionModelPath ||
@@ -401,7 +404,6 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       ...(shouldSyncName
         ? {
             sdModelName:
-              updated.nightmareModelId ||
               updated.apiModelName ||
               updated.checkpointPath ||
               updated.diffusionModelPath ||
@@ -474,17 +476,48 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     if (pickingLoraFile) return;
     setPickingLoraFile(true);
     try {
-      const picked = await pickSdFileWithVaultFallback('loras');
-      if (!picked) return;
+      const pickedList = await pickSdFilesWithVaultFallback('loras');
+      if (pickedList.length === 0) return;
       const parsedWeight = Number(newLoraWeightInput);
-      handleAddLora(
-        stripModelFileExtension(picked.name),
-        Number.isFinite(parsedWeight) ? parsedWeight : 1,
-        picked.path
-      );
+      const defaultWeight = Number.isFinite(parsedWeight) ? parsedWeight : 1;
+      const existing = [...(settings.activeLoras || [])];
+      let addedCount = 0;
+      let enabledCount = 0;
+      for (const picked of pickedList) {
+        const pathTrim = (picked.path || picked.name).trim();
+        const displayName = stripModelFileExtension(picked.name || pathTrim);
+        if (!pathTrim && !displayName) continue;
+        const matchIdx = existing.findIndex(
+          (item) =>
+            (item.filePath && item.filePath === pathTrim) ||
+            item.name === displayName
+        );
+        if (matchIdx >= 0) {
+          if (existing[matchIdx].enabled === false) {
+            existing[matchIdx] = { ...existing[matchIdx], enabled: true };
+            enabledCount += 1;
+          }
+          continue;
+        }
+        existing.push({
+          id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: displayName,
+          filePath: pathTrim,
+          weight: defaultWeight,
+          enabled: true,
+        });
+        addedCount += 1;
+      }
+      if (addedCount > 0 || enabledCount > 0) {
+        updateActiveLoras(existing);
+      }
       setNewLoraInput('');
       setNewLoraFilePath('');
       setNewLoraWeightInput('1.0');
+      setOpenCards((prev) => ({ ...prev, loras: true }));
+      if (addedCount > 0) {
+        setProbeMsg(`LoRA ${addedCount}개를 KORA 보관함에 저장하고 고정 목록에 추가했습니다.`);
+      }
     } catch (err) {
       setGenError(
         err instanceof Error ? err.message : 'LoRA 파일을 비공개 보관함에 복사하지 못했습니다.'
@@ -499,7 +532,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       abortControllerRef.current?.abort();
       return;
     }
-    const rawPositive = settings.imgPositivePrompt.trim();
+    const rawPositive = safePositivePrompt.trim();
     if (!rawPositive) {
       setGenError('생성할 Positive 프롬프트를 입력해 주세요.');
       return;
@@ -509,7 +542,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     setGenerating(true);
     setGenProgress({
       step: 0,
-      totalSteps: settings.imgSteps,
+      totalSteps: safeSteps,
       percent: 0,
       phase: 'SD 요청 준비 중...',
     });
@@ -529,7 +562,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         () =>
           generateStudioImage(sdRunSettings, {
             prompt: rawPositive,
-            negativePrompt: settings.imgNegativePrompt,
+            negativePrompt: safeNegativePrompt,
             initImageDataUrl: initImageDataUrl || undefined,
             sdControlNetImageDataUrl: controlNetImageDataUrl || undefined,
             sdIpAdapterImageDataUrl: ipAdapterImageDataUrl || undefined,
@@ -562,11 +595,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           dataUrl: res.dataUrl,
           mediaType: 'image',
           prompt: rawPositive,
-          negativePrompt: settings.imgNegativePrompt,
+          negativePrompt: safeNegativePrompt,
           width: dims.width,
           height: dims.height,
-          steps: settings.imgSteps,
-          cfgScale: settings.imgCfgScale,
+          steps: safeSteps,
+          cfgScale: safeCfgScale,
           sampler: settings.imgSampler,
           seed: res.seed,
           model: selectedModel?.name || res.model,
@@ -609,7 +642,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
   const activeLoraCount = (settings.activeLoras || []).filter((l) => l.enabled !== false).length;
   const currentStep = genProgress?.step ?? 0;
-  const totalSteps = genProgress?.totalSteps ?? Math.max(1, settings.imgSteps);
+  const totalSteps = genProgress?.totalSteps ?? Math.max(1, safeSteps);
   const progressPercent =
     typeof genProgress?.percent === 'number'
       ? genProgress.percent
@@ -644,14 +677,14 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
                   selectedModel?.kind === 'api' && selectedModel.apiEndpoint
                     ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
-                    : serverModels.length > 0 || nightmareModels.length > 0
+                    : serverModels.length > 0
                       ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                       : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
                 }`}
               >
                 {selectedModel?.kind === 'api' && selectedModel.apiEndpoint
                   ? '원격 API'
-                  : serverModels.length > 0 || nightmareModels.length > 0
+                  : serverModels.length > 0
                     ? '연결됨'
                     : '로컬 대기'}
               </span>
@@ -734,7 +767,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 {activeModelPoster ? (
                   <img
                     src={activeModelPoster}
-                    alt={selectedModel?.name || settings.sdModelName || 'SD Model'}
+                    alt={selectedModel?.name || safeSdModelName || 'SD Model'}
                     className="w-12 h-12 rounded-xl object-cover shrink-0 border border-white/15"
                   />
                 ) : (
@@ -744,7 +777,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 )}
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {selectedModel?.name || settings.sdModelName || '서버 기본 활성 모델'}
+                    {selectedModel?.name || safeSdModelName || '서버 기본 활성 모델'}
                   </p>
                   <div className="flex flex-wrap items-center gap-1 mt-1">
                     {selectedModel ? (
@@ -793,12 +826,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       setEditingIsNew(true);
                       setEditingModel({
                         id: `sd-model-${Date.now()}`,
-                        name: settings.sdModelName || 'Custom SD Model',
-                        kind: isDitModelCandidate({ name: settings.sdModelName })
+                        name: safeSdModelName || 'Custom SD Model',
+                        kind: isDitModelCandidate({ name: safeSdModelName })
                           ? 'dit'
                           : 'checkpoint',
-                        checkpointPath: settings.sdModelName || undefined,
-                        weightType: isDitModelCandidate({ name: settings.sdModelName })
+                        checkpointPath: safeSdModelName || undefined,
+                        weightType: isDitModelCandidate({ name: safeSdModelName })
                           ? 'q4_0'
                           : 'default',
                         tags: [],
@@ -852,7 +885,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               <div className="px-4 pb-4 pt-1 space-y-3.5 border-t border-slate-200/60 dark:border-white/[0.06]">
                 {/* Prompt Prefix Multi-Presets */}
                 <PromptPrefixPresetBar
-                  prefix={settings.imgPromptPrefix || ''}
+                  prefix={safePromptPrefix}
                   presets={settings.imgPromptPrefixPresets}
                   onChangePrefix={(nextPrefix) => onUpdateSettings({ imgPromptPrefix: nextPrefix })}
                   onChangePresets={(nextPresets) =>
@@ -869,11 +902,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     </label>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <ImagePromptRefineControl
-                        value={settings.imgPositivePrompt}
+                        value={safePositivePrompt}
                         onChange={(next) => onUpdateSettings({ imgPositivePrompt: next })}
                         settings={settings}
                         models={models}
-                        stylePrefix={settings.imgPromptPrefix}
+                        stylePrefix={safePromptPrefix}
                         fixedAppearance={activeCharacter?.visualAppearance}
                         compact
                       />
@@ -889,7 +922,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   </div>
                   <textarea
                     rows={3}
-                    value={settings.imgPositivePrompt}
+                    value={safePositivePrompt}
                     onFocus={(e) => handlePromptFocus('positive', e.currentTarget)}
                     onBlur={() => handlePromptBlur('positive')}
                     onClick={(e) => syncPromptCursor(e.currentTarget)}
@@ -903,7 +936,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
                   />
                   <PromptTagAutocompleteDropdown
-                    value={settings.imgPositivePrompt}
+                    value={safePositivePrompt}
                     onChange={(next) => onUpdateSettings({ imgPositivePrompt: next })}
                     active={promptFocusField === 'positive'}
                     cursorPos={promptCursorPos}
@@ -920,7 +953,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   </label>
                   <textarea
                     rows={2}
-                    value={settings.imgNegativePrompt}
+                    value={safeNegativePrompt}
                     onFocus={(e) => handlePromptFocus('negative', e.currentTarget)}
                     onBlur={() => handlePromptBlur('negative')}
                     onClick={(e) => syncPromptCursor(e.currentTarget)}
@@ -934,7 +967,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 leading-relaxed"
                   />
                   <PromptTagAutocompleteDropdown
-                    value={settings.imgNegativePrompt}
+                    value={safeNegativePrompt}
                     onChange={(next) => onUpdateSettings({ imgNegativePrompt: next })}
                     active={promptFocusField === 'negative'}
                     cursorPos={promptCursorPos}
@@ -951,7 +984,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   </span>
                   <div className="flex flex-wrap gap-1.5">
                     {SD_RESOLUTION_PRESETS.map((p) => {
-                      const active = settings.imgWidth === p.w && settings.imgHeight === p.h;
+                      const active = safeWidth === p.w && safeHeight === p.h;
                       return (
                         <button
                           key={p.label}
@@ -976,7 +1009,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-500 dark:text-slate-400">너비 (Width)</span>
                       <span className="font-mono font-bold text-slate-900 dark:text-white">
-                        {settings.imgWidth} px
+                        {safeWidth} px
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -993,7 +1026,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         min={512}
                         max={2048}
                         step={8}
-                        value={Math.min(2048, Math.max(512, settings.imgWidth))}
+                        value={Math.min(2048, Math.max(512, safeWidth))}
                         onChange={(e) =>
                           onUpdateSettings({ imgWidth: Number(e.target.value) })
                         }
@@ -1008,7 +1041,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                       <NumericInput
-                        value={settings.imgWidth}
+                        value={safeWidth}
                         min={512}
                         max={2048}
                         roundMultiple={8}
@@ -1025,7 +1058,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-500 dark:text-slate-400">높이 (Height)</span>
                       <span className="font-mono font-bold text-slate-900 dark:text-white">
-                        {settings.imgHeight} px
+                        {safeHeight} px
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1042,7 +1075,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         min={512}
                         max={2048}
                         step={8}
-                        value={Math.min(2048, Math.max(512, settings.imgHeight))}
+                        value={Math.min(2048, Math.max(512, safeHeight))}
                         onChange={(e) =>
                           onUpdateSettings({ imgHeight: Number(e.target.value) })
                         }
@@ -1057,7 +1090,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                       <NumericInput
-                        value={settings.imgHeight}
+                        value={safeHeight}
                         min={512}
                         max={2048}
                         roundMultiple={8}
@@ -1077,7 +1110,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       Steps
                     </label>
                     <NumericInput
-                      value={settings.imgSteps}
+                      value={safeSteps}
                       min={1}
                       max={150}
                       fallbackOnEmpty={20}
@@ -1091,7 +1124,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       CFG Scale
                     </label>
                     <NumericInput
-                      value={settings.imgCfgScale}
+                      value={safeCfgScale}
                       allowFloat
                       min={0}
                       max={30}
@@ -1107,7 +1140,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     </label>
                     <div className="flex items-center gap-1">
                       <NumericInput
-                        value={settings.imgSeed}
+                        value={safeSeed}
                         allowMinusOne
                         fallbackOnEmpty={-1}
                         onChange={(imgSeed) => onUpdateSettings({ imgSeed })}
@@ -1178,7 +1211,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             디노이즈 강도
                           </span>
                           <span className="font-mono font-bold text-slate-900 dark:text-white">
-                            {settings.imgDenoisingStrength.toFixed(2)}
+                            {safeDenoising.toFixed(2)}
                           </span>
                         </div>
                         <input
@@ -1186,7 +1219,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           min={0.05}
                           max={1}
                           step={0.05}
-                          value={settings.imgDenoisingStrength}
+                          value={safeDenoising}
                           onChange={(e) =>
                             onUpdateSettings({ imgDenoisingStrength: Number(e.target.value) })
                           }
@@ -1308,9 +1341,15 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
                   LoRA
                 </span>
-                {activeLoraCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-pink-500/15 text-pink-500 dark:text-pink-300">
-                    {activeLoraCount}개 활성
+                {(settings.activeLoras || []).length > 0 && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                      activeLoraCount > 0
+                        ? 'bg-pink-500/15 text-pink-500 dark:text-pink-300'
+                        : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {activeLoraCount}개 ON / {(settings.activeLoras || []).length}개 보관
                   </span>
                 )}
               </div>
@@ -1323,18 +1362,34 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
             {openCards.loras && (
               <div className="px-4 pb-4 pt-2 space-y-2.5 border-t border-slate-200/60 dark:border-white/[0.06]">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Slider LoRA 포함 `-15 ~ +15` 이상 자유 입력 지원
+                    보관 목록 영구 고정 · ON/OFF 토글 · `-15 ~ +15` 이상 자유 입력
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setLoraPickerOpen((v) => !v)}
-                    className="kora-btn-primary h-8 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    LoRA 추가
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={pickingLoraFile}
+                      onClick={() => void handlePickLoraFile()}
+                      className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                      title="기기에서 여러 LoRA 파일을 다중 선택해 KORA 비공개 보관함으로 일괄 복사"
+                    >
+                      {pickingLoraFile ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                      ) : (
+                        <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                      )}
+                      {pickingLoraFile ? '복사 중…' : '다중 선택'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLoraPickerOpen((v) => !v)}
+                      className="kora-btn-primary h-8 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      LoRA 추가
+                    </button>
+                  </div>
                 </div>
 
                 {loraPickerOpen && (
@@ -1359,14 +1414,14 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         disabled={pickingLoraFile}
                         onClick={() => void handlePickLoraFile()}
                         className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
-                        title="기기에서 LoRA 파일을 선택해 KORA 비공개 보관함으로 복사"
+                        title="기기에서 LoRA 파일을 다중 선택해 KORA 비공개 보관함으로 일괄 복사"
                       >
                         {pickingLoraFile ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
                         ) : (
                           <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
                         )}
-                        {pickingLoraFile ? '복사 중…' : '파일 선택'}
+                        {pickingLoraFile ? '복사 중…' : '파일 선택 (다중)'}
                       </button>
                       <input
                         type="text"
@@ -1434,7 +1489,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
                 {(settings.activeLoras || []).length === 0 ? (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 py-1">
-                    활성화된 LoRA가 없습니다.
+                    보관된 LoRA가 없습니다. [다중 선택] 또는 [+ LoRA 추가]로 불러오면 목록에 영구 고정됩니다.
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -1443,25 +1498,49 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       return (
                         <div
                           key={lora.id}
-                          className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 space-y-2 border border-slate-200/60 dark:border-white/[0.06]"
+                          className={`rounded-xl p-2.5 space-y-2 border transition-colors ${
+                            enabled
+                              ? 'bg-slate-900/[0.04] dark:bg-white/[0.05] border-pink-500/25'
+                              : 'bg-slate-900/[0.02] dark:bg-white/[0.02] border-slate-200/50 dark:border-white/[0.05] opacity-75'
+                          }`}
                         >
                           <div className="flex items-center gap-2">
-                            <input
-                              type="checkbox"
-                              checked={enabled}
-                              onChange={(e) => {
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={enabled}
+                              aria-label={`${lora.name} ON/OFF`}
+                              onClick={() => {
                                 const next = [...(settings.activeLoras || [])];
-                                next[idx] = { ...lora, enabled: e.target.checked };
+                                next[idx] = { ...lora, enabled: !enabled };
                                 updateActiveLoras(next);
                               }}
-                              className="accent-[#3B9EFF]"
-                            />
+                              className={`w-10 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+                                enabled ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
+                              }`}
+                            >
+                              <div
+                                className={`w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                                  enabled ? 'translate-x-4' : 'translate-x-0'
+                                }`}
+                              />
+                            </button>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold shrink-0 ${
+                                enabled
+                                  ? 'bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                                  : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {enabled ? 'ON' : 'OFF'}
+                            </span>
                             <span
                               className={`flex-1 min-w-0 text-xs font-mono truncate ${
                                 enabled
                                   ? 'text-slate-900 dark:text-white'
-                                  : 'text-slate-400 line-through'
+                                  : 'text-slate-400 dark:text-slate-500'
                               }`}
+                              title={lora.filePath || lora.name}
                             >
                               {lora.name}
                             </span>
@@ -1478,8 +1557,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                   nextLoras
                                 );
                               }}
-                              className="text-slate-400 hover:text-rose-500 p-1"
-                              aria-label={`${lora.name} 제거`}
+                              className="text-slate-400 hover:text-rose-500 p-1 shrink-0"
+                              aria-label={`${lora.name} 완전 삭제`}
+                              title="목록에서 제거"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1868,7 +1948,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   </label>
                   <textarea
                     rows={2}
-                    value={settings.imgPromptPrefix}
+                    value={safePromptPrefix}
                     onChange={(e) => onUpdateSettings({ imgPromptPrefix: e.target.value })}
                     placeholder="모든 Positive 프롬프트 맨 앞에 자동 결합됩니다."
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
@@ -2017,7 +2097,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                               Distilled guidance
                             </label>
                             <NumericInput
-                              value={settings.imgDistilledCfg}
+                              value={safeDistilledCfg}
                               allowFloat
                               min={0}
                               fallbackOnEmpty={3.5}
@@ -3017,14 +3097,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         initialShowAddModal={pickerOpenAdd}
         models={studio.models}
         serverModels={serverModels}
-        nightmareModels={nightmareModels}
         vaultFiles={vaultFiles}
         apiBodyTemplatePresets={studio.apiBodyTemplatePresets}
         onUpdateApiBodyTemplatePresets={(nextPresets) =>
           patchStudio({ apiBodyTemplatePresets: nextPresets })
         }
         selectedModelId={studio.selectedModelId}
-        selectedModelName={settings.sdModelName}
+        selectedModelName={safeSdModelName}
         galleryLatestByModel={galleryLatestByModel}
         galleryItems={galleryItems}
         loadingServer={loadingCatalog}

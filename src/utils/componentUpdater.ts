@@ -77,12 +77,6 @@ export interface RemoteComponentManifest {
   liteRtLm?: {
     version: string;
   };
-  nightmare?: {
-    tag?: string;
-    version: string;
-    versionCode?: number;
-    prerelease?: boolean;
-  };
   koreanTagCsv?: {
     version?: string;
     url?: string;
@@ -98,7 +92,7 @@ export type ComponentUpdateState =
   | 'unknown';
 
 export interface ComponentStatusRow {
-  id: 'app' | 'rpgmaker' | 'risu' | 'llama' | 'nightmare' | 'litert' | 'tags';
+  id: 'app' | 'rpgmaker' | 'risu' | 'llama' | 'litert' | 'tags';
   name: string;
   category: 'ota' | 'native' | 'data';
   currentVersion: string;
@@ -163,61 +157,6 @@ async function fetchUpstreamHead(
   };
 }
 
-async function fetchUpstreamLatestApkRelease(
-  repo: string
-): Promise<{ tag: string; version: string; publishedAt: string; prerelease: boolean } | null> {
-  const releases = await fetchJsonSafe<
-    Array<{
-      tag_name?: string;
-      published_at?: string;
-      created_at?: string;
-      prerelease?: boolean;
-      draft?: boolean;
-      assets?: Array<{ name?: string; browser_download_url?: string }>;
-    }>
-  >(`https://api.github.com/repos/${repo}/releases?per_page=20`, 8000);
-  if (Array.isArray(releases)) {
-    const candidates = releases
-      .filter(
-        (r) =>
-          Boolean(r?.tag_name) &&
-          !r.draft &&
-          Array.isArray(r.assets) &&
-          r.assets.some(
-            (a) =>
-              typeof a?.name === 'string' &&
-              a.name.toLowerCase().endsWith('.apk') &&
-              Boolean(a.browser_download_url)
-          )
-      )
-      .sort(
-        (a, b) =>
-          (Date.parse(b.published_at || b.created_at || '') || 0) -
-          (Date.parse(a.published_at || a.created_at || '') || 0)
-      );
-    if (candidates.length > 0 && candidates[0].tag_name) {
-      return {
-        tag: candidates[0].tag_name,
-        version: candidates[0].tag_name.replace(/^v/i, ''),
-        publishedAt: candidates[0].published_at || candidates[0].created_at || '',
-        prerelease: Boolean(candidates[0].prerelease),
-      };
-    }
-  }
-  const data = await fetchJsonSafe<{
-    tag_name?: string;
-    published_at?: string;
-    prerelease?: boolean;
-  }>(`https://api.github.com/repos/${repo}/releases/latest`, 8000);
-  if (!data?.tag_name) return null;
-  return {
-    tag: data.tag_name,
-    version: data.tag_name.replace(/^v/i, ''),
-    publishedAt: data.published_at || '',
-    prerelease: Boolean(data.prerelease),
-  };
-}
-
 async function inspectInstalledRpgBridgeVersion(): Promise<string> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 4000);
@@ -243,13 +182,12 @@ export async function inspectInstalledComponents(): Promise<{
   installedInfo: InstalledAppVersionInfo | null;
   risuMeta: { sha?: string; shortSha?: string; commitDate?: string; builtAt?: string } | null;
   rpgBridgeVersion: string;
-  nightmareVersion: string;
   tagCount: number;
   hasCustomTags: boolean;
   tagFileName: string;
 }> {
   const isNative = isNativeAndroidApp();
-  const [localManifest, risuMeta, installedInfo, nightmareStatus, tagDict, rpgBridgeVersion] =
+  const [localManifest, risuMeta, installedInfo, tagDict, rpgBridgeVersion] =
     await Promise.all([
       fetchJsonSafe<RemoteComponentManifest>(`/kora-components.json?t=${Date.now()}`, 5000),
       fetchJsonSafe<{ sha?: string; shortSha?: string; commitDate?: string; builtAt?: string }>(
@@ -257,7 +195,6 @@ export async function inspectInstalledComponents(): Promise<{
         4000
       ),
       isNative ? KoraOnDevice.getInstalledAppVersion().catch(() => null) : Promise.resolve(null),
-      isNative ? KoraOnDevice.getNightmareStatus().catch(() => null) : Promise.resolve(null),
       loadActiveKoreanTagDictionaryAsync(),
       inspectInstalledRpgBridgeVersion(),
     ]);
@@ -268,8 +205,6 @@ export async function inspectInstalledComponents(): Promise<{
     risuMeta,
     rpgBridgeVersion:
       rpgBridgeVersion || localManifest?.rpgMakerBridge?.version || '내장',
-    nightmareVersion:
-      nightmareStatus?.version || localManifest?.nightmare?.version || '1.6.364',
     tagCount: tagDict.meta.count,
     hasCustomTags: Boolean(tagDict.meta.isCustom),
     tagFileName: tagDict.meta.fileName || '',
@@ -282,7 +217,7 @@ export async function inspectInstalledComponents(): Promise<{
  * 2) Auto-applies RisuAI same-origin OTA (Android) without touching RisuAI DB.
  * 3) Auto-applies Kora Studio Web UI & RPG Maker Bridge OTA (Android) without touching App Data.
  * 4) Auto-updates Korean Danbooru tag CSV if a newer version is published in the manifest.
- * 5) Checks if a newer native APK (llama.cpp / LiteRT-LM / Nightmare) exists
+ * 5) Checks if a newer native APK (llama.cpp / LiteRT-LM) exists
  *    so the user can optionally install it when native engines change.
  */
 export async function runOneClickComponentUpdate(options: {
@@ -317,7 +252,6 @@ export async function runOneClickComponentUpdate(options: {
     remoteManifest,
     upRisuMain,
     upLlama,
-    upNightmare,
   ] = await Promise.all([
     manifestUrl
       ? fetchJsonSafe<RemoteComponentManifest>(
@@ -327,7 +261,6 @@ export async function runOneClickComponentUpdate(options: {
       : Promise.resolve(null),
     fetchUpstreamHead('kwaroran/RisuAI', 'main'),
     fetchUpstreamHead('ggml-org/llama.cpp', 'master'),
-    fetchUpstreamLatestApkRelease('AbrahamPaulJ/nightmare-mobile'),
   ]);
   const risuBranch = remoteManifest?.risu?.branch || 'main';
   const upRisu =
@@ -465,7 +398,7 @@ export async function runOneClickComponentUpdate(options: {
     }
   }
 
-  // 4. Check Native APK Update (llama.cpp, sd.cpp, LiteRT-LM, Nightmare Mobile)
+  // 4. Check Native APK Update (llama.cpp, LiteRT-LM)
   const installedVersionCode =
     installed.installedInfo?.versionCode || installed.localManifest?.versionCode || 0;
   const installedVersionName =
@@ -636,33 +569,7 @@ export async function runOneClickComponentUpdate(options: {
           : '네이티브 ARM64 바이너리 내장',
   });
 
-  // Row 4: Nightmare Mobile
-  const curNm = installed.nightmareVersion || '1.6.364';
-  const latestNm = upNightmare?.version || remoteManifest?.nightmare?.version || curNm;
-  const nmMatches = curNm.replace(/^v/i, '') === latestNm.replace(/^v/i, '');
-  const remoteNmMatchesLatest =
-    Boolean(remoteManifest?.nightmare?.version) &&
-    remoteManifest!.nightmare!.version.replace(/^v/i, '') === latestNm.replace(/^v/i, '');
-  const nmAlphaSuffix = upNightmare?.prerelease ? ' (Alpha)' : '';
-  rows.push({
-    id: 'nightmare',
-    name: 'Nightmare Mobile (QNN · ONNX)',
-    category: 'native',
-    currentVersion: `v${curNm.replace(/^v/i, '')}`,
-    latestVersion: `v${latestNm.replace(/^v/i, '')}${nmAlphaSuffix}`,
-    state: nmMatches
-      ? 'up_to_date'
-      : apkUpdateAvailable && remoteNmMatchesLatest
-        ? 'apk_ready'
-        : 'upstream_newer',
-    detail: nmMatches
-      ? `최신 Nightmare 릴리스/알파(${latestNm})와 일치`
-      : apkUpdateAvailable && remoteNmMatchesLatest
-        ? `신규 통합 APK에 Nightmare v${latestNm}${nmAlphaSuffix} 자동 포함 (통합 APK 설치 버튼으로 업데이트)`
-        : `업스트림 최신 v${latestNm}${nmAlphaSuffix} 감지 · 통합 APK 자동 빌드(알파 포함)에 자동 반영`,
-  });
-
-  // Row 6: LiteRT-LM
+  // Row 5: LiteRT-LM
   const curLiteRt = installed.localManifest?.liteRtLm?.version || '0.20.1';
   const latestLiteRt = remoteManifest?.liteRtLm?.version || curLiteRt;
   rows.push({

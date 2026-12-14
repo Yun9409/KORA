@@ -99,7 +99,6 @@ import {
   extractPromptFromMessageCodeBlock,
   generateStudioImage,
   isDirectImageGenTriggerCommand,
-  testImageBackendConnection,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
 import {
@@ -520,8 +519,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [sceneProgress, setSceneProgress] = useState<ImageGenerationProgress | null>(null);
   const [sceneElapsedSec, setSceneElapsedSec] = useState(0);
   const [sceneToolMenuOpen, setSceneToolMenuOpen] = useState(false);
-  const [nightmareFlowList, setNightmareFlowList] = useState<string[]>([]);
-  const [probingSceneTool, setProbingSceneTool] = useState(false);
   const [previewChatImage, setPreviewChatImage] = useState<{
     msgId: string;
     dataUrl: string;
@@ -577,20 +574,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [sceneToolMenuOpen, attachMenuOpen]);
-
-  const handleRefreshSceneWorkflows = async () => {
-    setProbingSceneTool(true);
-    try {
-      const res = await testImageBackendConnection(settings);
-      if (res.flows && res.flows.length > 0) {
-        setNightmareFlowList(res.flows);
-      }
-      setImportNotice(res.message);
-      setTimeout(() => setImportNotice(null), 3500);
-    } finally {
-      setProbingSceneTool(false);
-    }
-  };
 
   useEffect(() => {
     if (!generatingSceneMsgId) {
@@ -2698,7 +2681,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
         sd: '로컬 이미지 (SD)',
-        nightmare: 'Nightmare',
         comfyui: 'ComfyUI',
         forge: 'WebUI Forge Neo',
         openrouter: 'OpenRouter',
@@ -2824,7 +2806,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
         sd: '로컬 이미지 (SD)',
-        nightmare: 'Nightmare',
         comfyui: 'ComfyUI',
         forge: 'WebUI Forge Neo',
         openrouter: 'OpenRouter',
@@ -3035,7 +3016,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
     const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
       sd: '로컬 이미지 (SD)',
-      nightmare: 'Nightmare',
       comfyui: 'ComfyUI',
       forge: 'WebUI Forge Neo',
       openrouter: 'OpenRouter',
@@ -3144,11 +3124,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       }));
 
       const resolvedGallerySource: GallerySourceType =
-        res.backend === 'nightmare'
-          ? 'nightmare'
-          : res.backend === 'comfyui' || res.backend === 'forge'
-            ? 'webui'
-            : 'chat';
+        res.backend === 'comfyui' || res.backend === 'forge' || res.backend === 'sd'
+          ? 'webui'
+          : 'chat';
 
       await saveGalleryImageToIdb(
         {
@@ -4539,7 +4517,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     {(
                       [
                         { id: 'sd', label: '로컬 SD' },
-                        { id: 'nightmare', label: 'Nightmare' },
                         { id: 'comfyui', label: 'ComfyUI' },
                         { id: 'forge', label: 'Forge Neo' },
                         { id: 'openrouter', label: 'OpenRouter' },
@@ -4592,46 +4569,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         spellCheck={false}
                         className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
                       />
-                    </div>
-                  )}
-
-                  {settings.imageBackend === 'nightmare' && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                          Nightmare 워크플로우
-                        </label>
-                        <button
-                          type="button"
-                          disabled={probingSceneTool}
-                          onClick={() => void handleRefreshSceneWorkflows()}
-                          className="text-[11px] font-medium text-[#3B9EFF] hover:underline flex items-center justify-center gap-1 disabled:opacity-50"
-                        >
-                          <RefreshCw
-                            className={`w-3 h-3 ${probingSceneTool ? 'animate-spin' : ''}`}
-                          />
-                          목록 갱신
-                        </button>
-                      </div>
-                      <select
-                        value={settings.nightmareFlow || 'current'}
-                        onChange={(e) => onUpdateSettings({ nightmareFlow: e.target.value })}
-                        className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
-                      >
-                        {Array.from(
-                          new Set(['current', ...nightmareFlowList, 'txt2img'])
-                        ).map((f) => (
-                          <option key={f} value={f}>
-                            {f === 'current'
-                              ? '마지막 사용 워크플로우 (현재 캔버스)'
-                              : f.startsWith('saved:')
-                                ? `저장됨: ${f.slice(6)}`
-                                : f === 'txt2img'
-                                  ? '기본 txt2img'
-                                  : f}
-                          </option>
-                        ))}
-                      </select>
                     </div>
                   )}
 
@@ -5572,7 +5509,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           setChatGalleryPickerOpen(false);
         }}
         title="비전 첨부 이미지 선택"
-        subtitle="Nightmare · WebUI 저장 이미지를 채팅에 첨부합니다"
+        subtitle="SD · WebUI 저장 이미지를 채팅에 첨부합니다"
         currentImageUrl={pendingChatImage || undefined}
         settings={settings}
       />
