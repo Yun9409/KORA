@@ -2045,9 +2045,10 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 String displayName = queryDisplayName(ctx, uri);
                 long displaySize = queryDisplaySize(ctx, uri);
-                String safeName = (displayName != null && !displayName.trim().isEmpty())
-                    ? displayName.trim().replaceAll("[^a-zA-Z0-9._가-힣-]", "_")
-                    : ("sd_" + System.currentTimeMillis() + ".safetensors");
+                final String safeName = sanitizeVaultModelFileName(
+                    displayName,
+                    "sd_" + System.currentTimeMillis() + ".safetensors"
+                );
 
                 File outFile = new File(targetDir, safeName);
                 tmpFile = new File(targetDir, safeName + ".tmp." + System.currentTimeMillis());
@@ -2252,9 +2253,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 // stream-copy directly to disk with a tiny 256 KB buffer (NEVER buffering the model into Java/JS heap).
                 File targetDir = new File(getContext().getExternalFilesDir(null), "imported_models");
                 if (!targetDir.exists()) targetDir.mkdirs();
-                String safeName = (displayName != null && !displayName.isEmpty())
-                    ? displayName.replaceAll("[^a-zA-Z0-9._가-힣-]", "_")
-                    : ("model_" + System.currentTimeMillis() + ".gguf");
+                final String safeName = sanitizeVaultModelFileName(
+                    displayName,
+                    "model_" + System.currentTimeMillis() + ".gguf"
+                );
                 File outFile = new File(targetDir, safeName);
 
                 try (
@@ -3893,9 +3895,10 @@ public class KoraOnDevicePlugin extends Plugin {
             call.reject("공개 인터넷 모델 다운로드는 보안상 HTTPS(https://)만 허용됩니다.");
             return;
         }
-        String safeName = (rawName != null && !rawName.trim().isEmpty())
-            ? rawName.trim().replaceAll("[^a-zA-Z0-9._가-힣-]", "_")
-            : ("model_" + System.currentTimeMillis() + ".gguf");
+        String safeName = sanitizeVaultModelFileName(
+            rawName,
+            "model_" + System.currentTimeMillis() + ".gguf"
+        );
         String safeSubdir = (rawSubdir != null && !rawSubdir.trim().isEmpty())
             ? rawSubdir.trim().replaceAll("[^a-zA-Z0-9_-]", "")
             : "Models";
@@ -14009,6 +14012,20 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.reject("PC 게임 설정 저장 실패: " + e.getMessage());
             }
         });
+    }
+
+    private static String sanitizeVaultModelFileName(String rawName, String fallbackName) {
+        String name = rawName == null ? "" : rawName.trim();
+        // Replace only OS-illegal path separators, wildcards, and control characters;
+        // preserve [], (), spaces, and full Unicode characters verbatim.
+        name = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]+", "_");
+        while (name.startsWith(".")) {
+            name = name.substring(1).trim();
+        }
+        if (name.isEmpty() || ".".equals(name) || "..".equals(name)) {
+            return fallbackName;
+        }
+        return name;
     }
 
     private static String sanitizeDownloadFileName(String rawName) {

@@ -80,7 +80,6 @@ import {
   isNativeAndroidApp,
   KoraOnDevice,
   type EmbeddedNightmareModelInfo,
-  type EmbeddedNightmareSharedFile,
   type OnDeviceEngineStatus,
   type SdVaultFileEntry,
 } from '../utils/nativeBridge';
@@ -137,7 +136,7 @@ import { CollapsibleBlock } from './CollapsibleBlock';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import { PromptPrefixPresetBar } from './PromptPrefixPresetBar';
 import { LocalModelsView } from './LocalModelsView';
-import { NumericInput } from './NumericInput';
+import { NumericInput, stripLeadingZerosNumericDraft } from './NumericInput';
 import { PromptTagAutocompleteDropdown, useTagInputFocus } from './TagAutocompletePanel';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { SdModelPickerSheet } from './SdModelPickerSheet';
@@ -386,7 +385,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [sdEditingIsNew, setSdEditingIsNew] = useState(false);
   const [sdGalleryItems, setSdGalleryItems] = useState<GeneratedImageItem[]>([]);
   const [sdNightmareModels, setSdNightmareModels] = useState<EmbeddedNightmareModelInfo[]>([]);
-  const [sdNightmareSharedFiles, setSdNightmareSharedFiles] = useState<EmbeddedNightmareSharedFile[]>([]);
   const [sdVaultFiles, setSdVaultFiles] = useState<SdVaultFileEntry[]>([]);
   const [showSdServerAdvanced, setShowSdServerAdvanced] = useState(false);
   const [sdLoadingCatalog, setSdLoadingCatalog] = useState(false);
@@ -661,7 +659,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         .then((st) => {
           if (!active) return;
           setSdNightmareModels(st.installedModels || []);
-          setSdNightmareSharedFiles(st.sharedModelFiles || []);
         })
         .catch(() => {});
     }
@@ -3488,10 +3485,21 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           {sdPickingLora ? '복사 중…' : '파일 선택'}
                         </button>
                         <input
-                          type="number"
-                          step="0.1"
+                          type="text"
+                          inputMode="decimal"
                           value={sdLoraWeight}
-                          onChange={(e) => setSdLoraWeight(e.target.value)}
+                          onChange={(e) => {
+                            const clean = stripLeadingZerosNumericDraft(e.target.value);
+                            if (
+                              clean === '' ||
+                              clean === '-' ||
+                              clean === '.' ||
+                              clean === '-.' ||
+                              /^-?\d*\.?\d*$/.test(clean)
+                            ) {
+                              setSdLoraWeight(clean);
+                            }
+                          }}
                           className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
                         />
                         <button
@@ -3541,20 +3549,20 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             <span className="flex-1 min-w-0 text-xs font-mono truncate text-slate-800 dark:text-slate-100">
                               {lora.name}
                             </span>
-                            <input
-                              type="number"
-                              step="0.1"
+                            <NumericInput
                               value={lora.weight}
-                              onChange={(e) => {
-                                const v = Number(e.target.value);
+                              allowFloat
+                              fallbackOnEmpty={1}
+                              onChange={(v) => {
                                 const nextLoras = [...(settings.activeLoras || [])];
                                 nextLoras[idx] = {
                                   ...lora,
-                                  weight: Number.isFinite(v) ? v : 0,
+                                  weight: v,
                                 };
                                 onUpdateSettings({ activeLoras: nextLoras });
                                 syncSdModelsRegistry(sdStudio.models, nextLoras);
                               }}
+                              ariaLabel={`${lora.name} 가중치`}
                               className="kora-input w-16 h-7 px-1.5 rounded-lg text-[11px] font-mono text-right text-slate-900 dark:text-white"
                             />
                             <button
@@ -6702,7 +6710,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           models={sdStudio.models}
           serverModels={fetchedImageModelsByBackend.sd || []}
           nightmareModels={sdNightmareModels}
-          nightmareSharedFiles={sdNightmareSharedFiles}
           vaultFiles={sdVaultFiles}
           apiBodyTemplatePresets={sdStudio.apiBodyTemplatePresets}
           onUpdateApiBodyTemplatePresets={(nextPresets) =>
@@ -6720,20 +6727,18 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           loadingServer={sdLoadingCatalog}
           onRefreshServer={() => void refreshSdServerCatalog()}
           onSelectModel={(model) => {
-            const candidateFiles: SdCandidateFile[] = [
-              ...sdVaultFiles.map((f) => ({ path: f.path, name: f.name, category: f.category })),
-              ...sdNightmareSharedFiles.map((f) => ({
-                path: f.path,
-                name: f.name,
-                category: f.kind === 'vae' ? 'vae' : f.kind === 'lora' ? 'loras' : 'encoders',
-              })),
-            ];
+            const candidateFiles: SdCandidateFile[] = sdVaultFiles.map((f) => ({
+              path: f.path,
+              name: f.name,
+              category: f.category,
+            }));
             const cleaned = applyModelSwitchCleanSet(model, candidateFiles);
             const existing = sdStudio.models.some((m) => m.id === cleaned.id);
             const nextModels = existing
               ? sdStudio.models.map((m) => (m.id === cleaned.id ? cleaned : m))
               : [cleaned, ...sdStudio.models];
             const checkpointOrName =
+              cleaned.nightmareModelId ||
               cleaned.apiModelName ||
               cleaned.checkpointPath ||
               cleaned.diffusionModelPath ||
@@ -6777,7 +6782,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           model={sdEditingModel}
           isNew={sdEditingIsNew}
           sharedPaths={sdStudio.sharedPaths}
-          nightmareSharedFiles={sdNightmareSharedFiles}
           onClose={() => setSdEditingModel(null)}
           onSave={(updated) => {
             const prevModel = sdStudio.models.find((m) => m.id === updated.id);
@@ -6791,7 +6795,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               ...(shouldSyncName
                 ? {
                     sdModelName:
-                      updated.checkpointPath || updated.diffusionModelPath || updated.name,
+                      updated.nightmareModelId ||
+                      updated.apiModelName ||
+                      updated.checkpointPath ||
+                      updated.diffusionModelPath ||
+                      updated.name,
                   }
                 : {}),
               sdStudio: {

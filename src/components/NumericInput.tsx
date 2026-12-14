@@ -1,54 +1,95 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+
+export function stripLeadingZerosNumericDraft(raw: string): string {
+  return raw.replace(/^(-?)0+(\d)/, '$1$2');
+}
 
 interface NumericInputProps {
   value: number;
   onChange: (next: number) => void;
   min?: number;
   max?: number;
+  roundMultiple?: number;
   allowMinusOne?: boolean;
   allowFloat?: boolean;
   fallbackOnEmpty?: number;
   placeholder?: string;
   className?: string;
   ariaLabel?: string;
+  disabled?: boolean;
 }
 
 /**
- * Unrestricted numeric input that lets users freely select-all, clear to "",
- * type "-", "-1", or decimals without fighting cursor position or snapping mid-typing.
+ * Unrestricted controlled numeric input that lets users freely clear to "",
+ * strips leading zeros when typing new digits (e.g. "" -> "20", never "020"),
+ * and flushes valid pending edits on blur or unmount so values never revert.
  */
 export const NumericInput: React.FC<NumericInputProps> = ({
   value,
   onChange,
   min,
   max,
+  roundMultiple,
   allowMinusOne = false,
   allowFloat = false,
   fallbackOnEmpty = 0,
   placeholder,
   className = '',
   ariaLabel,
+  disabled = false,
 }) => {
   const [draft, setDraft] = useState<string>(() => String(value));
   const [focused, setFocused] = useState(false);
 
+  const focusedRef = useRef(false);
+  const draftRef = useRef(draft);
+  const valueRef = useRef(value);
+  const onChangeRef = useRef(onChange);
+
+  draftRef.current = draft;
+  valueRef.current = value;
+  onChangeRef.current = onChange;
+
   useEffect(() => {
     if (!focused) {
-      setDraft(String(value));
+      const nextStr = String(value);
+      setDraft(nextStr);
+      draftRef.current = nextStr;
     }
   }, [value, focused]);
 
   const clampValue = (n: number): number => {
     if (allowMinusOne && n === -1) return -1;
     let res = allowFloat ? n : Math.trunc(n);
+    if (!allowFloat && roundMultiple && roundMultiple > 1) {
+      res = Math.round(res / roundMultiple) * roundMultiple;
+    }
     if (min !== undefined && res < min) res = min;
     if (max !== undefined && res > max) res = max;
     return res;
   };
 
+  const clampRef = useRef(clampValue);
+  clampRef.current = clampValue;
+
+  useEffect(() => {
+    return () => {
+      if (!focusedRef.current) return;
+      const trimmed = draftRef.current.trim();
+      if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed === '-.') {
+        return;
+      }
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) return;
+      const clamped = clampRef.current(parsed);
+      if (clamped !== valueRef.current) {
+        onChangeRef.current(clamped);
+      }
+    };
+  }, []);
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const raw = e.target.value;
-    // Allow empty string, '-', '.', '-.', or valid numeric text while editing
+    const raw = stripLeadingZerosNumericDraft(e.target.value);
     if (
       raw === '' ||
       raw === '-' ||
@@ -56,6 +97,7 @@ export const NumericInput: React.FC<NumericInputProps> = ({
       /^-?\d+$/.test(raw)
     ) {
       setDraft(raw);
+      draftRef.current = raw;
       if (raw !== '' && raw !== '-' && raw !== '.' && raw !== '-.') {
         const parsed = Number(raw);
         if (Number.isFinite(parsed)) {
@@ -65,7 +107,12 @@ export const NumericInput: React.FC<NumericInputProps> = ({
             (min === undefined || parsed >= min) &&
             (max === undefined || parsed <= max)
           ) {
-            onChange(allowFloat ? parsed : Math.trunc(parsed));
+            const normalized = allowFloat
+              ? parsed
+              : roundMultiple && roundMultiple > 1
+                ? Math.round(parsed / roundMultiple) * roundMultiple
+                : Math.trunc(parsed);
+            onChange(normalized);
           }
         }
       }
@@ -74,21 +121,28 @@ export const NumericInput: React.FC<NumericInputProps> = ({
 
   const handleBlur = () => {
     setFocused(false);
+    focusedRef.current = false;
     const trimmed = draft.trim();
     if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed === '-.') {
       const next = allowMinusOne && fallbackOnEmpty === -1 ? -1 : clampValue(fallbackOnEmpty);
       onChange(next);
-      setDraft(String(next));
+      const nextStr = String(next);
+      setDraft(nextStr);
+      draftRef.current = nextStr;
       return;
     }
     const parsed = Number(trimmed);
     if (!Number.isFinite(parsed)) {
-      setDraft(String(value));
+      const prevStr = String(value);
+      setDraft(prevStr);
+      draftRef.current = prevStr;
       return;
     }
     const clamped = clampValue(parsed);
     onChange(clamped);
-    setDraft(String(clamped));
+    const clampedStr = String(clamped);
+    setDraft(clampedStr);
+    draftRef.current = clampedStr;
   };
 
   return (
@@ -96,9 +150,163 @@ export const NumericInput: React.FC<NumericInputProps> = ({
       type="text"
       inputMode={allowFloat ? 'decimal' : 'numeric'}
       value={draft}
+      disabled={disabled}
       placeholder={placeholder}
       aria-label={ariaLabel}
-      onFocus={() => setFocused(true)}
+      onFocus={() => {
+        setFocused(true);
+        focusedRef.current = true;
+      }}
+      onChange={handleChange}
+      onBlur={handleBlur}
+      className={className}
+    />
+  );
+};
+
+interface OptionalNumericInputProps {
+  value: number | undefined;
+  onChange: (next: number | undefined) => void;
+  min?: number;
+  max?: number;
+  allowFloat?: boolean;
+  placeholder?: string;
+  className?: string;
+  ariaLabel?: string;
+  disabled?: boolean;
+}
+
+/**
+ * Controlled optional numeric input (`number | undefined`) that preserves empty state as `undefined`
+ * and prevents leading zeros when typing new values.
+ */
+export const OptionalNumericInput: React.FC<OptionalNumericInputProps> = ({
+  value,
+  onChange,
+  min,
+  max,
+  allowFloat = false,
+  placeholder,
+  className = '',
+  ariaLabel,
+  disabled = false,
+}) => {
+  const formatVal = (v: number | undefined) =>
+    typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+
+  const [draft, setDraft] = useState<string>(() => formatVal(value));
+  const [focused, setFocused] = useState(false);
+
+  const focusedRef = useRef(false);
+  const draftRef = useRef(draft);
+  const valueRef = useRef(value);
+  const onChangeRef = useRef(onChange);
+
+  draftRef.current = draft;
+  valueRef.current = value;
+  onChangeRef.current = onChange;
+
+  useEffect(() => {
+    if (!focused) {
+      const nextStr = formatVal(value);
+      setDraft(nextStr);
+      draftRef.current = nextStr;
+    }
+  }, [value, focused]);
+
+  const clampValue = (n: number): number => {
+    let res = allowFloat ? n : Math.trunc(n);
+    if (min !== undefined && res < min) res = min;
+    if (max !== undefined && res > max) res = max;
+    return res;
+  };
+
+  const clampRef = useRef(clampValue);
+  clampRef.current = clampValue;
+
+  useEffect(() => {
+    return () => {
+      if (!focusedRef.current) return;
+      const trimmed = draftRef.current.trim();
+      if (trimmed === '') {
+        if (valueRef.current !== undefined) {
+          onChangeRef.current(undefined);
+        }
+        return;
+      }
+      if (trimmed === '-' || trimmed === '.' || trimmed === '-.') return;
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) return;
+      const clamped = clampRef.current(parsed);
+      if (clamped !== valueRef.current) {
+        onChangeRef.current(clamped);
+      }
+    };
+  }, []);
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = stripLeadingZerosNumericDraft(e.target.value);
+    if (
+      raw === '' ||
+      raw === '-' ||
+      (allowFloat && (raw === '.' || raw === '-.' || /^-?\d*\.\d*$/.test(raw))) ||
+      /^-?\d+$/.test(raw)
+    ) {
+      setDraft(raw);
+      draftRef.current = raw;
+      if (raw === '') {
+        onChange(undefined);
+        return;
+      }
+      if (raw !== '-' && raw !== '.' && raw !== '-.') {
+        const parsed = Number(raw);
+        if (
+          Number.isFinite(parsed) &&
+          (min === undefined || parsed >= min) &&
+          (max === undefined || parsed <= max)
+        ) {
+          onChange(allowFloat ? parsed : Math.trunc(parsed));
+        }
+      }
+    }
+  };
+
+  const handleBlur = () => {
+    setFocused(false);
+    focusedRef.current = false;
+    const trimmed = draft.trim();
+    if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed === '-.') {
+      onChange(undefined);
+      setDraft('');
+      draftRef.current = '';
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      const prevStr = formatVal(value);
+      setDraft(prevStr);
+      draftRef.current = prevStr;
+      return;
+    }
+    const clamped = clampValue(parsed);
+    onChange(clamped);
+    const clampedStr = String(clamped);
+    setDraft(clampedStr);
+    draftRef.current = clampedStr;
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode={allowFloat ? 'decimal' : 'numeric'}
+      value={draft}
+      disabled={disabled}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      onFocus={() => {
+        setFocused(true);
+        focusedRef.current = true;
+      }}
       onChange={handleChange}
       onBlur={handleBlur}
       className={className}

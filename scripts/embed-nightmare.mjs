@@ -1612,6 +1612,14 @@ patchNightmareFile('npu/VideoWriter.kt', 'Route Nightmare video saves to private
   ),
 );
 
+// 10c-3. Preserve verbatim brackets & spaces in CustomModels.nameFromFile when importing models
+patchNightmareFile('CustomModels.kt', 'Preserve spaces and brackets in imported model names', (src) =>
+  src.replace(
+    '.map { if (it == \'/\' || it == \'\\\\\' || it == \':\' || it.isWhitespace()) \'_\' else it }',
+    '.map { if (it == \'/\' || it == \'\\\\\' || it == \':\' || it == \'\\r\' || it == \'\\n\' || it == \'\\t\') \'_\' else it }',
+  ),
+);
+
 // 11. Write clean library AndroidManifest.xml (no LAUNCHER icon, no <application> attr collisions)
 fs.writeFileSync(
   path.join(TARGET_MAIN, 'AndroidManifest.xml'),

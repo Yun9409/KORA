@@ -179,6 +179,7 @@ export interface SdModelConfig {
   apiBodyTemplate?: string;
   apiBodyTemplatePresetId?: string;
   isNightmareShared?: boolean;
+  nightmareModelId?: string;
 
   // Model files
   checkpointPath?: string;

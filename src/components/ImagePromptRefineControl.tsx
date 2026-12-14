@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
+import { ViewportSelect } from './ViewportDropdown';
 import type { EngineSettings, LocalModel, PromptRefineEngineMode } from '../types/studio';
 import { refineAndTranslateImagePrompt } from '../utils/imageBackends';
 
@@ -68,7 +69,12 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
       if (detail) setEngineMode(detail);
     };
     window.addEventListener(REFINE_ENGINE_EVENT, onEngineSync);
-    return () => window.removeEventListener(REFINE_ENGINE_EVENT, onEngineSync);
+    const refineSelectOptions = useMemo(
+    () => REFINE_ENGINE_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label })),
+    []
+  );
+
+  return () => window.removeEventListener(REFINE_ENGINE_EVENT, onEngineSync);
   }, []);
 
   useEffect(() => {
@@ -78,7 +84,12 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
   }, [value, undoDraft]);
 
   useEffect(() => {
-    return () => {
+    const refineSelectOptions = useMemo(
+    () => REFINE_ENGINE_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label })),
+    []
+  );
+
+  return () => {
       abortRef.current?.abort();
     };
   }, []);
@@ -142,6 +153,11 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
     onChange(prev);
   };
 
+  const refineSelectOptions = useMemo(
+    () => REFINE_ENGINE_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label })),
+    []
+  );
+
   return (
     <div className="inline-flex flex-col items-end gap-1">
       <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
@@ -158,22 +174,20 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
             원문 되돌리기
           </button>
         )}
-        <select
-          aria-label="AI 다듬기 실행 엔진"
+        <ViewportSelect
+          ariaLabel="AI 다듬기 실행 엔진"
           disabled={disabled || refining}
           value={engineMode}
-          onChange={(e) => handleEngineChange(e.target.value as PromptRefineEngineMode)}
+          options={refineSelectOptions}
+          align="end"
+          matchTriggerWidth={false}
+          minMenuWidth={150}
+          onChange={(val) => handleEngineChange(val as PromptRefineEngineMode)}
           className={`${
-            compact ? 'h-7 px-1.5 text-[10.5px]' : 'h-8 px-2 text-[11px]'
-          } kora-input rounded-lg font-semibold text-slate-700 dark:text-slate-200 max-w-[126px] disabled:opacity-45`}
+            compact ? 'h-7 px-2 text-[10.5px]' : 'h-8 px-2.5 text-[11px]'
+          } kora-input rounded-lg font-semibold text-slate-700 dark:text-slate-200 max-w-[138px] disabled:opacity-45`}
           title="프롬프트 AI 다듬기 & 영문 번역에 사용할 엔진 선택"
-        >
-          {REFINE_ENGINE_OPTIONS.map((opt) => (
-            <option key={opt.id} value={opt.id}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+        />
         <button
           type="button"
           disabled={disabled || refining || !value.trim()}

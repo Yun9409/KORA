@@ -6,7 +6,9 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { BookOpen, Loader2, X } from 'lucide-react';
+import { useViewportFloatingPosition, ViewportSelect } from './ViewportDropdown';
 import {
   applySelectedTagAtCursor,
   extractActiveTagToken,
@@ -208,26 +210,30 @@ export const TagDictionarySelector: React.FC<TagDictionarySelectorProps> = ({
   compact = false,
   onInteract,
 }) => {
+  const selectOptions = useMemo(
+    () => [
+      ...TAG_DICTIONARY_PRESETS.map((preset) => ({
+        value: preset.id,
+        label: preset.label,
+      })),
+      ...(hasCustomCsv ? [{ value: 'custom', label: '사용자 커스텀 CSV' }] : []),
+    ],
+    [hasCustomCsv]
+  );
+
   return (
     <div className="flex items-center gap-1.5 min-w-0">
-      <select
-        aria-label="태그 사전 선택"
+      <ViewportSelect
+        ariaLabel="태그 사전 선택"
         value={presetId}
-        onMouseDown={onInteract}
-        onTouchStart={onInteract}
-        onFocus={onInteract}
-        onChange={(e) => onChange(e.target.value as TagDictionaryPresetId)}
+        options={selectOptions}
+        onInteract={onInteract}
+        onChange={(val) => onChange(val as TagDictionaryPresetId)}
+        minMenuWidth={190}
         className={`${
           compact ? 'h-7 px-2 text-[11px]' : 'h-8 px-2.5 text-xs'
         } kora-input rounded-lg font-medium text-slate-800 dark:text-slate-100 min-w-0 max-w-full flex-1`}
-      >
-        {TAG_DICTIONARY_PRESETS.map((preset) => (
-          <option key={preset.id} value={preset.id}>
-            {preset.label}
-          </option>
-        ))}
-        {hasCustomCsv && <option value="custom">사용자 커스텀 CSV</option>}
-      </select>
+      />
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-[10.5px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
         {loading ? (
           <>
@@ -345,65 +351,93 @@ export const PromptTagAutocompleteDropdown: React.FC<
     return searchKoreanTags(entries, deferredToken, maxResults);
   }, [active, deferredToken, entries, maxResults]);
 
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const resolveAnchor = useCallback(
+    (el: HTMLElement | null) => (el?.previousElementSibling as HTMLElement | null) || el,
+    []
+  );
+
   const queryReady = meetsAutocompleteMinLength(token);
-  if (!active || !queryReady || (!loading && matches.length === 0)) {
-    return null;
+  const visible = Boolean(active && queryReady && (loading || matches.length > 0));
+
+  const { style } = useViewportFloatingPosition(anchorRef, visible, {
+    align: 'start',
+    gap: 6,
+    margin: 8,
+    matchTriggerWidth: true,
+    minWidth: 240,
+    maxWidth: 680,
+    maxHeight: 296,
+    flipThreshold: 185,
+    resolveAnchor,
+  });
+
+  if (!visible) {
+    return <div ref={anchorRef} className="h-0 w-full pointer-events-none" aria-hidden="true" />;
   }
 
   return (
-    <div
-      onPointerDown={onInteract}
-      onMouseDown={onInteract}
-      onTouchStart={onInteract}
-      className={`relative z-50 mt-1.5 rounded-2xl border border-slate-200/80 dark:border-white/[0.1] bg-white/95 dark:bg-[#12161f]/95 backdrop-blur-md shadow-xl p-2 space-y-2 ${className}`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <BookOpen className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-          <TagDictionarySelector
-            presetId={presetId}
-            onChange={switchPreset}
-            loading={loading}
-            count={meta.count}
-            hasCustomCsv={hasCustomCsv}
-            compact
-            onInteract={onInteract}
-          />
-        </div>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            className="kora-btn-glass h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0"
-            aria-label="자동완성 닫기"
+    <>
+      <div ref={anchorRef} className="h-0 w-full pointer-events-none" aria-hidden="true" />
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            style={style}
+            onPointerDown={onInteract}
+            onMouseDown={onInteract}
+            onTouchStart={onInteract}
+            className={`z-[140] flex flex-col overflow-hidden rounded-2xl border border-slate-200/80 dark:border-white/[0.12] bg-white/97 dark:bg-[#12161f]/97 backdrop-blur-md shadow-2xl shadow-black/60 p-2 gap-2 ${className}`}
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        )}
-      </div>
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <BookOpen className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                <TagDictionarySelector
+                  presetId={presetId}
+                  onChange={switchPreset}
+                  loading={loading}
+                  count={meta.count}
+                  hasCustomCsv={hasCustomCsv}
+                  compact
+                  onInteract={onInteract}
+                />
+              </div>
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="kora-btn-glass h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0"
+                  aria-label="자동완성 닫기"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
 
-      {loading && matches.length === 0 ? (
-        <div className="py-3 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
-          <span>태그 사전 불러오는 중...</span>
-        </div>
-      ) : (
-        <div className="max-h-60 overflow-y-auto space-y-1.5 pr-0.5">
-          {matches.map((entry) => (
-            <TagSuggestionItem
-              key={entry.rawTag || entry.tag}
-              entry={entry}
-              dense
-              onInteract={onInteract}
-              onSelect={(selected) => {
-                const applied = applySelectedTagAtCursor(value, selected.tag, cursorPos);
-                onChange(applied.text);
-                onCursorAdvance?.(applied.cursorPos);
-              }}
-            />
-          ))}
-        </div>
-      )}
-    </div>
+            {loading && matches.length === 0 ? (
+              <div className="py-3 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                <span>태그 사전 불러오는 중...</span>
+              </div>
+            ) : (
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-1.5 pr-0.5">
+                {matches.map((entry) => (
+                  <TagSuggestionItem
+                    key={entry.rawTag || entry.tag}
+                    entry={entry}
+                    dense
+                    onInteract={onInteract}
+                    onSelect={(selected) => {
+                      const applied = applySelectedTagAtCursor(value, selected.tag, cursorPos);
+                      onChange(applied.text);
+                      onCursorAdvance?.(applied.cursorPos);
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
+    </>
   );
 };

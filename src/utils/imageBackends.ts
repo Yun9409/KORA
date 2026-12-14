@@ -14,6 +14,7 @@ import {
   getEffectiveActiveSdLoras,
   getSelectedSdModelConfig,
   isSdVaultModelPath,
+  normalizeModelMatchKey,
   resolveSdStudioSettings,
 } from './sdStudioHelpers';
 import {
@@ -2634,6 +2635,29 @@ async function generateViaComfyUi(
   }
 }
 
+function normalizeNightmareFlowId(rawFlow?: string): string {
+  const clean = (rawFlow || '').trim();
+  if (!clean) return 'current';
+  if (/^saved:\s*current$/i.test(clean) || /^current$/i.test(clean)) {
+    return 'current';
+  }
+  return clean;
+}
+
+function formatNightmareLoraSpec(activeLoras: ActiveLoraItem[] = []): string {
+  const specs: string[] = [];
+  for (const lora of activeLoras) {
+    if (lora.enabled === false) continue;
+    const rawPathOrName = (lora.name || lora.filePath || '').trim();
+    const rawBase = rawPathOrName.split(/[\\/]/).pop() || rawPathOrName;
+    const cleanName = rawBase.replace(/\.(safetensors|ckpt|pt|gguf)$/i, '').trim();
+    if (!cleanName || !Number.isFinite(lora.weight) || lora.weight === 0) continue;
+    const weightStr = Number(lora.weight).toFixed(2).replace(/\.?0+$/, '');
+    specs.push(`${cleanName}@${weightStr}`);
+  }
+  return specs.join(', ');
+}
+
 function isLoopbackNightmareUrl(rawUrl: string): boolean {
   const clean = (rawUrl || '').trim().toLowerCase();
   if (!clean) return true;
@@ -2719,7 +2743,7 @@ async function generateViaNightmare(
   const usedSeed = resolveSeed(settings.imgSeed);
   const isImg2Img = Boolean(params.initImageDataUrl);
   const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
-  const configuredFlow = (settings.nightmareFlow || 'current').trim();
+  const configuredFlow = normalizeNightmareFlowId(settings.nightmareFlow || 'current');
   const runFlow =
     isImg2Img && (!configuredFlow || configuredFlow === 'txt2img')
       ? 'img2img'
@@ -2937,14 +2961,9 @@ async function generateViaNightmare(
       runPayload.cfg = settings.imgCfgScale;
       runPayload.width = Math.max(256, Math.round(settings.imgWidth / 16) * 16);
       runPayload.height = Math.max(256, Math.round(settings.imgHeight / 16) * 16);
-      const activeLoras = (settings.activeLoras || []).filter(
-        (l) => l.name.trim() && l.weight !== 0
-      );
-      if (activeLoras.length > 0) {
-        runPayload.loras = activeLoras.map((l) => ({
-          name: l.name,
-          strength: l.weight,
-        }));
+      const loraSpec = formatNightmareLoraSpec(settings.activeLoras || []);
+      if (loraSpec) {
+        runPayload.loras = loraSpec;
       }
     }
 
@@ -3025,11 +3044,10 @@ async function generateViaNightmare(
         const fData = flowsRes?.data as
           | { saved?: Array<string | { id?: string; name?: string }> }
           | undefined;
-        const firstSavedRaw = Array.isArray(fData?.saved) ? fData.saved[0] : undefined;
-        const firstSavedName =
-          typeof firstSavedRaw === 'string'
-            ? firstSavedRaw
-            : firstSavedRaw?.id || firstSavedRaw?.name || '';
+        const savedEntries = (Array.isArray(fData?.saved) ? fData.saved : [])
+          .map((item) => (typeof item === 'string' ? item : item?.id || item?.name || '').trim())
+          .filter((name) => Boolean(name) && !/^(saved:\s*)?current$/i.test(name));
+        const firstSavedName = savedEntries[0] || '';
         if (firstSavedName) {
           const savedFlowId = firstSavedName.startsWith('saved:')
             ? firstSavedName
@@ -3239,6 +3257,339 @@ export function isDirectImageGenTriggerCommand(input: string): boolean {
  * Supports custom API model configurations (`kind === 'api'`) with body template JSON overrides,
  * and on Android APK falls back transparently to the embedded Nightmare engine when local loopback 8081 is offline.
  */
+/**
+ * Isolated SD Studio execution over embedded Nightmare HTTP API.
+ * Strictly references ONLY the selected model identifier and SD Studio's own UI parameters
+ * (Steps, CFG Scale, Resolution, Seed, and SD Studio Active LoRAs).
+ * Never touches Nightmare's reserved `"current"` canvas flow, `"saved:current"`, or Nightmare session state.
+ */
+async function generateSdStudioViaIsolatedNightmare(
+  settings: EngineSettings,
+  params: GenerateImageParams,
+  fallbackTargetBase: string
+): Promise<GenerateImageResult> {
+  const selectedModel = getSelectedSdModelConfig(settings);
+  const conn = await resolveEmbeddedNightmareConnection(settings);
+  const installedModels = conn.installedModels || [];
+
+  const candidateQueries = [
+    selectedModel?.nightmareModelId?.trim(),
+    selectedModel?.apiModelName?.trim(),
+    selectedModel?.name?.trim(),
+    settings.sdModelName?.trim(),
+  ].filter((v): v is string => Boolean(v));
+
+  let matchedModel: { id: string; label: string; family: string } | undefined;
+  for (const q of candidateQueries) {
+    const qLower = q.toLowerCase();
+    const qNorm = normalizeModelMatchKey(q);
+    matchedModel = installedModels.find(
+      (m) =>
+        m.id.toLowerCase() === qLower ||
+        m.label.toLowerCase() === qLower ||
+        (qNorm && (normalizeModelMatchKey(m.id) === qNorm || normalizeModelMatchKey(m.label) === qNorm))
+    );
+    if (matchedModel) break;
+  }
+
+  const isExplicitLocalVaultFileModel = Boolean(
+    selectedModel &&
+      !selectedModel.isNightmareShared &&
+      !selectedModel.nightmareModelId &&
+      (selectedModel.checkpointPath?.trim() || selectedModel.diffusionModelPath?.trim())
+  );
+
+  if (isExplicitLocalVaultFileModel && !matchedModel) {
+    throw new Error(
+      `로컬 SD 서버(${fallbackTargetBase})에 연결할 수 없습니다. 선택한 로컬 파일 모델(${selectedModel?.name || '모델'})을 실행하려면 로컬 SD 서버를 실행하거나 모델 선택창에서 실행 가능한 모델을 선택해 주세요.`
+    );
+  }
+
+  const resolvedModelId =
+    matchedModel?.id ||
+    selectedModel?.nightmareModelId?.trim() ||
+    (!selectedModel && settings.sdModelName.trim() && !isSdVaultModelPath(settings.sdModelName)
+      ? settings.sdModelName.trim()
+      : '');
+
+  if (conn.embedded && (conn.installedCount ?? installedModels.length) === 0 && !resolvedModelId) {
+    throw new Error(
+      `로컬 SD 서버(${fallbackTargetBase})가 응답하지 않으며, 사용 가능한 모델이 아직 없습니다. 로컬 SD 서버 주소를 확인하거나 모델을 먼저 준비해 주세요.`
+    );
+  }
+
+  const base = conn.base;
+  const token = conn.token;
+  const extraHeaders: Record<string, string> = {};
+  const usedSeed = resolveSeed(settings.imgSeed);
+  const steps = Math.max(1, settings.imgSteps);
+  const cfgScale = settings.imgCfgScale;
+  const width = Math.max(256, Math.round(settings.imgWidth / 8) * 8);
+  const height = Math.max(256, Math.round(settings.imgHeight / 8) * 8);
+  const isImg2Img = Boolean(params.initImageDataUrl);
+
+  const basePrompt = settings.imgPromptPrefix?.trim()
+    ? combineImagePrompt(settings.imgPromptPrefix.trim(), params.prompt)
+    : params.prompt.trim();
+  const effectiveLoras = getEffectiveActiveSdLoras(settings);
+  const promptWithLoras = appendActiveLorasToPrompt(basePrompt, effectiveLoras);
+  const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
+  const samplerName = mapSamplerForBackend(settings.imgSampler, 'sd');
+  const schedulerName = mapSchedulerForBackend(settings.imgScheduler, 'sd');
+  const showPreview = settings.sdStudio?.showDiffusionProcess ?? true;
+  const displayModelName =
+    selectedModel?.name || matchedModel?.label || resolvedModelId || 'SD Studio';
+
+  const onAbort = () => {
+    void resolveRemoteOrJsonCall({
+      targetUrl: `${base}/cancel`,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload: {},
+      timeoutMs: 5000,
+    }).catch(() => {});
+  };
+  if (params.signal) {
+    params.signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  let pollStopped = false;
+  let pollInFlight = false;
+  let lastPreviewDataUrl: string | undefined;
+  let progressInterval: number | null = null;
+
+  params.onProgress?.({
+    phase: `${displayModelName} 생성 요청 중 (${steps} Steps)...`,
+    totalSteps: steps,
+  });
+
+  if (params.onProgress) {
+    progressInterval = window.setInterval(() => {
+      if (pollStopped || pollInFlight || params.signal?.aborted) return;
+      pollInFlight = true;
+      void resolveRemoteOrJsonCall({
+        targetUrl: `${base}/sdapi/v1/progress?skip_current_image=${showPreview ? 'false' : 'true'}`,
+        method: 'GET',
+        token,
+        extraHeaders,
+        timeoutMs: 4000,
+      })
+        .then((progRes) => {
+          if (pollStopped || params.signal?.aborted) return;
+          const pData = progRes.data as
+            | {
+                progress?: number;
+                eta_relative?: number;
+                current_image?: string | null;
+                state?: {
+                  sampling_step?: number;
+                  sampling_steps?: number;
+                  job?: string;
+                };
+              }
+            | undefined;
+
+          let previewDataUrl = showPreview ? lastPreviewDataUrl : undefined;
+          if (
+            showPreview &&
+            typeof pData?.current_image === 'string' &&
+            pData.current_image.trim().length > 64
+          ) {
+            const rawImg = pData.current_image.trim();
+            if (rawImg.startsWith('data:image/')) {
+              previewDataUrl = rawImg;
+            } else {
+              const mime = rawImg.startsWith('/9j/')
+                ? 'image/jpeg'
+                : rawImg.startsWith('UklGR')
+                  ? 'image/webp'
+                  : 'image/png';
+              previewDataUrl = `data:${mime};base64,${rawImg}`;
+            }
+            lastPreviewDataUrl = previewDataUrl;
+          }
+
+          const pct =
+            typeof pData?.progress === 'number' && pData.progress > 0
+              ? Math.min(100, Math.max(0, Math.round(pData.progress * 100)))
+              : undefined;
+          const step =
+            typeof pData?.state?.sampling_step === 'number'
+              ? pData.state.sampling_step
+              : undefined;
+          const totalSteps =
+            typeof pData?.state?.sampling_steps === 'number' && pData.state.sampling_steps > 0
+              ? pData.state.sampling_steps
+              : steps;
+          const etaSeconds =
+            typeof pData?.eta_relative === 'number' && pData.eta_relative > 0
+              ? Math.round(pData.eta_relative)
+              : undefined;
+
+          params.onProgress?.({
+            step,
+            totalSteps,
+            percent: pct,
+            etaSeconds,
+            phase:
+              step !== undefined && totalSteps
+                ? `샘플링 중 (${step}/${totalSteps})`
+                : pct !== undefined
+                  ? `렌더링 중 (${pct}%)`
+                  : pData?.state?.job || '이미지 생성 중...',
+            previewDataUrl,
+          });
+        })
+        .catch((pollErr) => {
+          const errMsg = pollErr instanceof Error ? pollErr.message : String(pollErr);
+          if (/HTTP (400|404|405|501)\b/i.test(errMsg)) {
+            pollStopped = true;
+            if (progressInterval !== null) {
+              window.clearInterval(progressInterval);
+              progressInterval = null;
+            }
+          }
+        })
+        .finally(() => {
+          pollInFlight = false;
+        });
+    }, 450);
+  }
+
+  const callWithBootRetry = async (opts: Parameters<typeof resolveRemoteOrJsonCall>[0]) => {
+    try {
+      return await resolveRemoteOrJsonCall(opts);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        conn.embedded &&
+        !params.signal?.aborted &&
+        /failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)
+      ) {
+        await new Promise((r) => setTimeout(r, 750));
+        return await resolveRemoteOrJsonCall(opts);
+      }
+      throw err;
+    }
+  };
+
+  try {
+    if (isImg2Img && params.initImageDataUrl) {
+      const runPayload: Record<string, unknown> = {
+        flow: 'img2img',
+        ...(resolvedModelId ? { model: resolvedModelId } : {}),
+        prompt: promptWithLoras,
+        ...(negText ? { negative: negText } : {}),
+        seed: usedSeed,
+        steps,
+        cfg: cfgScale,
+        width,
+        height,
+        denoise: Math.max(0.05, Math.min(1, settings.imgDenoisingStrength || 0.65)),
+        images: { image: stripDataUrlPrefix(params.initImageDataUrl) },
+      };
+      const runRes = await callWithBootRetry({
+        targetUrl: `${base}/run`,
+        method: 'POST',
+        token,
+        extraHeaders,
+        payload: runPayload,
+        timeoutMs: 0,
+        signal: params.signal,
+      });
+      const runData = runRes.data as {
+        results?: Array<{ url?: string; name?: string }>;
+      };
+      const firstResult = runData?.results?.[0];
+      if (!firstResult?.url) {
+        throw new Error('이미지 생성 응답에서 결과 이미지 경로를 찾지 못했습니다.');
+      }
+      const resultUrl = firstResult.url.startsWith('http')
+        ? firstResult.url
+        : `${base}${firstResult.url.startsWith('/') ? '' : '/'}${firstResult.url}`;
+      const imgRes = await resolveRemoteOrJsonCall({
+        targetUrl: resultUrl,
+        method: 'GET',
+        token,
+        extraHeaders,
+        expectBinary: true,
+        timeoutMs: 60000,
+        signal: params.signal,
+      });
+      if (!imgRes.bytes || imgRes.bytes.length === 0) {
+        throw new Error('결과 이미지를 다운로드하지 못했습니다.');
+      }
+      const mime = detectImageMime(imgRes.bytes);
+      return {
+        dataUrl: `data:${mime};base64,${uint8ToBase64(imgRes.bytes)}`,
+        seed: usedSeed,
+        model: displayModelName,
+        backend: 'sd',
+      };
+    }
+
+    const txt2ImgPayload: Record<string, unknown> = {
+      prompt: promptWithLoras,
+      ...(negText ? { negative_prompt: negText } : {}),
+      steps,
+      cfg_scale: cfgScale,
+      width,
+      height,
+      seed: usedSeed,
+      batch_size: 1,
+      ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
+      ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
+      ...(resolvedModelId
+        ? { override_settings: { sd_model_checkpoint: resolvedModelId } }
+        : {}),
+    };
+
+    const res = await callWithBootRetry({
+      targetUrl: `${base}/sdapi/v1/txt2img`,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload: txt2ImgPayload,
+      timeoutMs: 0,
+      signal: params.signal,
+    });
+    const data = res.data as { images?: string[] };
+    const firstImg = data?.images?.[0];
+    if (!firstImg) {
+      throw new Error('이미지 생성 응답에 결과 이미지(images[0])가 없습니다.');
+    }
+    const bytes = base64ToUint8(firstImg);
+    const mime = detectImageMime(bytes);
+    return {
+      dataUrl: ensureDataUrl(firstImg, mime),
+      seed: usedSeed,
+      model: displayModelName,
+      backend: 'sd',
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/409/.test(msg)) {
+      throw new Error('엔진이 현재 다른 이미지를 생성 중입니다. 잠시 후 다시 시도해 주세요.');
+    }
+    if (/failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)) {
+      throw new Error(
+        `로컬 SD 서버(${fallbackTargetBase}) 및 내장 이미지 엔진에 연결할 수 없습니다. 엔진 실행 상태를 확인해 주세요.`
+      );
+    }
+    throw err;
+  } finally {
+    pollStopped = true;
+    if (progressInterval !== null) {
+      window.clearInterval(progressInterval);
+    }
+    if (params.signal) {
+      params.signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
 async function generateViaLaylaSd(
   settings: EngineSettings,
   params: GenerateImageParams
@@ -3357,24 +3708,7 @@ async function generateViaLaylaSd(
       (err instanceof Error && err.name === 'AbortError');
     const isDefaultLoopback = /^https?:\/\/(127\.0\.0\.1|localhost):8081(\/|$)/i.test(targetBase);
     if (!isAbort && isNativeAndroidApp() && isDefaultLoopback) {
-      params.onProgress?.({
-        phase: '로컬 이미지 (8081) 미응답 · 내장 Nightmare 공유 모델 엔진으로 전환 중...',
-      });
-      const sharedNightmareSettings: EngineSettings = {
-        ...settings,
-        nightmareModelName: settings.sdModelName.trim() || settings.nightmareModelName,
-      };
-      const prefixedPrompt = settings.imgPromptPrefix?.trim()
-        ? combineImagePrompt(settings.imgPromptPrefix.trim(), params.prompt)
-        : params.prompt;
-      const fallbackRes = await generateViaNightmare(sharedNightmareSettings, {
-        ...params,
-        prompt: prefixedPrompt,
-      });
-      return {
-        ...fallbackRes,
-        backend: 'sd',
-      };
+      return await generateSdStudioViaIsolatedNightmare(settings, params, targetBase);
     }
     throw err;
   }
@@ -3682,8 +4016,13 @@ export async function testImageBackendConnection(
       const collectFlows = (arr?: Array<string | { id?: string; name?: string }>, prefix = '') => {
         if (!Array.isArray(arr)) return;
         for (const item of arr) {
-          const val = typeof item === 'string' ? item : item?.id || item?.name || '';
-          if (val) flowSet.add(prefix && !val.startsWith(prefix) ? `${prefix}${val}` : val);
+          const rawVal = (typeof item === 'string' ? item : item?.id || item?.name || '').trim();
+          if (!rawVal) continue;
+          if (/^(saved:\s*)?current$/i.test(rawVal)) {
+            flowSet.add('current');
+            continue;
+          }
+          flowSet.add(prefix && !rawVal.startsWith(prefix) ? `${prefix}${rawVal}` : rawVal);
         }
       };
       if (Array.isArray(flowsData)) {

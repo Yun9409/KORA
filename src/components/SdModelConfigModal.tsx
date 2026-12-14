@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
   Cpu,
   FileCode2,
   FolderOpen,
-  FolderSync,
   HardDrive,
   Layers,
   Loader2,
@@ -41,6 +40,12 @@ import {
   SD_WEIGHT_TYPE_PILLS,
   stripModelFileExtension,
 } from '../utils/sdStudioHelpers';
+import {
+  NumericInput,
+  OptionalNumericInput,
+  stripLeadingZerosNumericDraft,
+} from './NumericInput';
+import { ViewportSelect } from './ViewportDropdown';
 
 interface SdModelConfigModalProps {
   open: boolean;
@@ -131,23 +136,6 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
       setDraft(null);
     }
   }, [open, model]);
-
-  const sharedModelHints = useMemo(
-    () => nightmareSharedFiles.filter((f) => f.kind === 'model'),
-    [nightmareSharedFiles]
-  );
-  const sharedVaeHints = useMemo(
-    () => nightmareSharedFiles.filter((f) => f.kind === 'vae'),
-    [nightmareSharedFiles]
-  );
-  const sharedLoraHints = useMemo(
-    () => nightmareSharedFiles.filter((f) => f.kind === 'lora'),
-    [nightmareSharedFiles]
-  );
-  const sharedEncoderHints = useMemo(
-    () => nightmareSharedFiles.filter((f) => f.kind === 'encoder'),
-    [nightmareSharedFiles]
-  );
 
   if (!open || !draft) return null;
 
@@ -398,17 +386,17 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                   DiT 아키텍처 계열
                 </label>
-                <select
+                <ViewportSelect
+                  ariaLabel="DiT 아키텍처 계열"
                   value={draft.ditArch || 'moss'}
-                  onChange={(e) => patchDraft({ ditArch: e.target.value as SdDitArch })}
+                  options={SD_DIT_ARCH_OPTIONS.map((opt) => ({
+                    value: opt.id,
+                    label: opt.label,
+                    subLabel: opt.desc,
+                  }))}
+                  onChange={(val) => patchDraft({ ditArch: val as SdDitArch })}
                   className={inputCls}
-                >
-                  {SD_DIT_ARCH_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             )}
 
@@ -417,17 +405,17 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                   체크포인트 아키텍처
                 </label>
-                <select
+                <ViewportSelect
+                  ariaLabel="체크포인트 아키텍처"
                   value={draft.checkpointArch || 'sdxl'}
-                  onChange={(e) => patchDraft({ checkpointArch: e.target.value as SdCheckpointArch })}
+                  options={SD_CHECKPOINT_ARCH_OPTIONS.map((opt) => ({
+                    value: opt.id,
+                    label: opt.label,
+                    subLabel: opt.desc,
+                  }))}
+                  onChange={(val) => patchDraft({ checkpointArch: val as SdCheckpointArch })}
                   className={inputCls}
-                >
-                  {SD_CHECKPOINT_ARCH_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             )}
 
@@ -487,53 +475,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
               </div>
             )}
 
-            {sharedPaths.shareNightmarePaths && (
-              <div className="flex items-start gap-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-300">
-                <FolderSync className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <span className="font-semibold">Nightmare 모델·VAE·LoRA 경로 공유 활성</span>
-                  {sharedPaths.modelsDir ? (
-                    <p className="font-mono text-[10px] opacity-85 truncate">
-                      {sharedPaths.modelsDir}
-                    </p>
-                  ) : (
-                    <p className="text-[10px] opacity-85">
-                      상대 파일명만 입력해도 Nightmare와 동일한 저장 폴더를 참조해 중복 복사를 방지합니다.
-                    </p>
-                  )}
-                </div>
-              </div>
-            )}
           </div>
-
-          <datalist id="kora-sd-shared-models">
-            {sharedModelHints.map((f) => (
-              <option key={f.path} value={f.path}>
-                {f.name} (Nightmare 공유)
-              </option>
-            ))}
-          </datalist>
-          <datalist id="kora-sd-shared-vaes">
-            {sharedVaeHints.map((f) => (
-              <option key={f.path} value={f.path}>
-                {f.name} (Nightmare 공유)
-              </option>
-            ))}
-          </datalist>
-          <datalist id="kora-sd-shared-loras">
-            {sharedLoraHints.map((f) => (
-              <option key={f.path} value={f.path}>
-                {f.name} (Nightmare 공유)
-              </option>
-            ))}
-          </datalist>
-          <datalist id="kora-sd-shared-encoders">
-            {sharedEncoderHints.map((f) => (
-              <option key={f.path} value={f.path}>
-                {f.name} (Nightmare 공유)
-              </option>
-            ))}
-          </datalist>
 
           {/* 1. 모델 파일 */}
           <div className={`${tileCls} rounded-2xl overflow-hidden`}>
@@ -552,10 +494,9 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
-                      list="kora-sd-shared-models"
                       value={draft.checkpointPath || ''}
                       onChange={(e) => patchDraft({ checkpointPath: e.target.value })}
-                      placeholder="모델 파일명 또는 공유 경로"
+                      placeholder="모델 파일명 또는 보관함 경로"
                       className={`${inputCls} flex-1 min-w-0`}
                     />
                     {renderPickButton('checkpointPath', 'checkpoints', (path, name) =>
@@ -578,7 +519,6 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
-                      list="kora-sd-shared-models"
                       value={draft.diffusionModelPath || ''}
                       onChange={(e) => patchDraft({ diffusionModelPath: e.target.value })}
                       placeholder="DiT standalone diffusion 파일 경로"
@@ -601,7 +541,6 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
-                        list="kora-sd-shared-models"
                         value={draft.highNoiseDiffusionModelPath || ''}
                         onChange={(e) => patchDraft({ highNoiseDiffusionModelPath: e.target.value })}
                         placeholder="선택 사항"
@@ -619,7 +558,6 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
-                        list="kora-sd-shared-models"
                         value={draft.uncondDiffusionModelPath || ''}
                         onChange={(e) => patchDraft({ uncondDiffusionModelPath: e.target.value })}
                         placeholder="선택 사항"
@@ -637,10 +575,9 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
-                        list="kora-sd-shared-vaes"
                         value={draft.vaePath || ''}
                         onChange={(e) => patchDraft({ vaePath: e.target.value })}
-                        placeholder="Nightmare 공유 VAE 또는 경로"
+                        placeholder="VAE 파일명 또는 보관함 경로"
                         className={`${inputCls} flex-1 min-w-0`}
                       />
                       {renderPickButton('vaePath', 'vae', (path) => patchDraft({ vaePath: path }))}
@@ -653,7 +590,6 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
-                        list="kora-sd-shared-vaes"
                         value={draft.taePath || ''}
                         onChange={(e) => patchDraft({ taePath: e.target.value })}
                         placeholder="선택 사항"
@@ -694,7 +630,6 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
-                        list="kora-sd-shared-encoders"
                         value={draft[field] || ''}
                         onChange={(e) => patchDraft({ [field]: e.target.value })}
                         placeholder="기본값 (자동)"
@@ -771,14 +706,14 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       <span className="flex-1 min-w-0 text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
                         {l.name}
                       </span>
-                      <input
-                        type="number"
-                        step="0.1"
+                      <NumericInput
                         value={l.weight}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
+                        allowFloat
+                        fallbackOnEmpty={1}
+                        ariaLabel={`${l.name} 가중치`}
+                        onChange={(v) => {
                           const next = [...(draft.pinnedLoras || [])];
-                          next[idx] = { ...l, weight: Number.isFinite(v) ? v : 0 };
+                          next[idx] = { ...l, weight: v };
                           patchDraft({ pinnedLoras: next });
                         }}
                         className="kora-input w-20 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
@@ -800,7 +735,6 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <input
                       type="text"
-                      list="kora-sd-shared-loras"
                       value={newLoraName}
                       onChange={(e) => {
                         setNewLoraName(e.target.value);
@@ -814,10 +748,15 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       setNewLoraFilePath(path);
                     })}
                     <input
-                      type="number"
-                      step="0.1"
+                      type="text"
+                      inputMode="decimal"
                       value={newLoraWeight}
-                      onChange={(e) => setNewLoraWeight(e.target.value)}
+                      onChange={(e) => {
+                        const clean = stripLeadingZerosNumericDraft(e.target.value);
+                        if (clean === '' || clean === '-' || clean === '.' || clean === '-.' || /^-?\d*\.?\d*$/.test(clean)) {
+                          setNewLoraWeight(clean);
+                        }
+                      }}
                       placeholder="강도"
                       className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
                     />
@@ -991,15 +930,12 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       VRAM budget (MB)
                     </label>
-                    <input
-                      type="number"
-                      value={draft.vramBudgetMb ?? ''}
-                      onChange={(e) =>
-                        patchDraft({
-                          vramBudgetMb: e.target.value === '' ? undefined : Number(e.target.value),
-                        })
-                      }
+                    <OptionalNumericInput
+                      value={draft.vramBudgetMb}
+                      min={1}
+                      onChange={(vramBudgetMb) => patchDraft({ vramBudgetMb })}
                       placeholder="자동"
+                      ariaLabel="VRAM budget (MB)"
                       className={inputCls}
                     />
                   </div>
@@ -1007,15 +943,12 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       CPU threads
                     </label>
-                    <input
-                      type="number"
-                      value={draft.cpuThreads ?? ''}
-                      onChange={(e) =>
-                        patchDraft({
-                          cpuThreads: e.target.value === '' ? undefined : Number(e.target.value),
-                        })
-                      }
+                    <OptionalNumericInput
+                      value={draft.cpuThreads}
+                      min={1}
+                      onChange={(cpuThreads) => patchDraft({ cpuThreads })}
                       placeholder="자동"
+                      ariaLabel="CPU threads"
                       className={inputCls}
                     />
                   </div>

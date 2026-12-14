@@ -8,7 +8,6 @@ import {
   Dices,
   Eye,
   FolderOpen,
-  FolderSync,
   Image as ImageIcon,
   Images,
   Layers,
@@ -59,7 +58,6 @@ import {
   isNativeAndroidApp,
   KoraOnDevice,
   type EmbeddedNightmareModelInfo,
-  type EmbeddedNightmareSharedFile,
   type SdVaultFileEntry,
 } from '../utils/nativeBridge';
 import { runWithImageBackendLifecycle } from '../utils/onDeviceLifecycle';
@@ -86,10 +84,16 @@ import {
   type SdCandidateFile,
 } from '../utils/sdStudioHelpers';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
+import {
+  NumericInput,
+  OptionalNumericInput,
+  stripLeadingZerosNumericDraft,
+} from './NumericInput';
 import { PromptPrefixPresetBar } from './PromptPrefixPresetBar';
 import { SdModelConfigModal } from './SdModelConfigModal';
 import { SdModelPickerSheet } from './SdModelPickerSheet';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
+import { ViewportComboInput } from './ViewportDropdown';
 
 interface SdStudioViewProps {
   settings: EngineSettings;
@@ -184,7 +188,6 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [serverUpscalers, setServerUpscalers] = useState<string[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [nightmareModels, setNightmareModels] = useState<EmbeddedNightmareModelInfo[]>([]);
-  const [nightmareSharedFiles, setNightmareSharedFiles] = useState<EmbeddedNightmareSharedFile[]>([]);
   const [vaultFiles, setVaultFiles] = useState<SdVaultFileEntry[]>([]);
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
 
@@ -260,7 +263,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     [galleryItems]
   );
 
-  // Discover shared Nightmare paths & KORA vault files on Android (zero duplicate storage)
+  // Discover KORA private vault files + Nightmare model list ONLY (no Nightmare session/path/file coupling)
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
     let active = true;
@@ -274,31 +277,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       .then((st) => {
         if (!active || !st) return;
         setNightmareModels(Array.isArray(st.installedModels) ? st.installedModels : []);
-        setNightmareSharedFiles(
-          Array.isArray(st.sharedModelFiles) ? st.sharedModelFiles : []
-        );
-        if (
-          studio.sharedPaths.shareNightmarePaths &&
-          (st.modelsRoot || st.vaeDir || st.lorasDir) &&
-          (!studio.sharedPaths.modelsDir ||
-            !studio.sharedPaths.vaeDir ||
-            !studio.sharedPaths.lorasDir)
-        ) {
-          patchStudio({
-            sharedPaths: {
-              ...studio.sharedPaths,
-              modelsDir: studio.sharedPaths.modelsDir || st.modelsRoot || '',
-              vaeDir: studio.sharedPaths.vaeDir || st.vaeDir || '',
-              lorasDir: studio.sharedPaths.lorasDir || st.lorasDir || '',
-            },
-          });
-        }
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [studio.sharedPaths, patchStudio]);
+  }, []);
 
   const refreshServerCatalog = useCallback(async () => {
     setLoadingCatalog(true);
@@ -379,17 +363,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       seen.add(vf.path);
       out.push({ path: vf.path, name: vf.name, category: vf.category });
     }
-    for (const nf of nightmareSharedFiles) {
-      if (!nf.path || seen.has(nf.path)) continue;
-      seen.add(nf.path);
-      out.push({
-        path: nf.path,
-        name: nf.name,
-        category: nf.kind === 'vae' ? 'vae' : nf.kind === 'lora' ? 'loras' : 'encoders',
-      });
-    }
     return out;
-  }, [vaultFiles, nightmareSharedFiles]);
+  }, [vaultFiles]);
 
   const handleSelectModel = (model: SdModelConfig) => {
     const cleanedModel = applyModelSwitchCleanSet(model, combinedCandidateFiles);
@@ -398,6 +373,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       ? studio.models.map((m) => (m.id === cleanedModel.id ? cleanedModel : m))
       : [cleanedModel, ...studio.models];
     const checkpointOrName =
+      cleanedModel.nightmareModelId ||
       cleanedModel.apiModelName ||
       cleanedModel.checkpointPath ||
       cleanedModel.diffusionModelPath ||
@@ -425,7 +401,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       ...(shouldSyncName
         ? {
             sdModelName:
-              updated.checkpointPath || updated.diffusionModelPath || updated.name,
+              updated.nightmareModelId ||
+              updated.apiModelName ||
+              updated.checkpointPath ||
+              updated.diffusionModelPath ||
+              updated.name,
           }
         : {}),
       sdStudio: {
@@ -466,6 +446,14 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     }
   };
 
+  const updateActiveLoras = useCallback(
+    (nextLoras: ActiveLoraItem[]) => {
+      onUpdateSettings({ activeLoras: nextLoras });
+      syncSdModelsRegistry(studio.models, nextLoras);
+    },
+    [onUpdateSettings, studio.models]
+  );
+
   const handleAddLora = (nameOrPath: string, weightVal?: number, explicitPath?: string) => {
     const clean = nameOrPath.trim();
     const resolvedPath = (explicitPath || clean).trim();
@@ -479,8 +467,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       enabled: true,
     };
     const nextLoras = [...(settings.activeLoras || []), item];
-    onUpdateSettings({ activeLoras: nextLoras });
-    syncSdModelsRegistry(studio.models, nextLoras);
+    updateActiveLoras(nextLoras);
   };
 
   const handlePickLoraFile = async () => {
@@ -566,7 +553,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
       setResultImageUrl(res.dataUrl);
       setResultSeed(res.seed);
-      setResultModelName(res.model);
+      setResultModelName(selectedModel?.name || res.model);
 
       const dims = await probeImageDimensions(res.dataUrl);
       await saveGalleryImageToIdb(
@@ -608,9 +595,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     }
   };
 
-  const sharedLoraSuggestions = useMemo(
-    () => nightmareSharedFiles.filter((f) => f.kind === 'lora'),
-    [nightmareSharedFiles]
+  const vaultLoraSuggestions = useMemo(
+    () =>
+      vaultFiles
+        .filter((f) => f.category === 'loras' && f.path)
+        .map((f) => ({ name: f.name, path: f.path })),
+    [vaultFiles]
   );
 
   const advQuery = advancedSearch.trim().toLowerCase();
@@ -737,12 +727,6 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 <Cpu className="w-3.5 h-3.5" />
                 모델
               </span>
-              {studio.sharedPaths.shareNightmarePaths && (
-                <span className="text-[10.5px] font-medium text-emerald-600 dark:text-emerald-300 flex items-center gap-1">
-                  <FolderSync className="w-3 h-3" />
-                  보관함 · 공유 경로 연결
-                </span>
-              )}
             </div>
 
             <div className="kora-surface rounded-2xl p-3 space-y-2.5 border border-slate-200/75 dark:border-white/[0.08]">
@@ -1023,26 +1007,14 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
-                      <input
-                        type="number"
+                      <NumericInput
+                        value={settings.imgWidth}
                         min={512}
                         max={2048}
-                        step={8}
-                        value={settings.imgWidth}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (Number.isFinite(v)) {
-                            onUpdateSettings({ imgWidth: Math.min(2048, Math.max(64, Math.round(v))) });
-                          }
-                        }}
-                        onBlur={(e) => {
-                          const v = Number(e.target.value);
-                          const clamped = Number.isFinite(v)
-                            ? Math.min(2048, Math.max(512, Math.round(v / 8) * 8))
-                            : 512;
-                          onUpdateSettings({ imgWidth: clamped });
-                        }}
-                        aria-label="너비 직접 입력"
+                        roundMultiple={8}
+                        fallbackOnEmpty={512}
+                        onChange={(v) => onUpdateSettings({ imgWidth: v })}
+                        ariaLabel="너비 직접 입력"
                         className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
                       />
                     </div>
@@ -1084,26 +1056,14 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
-                      <input
-                        type="number"
+                      <NumericInput
+                        value={settings.imgHeight}
                         min={512}
                         max={2048}
-                        step={8}
-                        value={settings.imgHeight}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (Number.isFinite(v)) {
-                            onUpdateSettings({ imgHeight: Math.min(2048, Math.max(64, Math.round(v))) });
-                          }
-                        }}
-                        onBlur={(e) => {
-                          const v = Number(e.target.value);
-                          const clamped = Number.isFinite(v)
-                            ? Math.min(2048, Math.max(512, Math.round(v / 8) * 8))
-                            : 512;
-                          onUpdateSettings({ imgHeight: clamped });
-                        }}
-                        aria-label="높이 직접 입력"
+                        roundMultiple={8}
+                        fallbackOnEmpty={512}
+                        onChange={(v) => onUpdateSettings({ imgHeight: v })}
+                        ariaLabel="높이 직접 입력"
                         className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
                       />
                     </div>
@@ -1116,16 +1076,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                       Steps
                     </label>
-                    <input
-                      type="number"
+                    <NumericInput
+                      value={settings.imgSteps}
                       min={1}
                       max={150}
-                      value={settings.imgSteps}
-                      onChange={(e) =>
-                        onUpdateSettings({
-                          imgSteps: Math.max(1, Math.min(150, Number(e.target.value) || 20)),
-                        })
-                      }
+                      fallbackOnEmpty={20}
+                      onChange={(imgSteps) => onUpdateSettings({ imgSteps })}
+                      ariaLabel="Steps"
                       className={inputCls}
                     />
                   </div>
@@ -1133,17 +1090,14 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                       CFG Scale
                     </label>
-                    <input
-                      type="number"
-                      step={0.5}
+                    <NumericInput
+                      value={settings.imgCfgScale}
+                      allowFloat
                       min={0}
                       max={30}
-                      value={settings.imgCfgScale}
-                      onChange={(e) =>
-                        onUpdateSettings({
-                          imgCfgScale: Math.max(0, Number(e.target.value) || 0),
-                        })
-                      }
+                      fallbackOnEmpty={6.5}
+                      onChange={(imgCfgScale) => onUpdateSettings({ imgCfgScale })}
+                      ariaLabel="CFG Scale"
                       className={inputCls}
                     />
                   </div>
@@ -1152,16 +1106,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       Seed (-1 = 랜덤)
                     </label>
                     <div className="flex items-center gap-1">
-                      <input
-                        type="number"
+                      <NumericInput
                         value={settings.imgSeed}
-                        onChange={(e) =>
-                          onUpdateSettings({
-                            imgSeed: Number.isFinite(Number(e.target.value))
-                              ? Number(e.target.value)
-                              : -1,
-                          })
-                        }
+                        allowMinusOne
+                        fallbackOnEmpty={-1}
+                        onChange={(imgSeed) => onUpdateSettings({ imgSeed })}
+                        ariaLabel="Seed"
                         className={`${inputCls} flex-1`}
                       />
                       <button
@@ -1390,15 +1340,18 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 {loraPickerOpen && (
                   <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 space-y-2 border border-[#3B9EFF]/35">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <input
-                        type="text"
-                        list="kora-studio-lora-list"
+                      <ViewportComboInput
                         value={newLoraInput}
-                        onChange={(e) => {
-                          setNewLoraInput(e.target.value);
-                          setNewLoraFilePath(e.target.value);
+                        onChange={(val) => {
+                          setNewLoraInput(val);
+                          setNewLoraFilePath(val);
                         }}
+                        suggestions={[
+                          ...vaultLoraSuggestions.map((f) => f.path),
+                          ...serverLoras,
+                        ]}
                         placeholder="LoRA 이름 또는 파일 경로"
+                        ariaLabel="LoRA 이름 또는 파일 경로"
                         className={`${inputCls} flex-1 min-w-[140px]`}
                       />
                       <button
@@ -1416,18 +1369,31 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         {pickingLoraFile ? '복사 중…' : '파일 선택'}
                       </button>
                       <input
-                        type="number"
-                        step="0.1"
+                        type="text"
+                        inputMode="decimal"
                         value={newLoraWeightInput}
-                        onChange={(e) => setNewLoraWeightInput(e.target.value)}
+                        onChange={(e) => {
+                          const clean = stripLeadingZerosNumericDraft(e.target.value);
+                          if (
+                            clean === '' ||
+                            clean === '-' ||
+                            clean === '.' ||
+                            clean === '-.' ||
+                            /^-?\d*\.?\d*$/.test(clean)
+                          ) {
+                            setNewLoraWeightInput(clean);
+                          }
+                        }}
+                        aria-label="새 LoRA 강도"
                         className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
                       />
                       <button
                         type="button"
                         onClick={() => {
+                          const parsedW = Number(newLoraWeightInput);
                           handleAddLora(
                             newLoraInput,
-                            Number(newLoraWeightInput),
+                            Number.isFinite(parsedW) ? parsedW : 1,
                             newLoraFilePath || newLoraInput
                           );
                           setNewLoraInput('');
@@ -1439,26 +1405,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         추가
                       </button>
                     </div>
-                    <datalist id="kora-studio-lora-list">
-                      {sharedLoraSuggestions.map((f) => (
-                        <option key={f.path} value={f.path}>
-                          {f.name} (Nightmare 공유)
-                        </option>
-                      ))}
-                      {serverLoras.map((l) => (
-                        <option key={l} value={l} />
-                      ))}
-                    </datalist>
-                    {(serverLoras.length > 0 || sharedLoraSuggestions.length > 0) && (
+                    {(serverLoras.length > 0 || vaultLoraSuggestions.length > 0) && (
                       <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
-                        {sharedLoraSuggestions.map((f) => (
+                        {vaultLoraSuggestions.map((f) => (
                           <button
                             key={f.path}
                             type="button"
-                            onClick={() => handleAddLora(f.path, 1)}
+                            onClick={() => handleAddLora(stripModelFileExtension(f.name), 1, f.path)}
                             className="px-2 py-0.5 rounded-lg bg-violet-500/15 border border-violet-500/30 text-[10px] font-mono text-violet-600 dark:text-violet-300"
                           >
-                            + {f.name} (공유)
+                            + {f.name}
                           </button>
                         ))}
                         {serverLoras.map((l) => (
@@ -1496,7 +1452,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                               onChange={(e) => {
                                 const next = [...(settings.activeLoras || [])];
                                 next[idx] = { ...lora, enabled: e.target.checked };
-                                onUpdateSettings({ activeLoras: next });
+                                updateActiveLoras(next);
                               }}
                               className="accent-[#3B9EFF]"
                             />
@@ -1515,8 +1471,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                 const nextLoras = (settings.activeLoras || []).filter(
                                   (_, i) => i !== idx
                                 );
-                                onUpdateSettings({ activeLoras: nextLoras });
-                                syncSdModelsRegistry(studio.models, nextLoras);
+                                updateActiveLoras(nextLoras);
                                 void cleanupUnusedSdVaultFiles(
                                   [lora.filePath || lora.name],
                                   studio.models,
@@ -1539,7 +1494,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                   ...lora,
                                   weight: Number((lora.weight - 0.5).toFixed(2)),
                                 };
-                                onUpdateSettings({ activeLoras: next });
+                                updateActiveLoras(next);
                               }}
                               className="kora-btn-glass w-7 h-7 rounded-lg flex items-center justify-center text-xs"
                             >
@@ -1554,7 +1509,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                               onChange={(e) => {
                                 const next = [...(settings.activeLoras || [])];
                                 next[idx] = { ...lora, weight: Number(e.target.value) };
-                                onUpdateSettings({ activeLoras: next });
+                                updateActiveLoras(next);
                               }}
                               className="flex-1 accent-pink-500"
                             />
@@ -1566,27 +1521,26 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                   ...lora,
                                   weight: Number((lora.weight + 0.5).toFixed(2)),
                                 };
-                                onUpdateSettings({ activeLoras: next });
+                                updateActiveLoras(next);
                               }}
                               className="kora-btn-glass w-7 h-7 rounded-lg flex items-center justify-center text-xs"
                             >
                               +
                             </button>
-                            <input
-                              type="number"
-                              step="0.1"
+                            <NumericInput
                               value={lora.weight}
-                              onChange={(e) => {
-                                const parsed = Number(e.target.value);
+                              allowFloat
+                              fallbackOnEmpty={1}
+                              onChange={(v) => {
                                 const next = [...(settings.activeLoras || [])];
                                 next[idx] = {
                                   ...lora,
-                                  weight: Number.isFinite(parsed) ? parsed : 0,
+                                  weight: v,
                                 };
-                                onUpdateSettings({ activeLoras: next });
+                                updateActiveLoras(next);
                               }}
                               className="kora-input w-20 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
-                              aria-label={`${lora.name} 강도`}
+                              ariaLabel={`${lora.name} 강도`}
                             />
                           </div>
                         </div>
@@ -1746,23 +1700,18 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                     Upscaler model
                   </label>
-                  <input
-                    type="text"
-                    list="kora-sd-upscalers"
+                  <ViewportComboInput
                     value={studio.hiresFix.upscalerModel || ''}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       patchStudio({
-                        hiresFix: { ...studio.hiresFix, upscalerModel: e.target.value },
+                        hiresFix: { ...studio.hiresFix, upscalerModel: val },
                       })
                     }
+                    suggestions={serverUpscalers}
                     placeholder="기본값"
+                    ariaLabel="Upscaler model"
                     className={inputCls}
                   />
-                  <datalist id="kora-sd-upscalers">
-                    {serverUpscalers.map((u) => (
-                      <option key={u} value={u} />
-                    ))}
-                  </datalist>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -1770,19 +1719,17 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       Scale
                     </label>
-                    <input
-                      type="number"
-                      step={0.1}
-                      value={studio.hiresFix.scale ?? ''}
-                      onChange={(e) =>
+                    <OptionalNumericInput
+                      value={studio.hiresFix.scale}
+                      allowFloat
+                      min={1}
+                      onChange={(scale) =>
                         patchStudio({
-                          hiresFix: {
-                            ...studio.hiresFix,
-                            scale: e.target.value === '' ? undefined : Number(e.target.value),
-                          },
+                          hiresFix: { ...studio.hiresFix, scale },
                         })
                       }
                       placeholder="기본값"
+                      ariaLabel="Hires Scale"
                       className={inputCls}
                     />
                   </div>
@@ -1790,18 +1737,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       너비 (Width)
                     </label>
-                    <input
-                      type="number"
-                      value={studio.hiresFix.width ?? ''}
-                      onChange={(e) =>
+                    <OptionalNumericInput
+                      value={studio.hiresFix.width}
+                      min={64}
+                      onChange={(width) =>
                         patchStudio({
-                          hiresFix: {
-                            ...studio.hiresFix,
-                            width: e.target.value === '' ? undefined : Number(e.target.value),
-                          },
+                          hiresFix: { ...studio.hiresFix, width },
                         })
                       }
                       placeholder="기본값"
+                      ariaLabel="Hires Width"
                       className={inputCls}
                     />
                   </div>
@@ -1809,18 +1754,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       높이 (Height)
                     </label>
-                    <input
-                      type="number"
-                      value={studio.hiresFix.height ?? ''}
-                      onChange={(e) =>
+                    <OptionalNumericInput
+                      value={studio.hiresFix.height}
+                      min={64}
+                      onChange={(height) =>
                         patchStudio({
-                          hiresFix: {
-                            ...studio.hiresFix,
-                            height: e.target.value === '' ? undefined : Number(e.target.value),
-                          },
+                          hiresFix: { ...studio.hiresFix, height },
                         })
                       }
                       placeholder="기본값"
+                      ariaLabel="Hires Height"
                       className={inputCls}
                     />
                   </div>
@@ -1828,18 +1771,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       단계 (Steps)
                     </label>
-                    <input
-                      type="number"
-                      value={studio.hiresFix.steps ?? ''}
-                      onChange={(e) =>
+                    <OptionalNumericInput
+                      value={studio.hiresFix.steps}
+                      min={1}
+                      onChange={(steps) =>
                         patchStudio({
-                          hiresFix: {
-                            ...studio.hiresFix,
-                            steps: e.target.value === '' ? undefined : Number(e.target.value),
-                          },
+                          hiresFix: { ...studio.hiresFix, steps },
                         })
                       }
                       placeholder="기본값"
+                      ariaLabel="Hires Steps"
                       className={inputCls}
                     />
                   </div>
@@ -1847,20 +1788,18 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       디노이즈 강도
                     </label>
-                    <input
-                      type="number"
-                      step={0.05}
-                      value={studio.hiresFix.denoisingStrength ?? ''}
-                      onChange={(e) =>
+                    <OptionalNumericInput
+                      value={studio.hiresFix.denoisingStrength}
+                      allowFloat
+                      min={0}
+                      max={1}
+                      onChange={(denoisingStrength) =>
                         patchStudio({
-                          hiresFix: {
-                            ...studio.hiresFix,
-                            denoisingStrength:
-                              e.target.value === '' ? undefined : Number(e.target.value),
-                          },
+                          hiresFix: { ...studio.hiresFix, denoisingStrength },
                         })
                       }
                       placeholder="기본값"
+                      ariaLabel="Hires Denoising Strength"
                       className={inputCls}
                     />
                   </div>
@@ -1868,18 +1807,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       타일 크기
                     </label>
-                    <input
-                      type="number"
-                      value={studio.hiresFix.tileSize ?? ''}
-                      onChange={(e) =>
+                    <OptionalNumericInput
+                      value={studio.hiresFix.tileSize}
+                      min={0}
+                      onChange={(tileSize) =>
                         patchStudio({
-                          hiresFix: {
-                            ...studio.hiresFix,
-                            tileSize: e.target.value === '' ? undefined : Number(e.target.value),
-                          },
+                          hiresFix: { ...studio.hiresFix, tileSize },
                         })
                       }
                       placeholder="기본값"
+                      ariaLabel="Hires Tile Size"
                       className={inputCls}
                     />
                   </div>
@@ -1974,19 +1911,19 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               CLIP skip
                             </label>
-                            <input
-                              type="number"
-                              value={studio.generationOptions.clipSkip ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.generationOptions.clipSkip}
+                              min={1}
+                              onChange={(clipSkip) =>
                                 patchStudio({
                                   generationOptions: {
                                     ...studio.generationOptions,
-                                    clipSkip:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                    clipSkip,
                                   },
                                 })
                               }
                               placeholder="기본값"
+                              ariaLabel="CLIP skip"
                               className={inputCls}
                             />
                           </div>
@@ -1994,19 +1931,19 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               Batch count
                             </label>
-                            <input
-                              type="number"
-                              value={studio.generationOptions.batchCount ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.generationOptions.batchCount}
+                              min={1}
+                              onChange={(batchCount) =>
                                 patchStudio({
                                   generationOptions: {
                                     ...studio.generationOptions,
-                                    batchCount:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                    batchCount,
                                   },
                                 })
                               }
                               placeholder="1"
+                              ariaLabel="Batch count"
                               className={inputCls}
                             />
                           </div>
@@ -2058,20 +1995,20 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               Image CFG
                             </label>
-                            <input
-                              type="number"
-                              step={0.1}
-                              value={studio.advancedSampling.imageCfgScale ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.advancedSampling.imageCfgScale}
+                              allowFloat
+                              min={0}
+                              onChange={(imageCfgScale) =>
                                 patchStudio({
                                   advancedSampling: {
                                     ...studio.advancedSampling,
-                                    imageCfgScale:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                    imageCfgScale,
                                   },
                                 })
                               }
                               placeholder="기본값"
+                              ariaLabel="Image CFG"
                               className={inputCls}
                             />
                           </div>
@@ -2079,15 +2016,15 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               Distilled guidance
                             </label>
-                            <input
-                              type="number"
-                              step={0.1}
+                            <NumericInput
                               value={settings.imgDistilledCfg}
-                              onChange={(e) =>
-                                onUpdateSettings({
-                                  imgDistilledCfg: Number(e.target.value) || 0,
-                                })
+                              allowFloat
+                              min={0}
+                              fallbackOnEmpty={3.5}
+                              onChange={(imgDistilledCfg) =>
+                                onUpdateSettings({ imgDistilledCfg })
                               }
+                              ariaLabel="Distilled guidance"
                               className={inputCls}
                             />
                           </div>
@@ -2095,20 +2032,19 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               Eta
                             </label>
-                            <input
-                              type="number"
-                              step={0.05}
-                              value={studio.advancedSampling.eta ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.advancedSampling.eta}
+                              allowFloat
+                              onChange={(eta) =>
                                 patchStudio({
                                   advancedSampling: {
                                     ...studio.advancedSampling,
-                                    eta:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                    eta,
                                   },
                                 })
                               }
                               placeholder="기본값"
+                              ariaLabel="Eta"
                               className={inputCls}
                             />
                           </div>
@@ -2116,20 +2052,19 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               Flow shift
                             </label>
-                            <input
-                              type="number"
-                              step={0.1}
-                              value={studio.advancedSampling.flowShift ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.advancedSampling.flowShift}
+                              allowFloat
+                              onChange={(flowShift) =>
                                 patchStudio({
                                   advancedSampling: {
                                     ...studio.advancedSampling,
-                                    flowShift:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                    flowShift,
                                   },
                                 })
                               }
                               placeholder="기본값"
+                              ariaLabel="Flow shift"
                               className={inputCls}
                             />
                           </div>
@@ -2137,20 +2072,19 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               Timestep shift
                             </label>
-                            <input
-                              type="number"
-                              step={0.1}
-                              value={studio.advancedSampling.timestepShift ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.advancedSampling.timestepShift}
+                              allowFloat
+                              onChange={(timestepShift) =>
                                 patchStudio({
                                   advancedSampling: {
                                     ...studio.advancedSampling,
-                                    timestepShift:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                    timestepShift,
                                   },
                                 })
                               }
                               placeholder="기본값"
+                              ariaLabel="Timestep shift"
                               className={inputCls}
                             />
                           </div>
@@ -2221,20 +2155,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                             SLG Scale
                           </label>
-                          <input
-                            type="number"
-                            step={0.1}
-                            value={studio.slg.scale ?? ''}
-                            onChange={(e) =>
+                          <OptionalNumericInput
+                            value={studio.slg.scale}
+                            allowFloat
+                            onChange={(scale) =>
                               patchStudio({
-                                slg: {
-                                  ...studio.slg,
-                                  scale:
-                                    e.target.value === '' ? undefined : Number(e.target.value),
-                                },
+                                slg: { ...studio.slg, scale },
                               })
                             }
                             placeholder="기본값"
+                            ariaLabel="SLG Scale"
                             className={inputCls}
                           />
                         </div>
@@ -2256,20 +2186,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                             Layer start
                           </label>
-                          <input
-                            type="number"
-                            step={0.05}
-                            value={studio.slg.layerStart ?? ''}
-                            onChange={(e) =>
+                          <OptionalNumericInput
+                            value={studio.slg.layerStart}
+                            allowFloat
+                            onChange={(layerStart) =>
                               patchStudio({
-                                slg: {
-                                  ...studio.slg,
-                                  layerStart:
-                                    e.target.value === '' ? undefined : Number(e.target.value),
-                                },
+                                slg: { ...studio.slg, layerStart },
                               })
                             }
                             placeholder="0.01"
+                            ariaLabel="Layer start"
                             className={inputCls}
                           />
                         </div>
@@ -2277,20 +2203,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                             Layer end
                           </label>
-                          <input
-                            type="number"
-                            step={0.05}
-                            value={studio.slg.layerEnd ?? ''}
-                            onChange={(e) =>
+                          <OptionalNumericInput
+                            value={studio.slg.layerEnd}
+                            allowFloat
+                            onChange={(layerEnd) =>
                               patchStudio({
-                                slg: {
-                                  ...studio.slg,
-                                  layerEnd:
-                                    e.target.value === '' ? undefined : Number(e.target.value),
-                                },
+                                slg: { ...studio.slg, layerEnd },
                               })
                             }
                             placeholder="0.2"
+                            ariaLabel="Layer end"
                             className={inputCls}
                           />
                         </div>
@@ -2323,20 +2245,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               ControlNet strength
                             </label>
-                            <input
-                              type="number"
-                              step={0.05}
-                              value={studio.controlNet.strength ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.controlNet.strength}
+                              allowFloat
+                              onChange={(strength) =>
                                 patchStudio({
-                                  controlNet: {
-                                    ...studio.controlNet,
-                                    strength:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
-                                  },
+                                  controlNet: { ...studio.controlNet, strength },
                                 })
                               }
                               placeholder="기본값"
+                              ariaLabel="ControlNet strength"
                               className={inputCls}
                             />
                           </div>
@@ -2344,20 +2262,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               IP-Adapter scale
                             </label>
-                            <input
-                              type="number"
-                              step={0.05}
-                              value={studio.controlNet.ipAdapterScale ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.controlNet.ipAdapterScale}
+                              allowFloat
+                              onChange={(ipAdapterScale) =>
                                 patchStudio({
-                                  controlNet: {
-                                    ...studio.controlNet,
-                                    ipAdapterScale:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
-                                  },
+                                  controlNet: { ...studio.controlNet, ipAdapterScale },
                                 })
                               }
                               placeholder="기본값"
+                              ariaLabel="IP-Adapter scale"
                               className={inputCls}
                             />
                           </div>
@@ -2560,19 +2474,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               Style strength
                             </label>
-                            <input
-                              type="number"
-                              value={studio.photoMaker.styleStrength ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.photoMaker.styleStrength}
+                              allowFloat
+                              onChange={(styleStrength) =>
                                 patchStudio({
-                                  photoMaker: {
-                                    ...studio.photoMaker,
-                                    styleStrength:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
-                                  },
+                                  photoMaker: { ...studio.photoMaker, styleStrength },
                                 })
                               }
                               placeholder="기본값"
+                              ariaLabel="Style strength"
                               className={inputCls}
                             />
                           </div>
@@ -2580,20 +2491,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               Style ratio
                             </label>
-                            <input
-                              type="number"
-                              step={0.05}
-                              value={studio.photoMaker.styleRatio ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.photoMaker.styleRatio}
+                              allowFloat
+                              onChange={(styleRatio) =>
                                 patchStudio({
-                                  photoMaker: {
-                                    ...studio.photoMaker,
-                                    styleRatio:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
-                                  },
+                                  photoMaker: { ...studio.photoMaker, styleRatio },
                                 })
                               }
                               placeholder="기본값"
+                              ariaLabel="Style ratio"
                               className={inputCls}
                             />
                           </div>
@@ -2636,20 +2543,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               ID weight
                             </label>
-                            <input
-                              type="number"
-                              step={0.05}
-                              value={studio.pulid.weight ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.pulid.weight}
+                              allowFloat
+                              onChange={(weight) =>
                                 patchStudio({
-                                  pulid: {
-                                    ...studio.pulid,
-                                    weight:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
-                                  },
+                                  pulid: { ...studio.pulid, weight },
                                 })
                               }
                               placeholder="기본값"
+                              ariaLabel="PuLID ID weight"
                               className={inputCls}
                             />
                           </div>
@@ -2657,20 +2560,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               Start at
                             </label>
-                            <input
-                              type="number"
-                              step={0.05}
-                              value={studio.pulid.startAt ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.pulid.startAt}
+                              allowFloat
+                              onChange={(startAt) =>
                                 patchStudio({
-                                  pulid: {
-                                    ...studio.pulid,
-                                    startAt:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
-                                  },
+                                  pulid: { ...studio.pulid, startAt },
                                 })
                               }
                               placeholder="0.0"
+                              ariaLabel="PuLID Start at"
                               className={inputCls}
                             />
                           </div>
@@ -2678,20 +2577,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                               End at
                             </label>
-                            <input
-                              type="number"
-                              step={0.05}
-                              value={studio.pulid.endAt ?? ''}
-                              onChange={(e) =>
+                            <OptionalNumericInput
+                              value={studio.pulid.endAt}
+                              allowFloat
+                              onChange={(endAt) =>
                                 patchStudio({
-                                  pulid: {
-                                    ...studio.pulid,
-                                    endAt:
-                                      e.target.value === '' ? undefined : Number(e.target.value),
-                                  },
+                                  pulid: { ...studio.pulid, endAt },
                                 })
                               }
                               placeholder="1.0"
+                              ariaLabel="PuLID End at"
                               className={inputCls}
                             />
                           </div>
@@ -2762,22 +2657,19 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                               <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                                 {lbl}
                               </label>
-                              <input
-                                type="number"
-                                step={field === 'targetOverlap' || field.startsWith('rel') ? 0.05 : 16}
-                                value={studio.vaeTiling[field] ?? ''}
-                                onChange={(e) =>
+                              <OptionalNumericInput
+                                value={studio.vaeTiling[field]}
+                                allowFloat={field === 'targetOverlap' || field.startsWith('rel')}
+                                onChange={(val) =>
                                   patchStudio({
                                     vaeTiling: {
                                       ...studio.vaeTiling,
-                                      [field]:
-                                        e.target.value === ''
-                                          ? undefined
-                                          : Number(e.target.value),
+                                      [field]: val,
                                     },
                                   })
                                 }
                                 placeholder="기본값"
+                                ariaLabel={lbl}
                                 className={inputCls}
                               />
                             </div>
@@ -2856,22 +2748,27 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                               <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                                 {lbl}
                               </label>
-                              <input
-                                type="number"
-                                step={0.05}
-                                value={studio.stepCache[field] ?? ''}
-                                onChange={(e) =>
+                              <OptionalNumericInput
+                                value={studio.stepCache[field]}
+                                allowFloat={
+                                  ![
+                                    'maxCachedSteps',
+                                    'fnComputeBlocks',
+                                    'bnComputeBlocks',
+                                    'maxWarmupSteps',
+                                    'maxContinuousCachedSteps',
+                                  ].includes(field)
+                                }
+                                onChange={(val) =>
                                   patchStudio({
                                     stepCache: {
                                       ...studio.stepCache,
-                                      [field]:
-                                        e.target.value === ''
-                                          ? undefined
-                                          : Number(e.target.value),
+                                      [field]: val,
                                     },
                                   })
                                 }
                                 placeholder="기본값"
+                                ariaLabel={lbl}
                                 className={inputCls}
                               />
                             </div>
@@ -3121,7 +3018,6 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         models={studio.models}
         serverModels={serverModels}
         nightmareModels={nightmareModels}
-        nightmareSharedFiles={nightmareSharedFiles}
         vaultFiles={vaultFiles}
         apiBodyTemplatePresets={studio.apiBodyTemplatePresets}
         onUpdateApiBodyTemplatePresets={(nextPresets) =>
@@ -3198,7 +3094,6 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         model={editingModel}
         isNew={editingIsNew}
         sharedPaths={studio.sharedPaths}
-        nightmareSharedFiles={nightmareSharedFiles}
         onClose={() => setEditingModel(null)}
         onSave={handleSaveModelConfig}
         onDelete={handleDeleteModel}

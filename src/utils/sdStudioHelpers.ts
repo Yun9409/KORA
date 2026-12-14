@@ -295,7 +295,7 @@ export const DEFAULT_SD_STUDIO_SETTINGS: SdStudioSettings = {
   showDiffusionProcess: true,
   previewStride: 1,
   sharedPaths: {
-    shareNightmarePaths: true,
+    shareNightmarePaths: false,
     modelsDir: '',
     vaeDir: '',
     lorasDir: '',
@@ -590,7 +590,12 @@ export function applyModelSwitchCleanSet(
   targetModel: SdModelConfig,
   candidateFiles: SdCandidateFile[]
 ): SdModelConfig {
-  if (targetModel.kind === 'api') return targetModel;
+  if (targetModel.kind === 'api' || targetModel.isNightmareShared || targetModel.nightmareModelId) {
+    return {
+      ...targetModel,
+      tags: dedupeSdTags(targetModel.tags || []),
+    };
+  }
   const family = detectSdModelFamily(targetModel);
   if (family === 'api') return targetModel;
   const hints = FAMILY_HINTS[family] as SdModelFamilyHintWithVision;
@@ -650,7 +655,7 @@ export function resolveSdStudioSettings(raw?: Partial<SdStudioSettings>): SdStud
         ? Math.round(raw.previewStride)
         : 1,
     sharedPaths: {
-      shareNightmarePaths: raw?.sharedPaths?.shareNightmarePaths ?? true,
+      shareNightmarePaths: raw?.sharedPaths?.shareNightmarePaths ?? false,
       modelsDir: raw?.sharedPaths?.modelsDir || '',
       vaeDir: raw?.sharedPaths?.vaeDir || '',
       lorasDir: raw?.sharedPaths?.lorasDir || '',
@@ -843,12 +848,13 @@ export function buildModelLatestImageMap(
 }
 
 export function findLatestGalleryImageForModel(
-  model: Pick<SdModelConfig, 'id' | 'name' | 'checkpointPath' | 'diffusionModelPath'>,
+  model: Pick<SdModelConfig, 'id' | 'name' | 'nightmareModelId' | 'checkpointPath' | 'diffusionModelPath'>,
   latestMap: Map<string, string>,
   galleryItems?: GeneratedImageItem[]
 ): string | null {
   const candidates = [
     model.name,
+    model.nightmareModelId,
     model.id,
     model.checkpointPath,
     model.diffusionModelPath,
@@ -890,6 +896,8 @@ export function getSelectedSdModelConfig(settings: EngineSettings): SdModelConfi
     const byName = studio.models.find(
       (m) =>
         normalizeModelMatchKey(m.name) === targetKey ||
+        normalizeModelMatchKey(m.nightmareModelId) === targetKey ||
+        normalizeModelMatchKey(m.apiModelName) === targetKey ||
         normalizeModelMatchKey(m.checkpointPath) === targetKey ||
         normalizeModelMatchKey(m.diffusionModelPath) === targetKey
     );
@@ -898,19 +906,34 @@ export function getSelectedSdModelConfig(settings: EngineSettings): SdModelConfi
   return null;
 }
 
+function getLoraLookupKey(item: Pick<ActiveLoraItem, 'name' | 'filePath'>): string {
+  const raw = (item.name || item.filePath || '').trim();
+  if (!raw) return '';
+  return normalizeModelMatchKey(raw) || raw.toLowerCase();
+}
+
 export function getEffectiveActiveSdLoras(settings: EngineSettings): ActiveLoraItem[] {
   const selectedModel = getSelectedSdModelConfig(settings);
-  const pinned = (selectedModel?.pinnedLoras || []).filter((l) => l.enabled !== false);
-  const studioLoras = (settings.activeLoras || []).filter((l) => l.enabled !== false);
+  const pinned = selectedModel?.pinnedLoras || [];
+  const studioLoras = settings.activeLoras || [];
 
   const byKey = new Map<string, ActiveLoraItem>();
   for (const l of pinned) {
-    const k = normalizeModelMatchKey(l.name);
-    if (k) byKey.set(k, l);
+    if (l.enabled === false) continue;
+    const k = getLoraLookupKey(l);
+    if (k && Number.isFinite(l.weight) && l.weight !== 0) {
+      byKey.set(k, l);
+    }
   }
+  // User-edited studio LoRAs strictly take precedence (including unchecking or weight=0 to disable a pinned LoRA)
   for (const l of studioLoras) {
-    const k = normalizeModelMatchKey(l.name);
-    if (k) byKey.set(k, l);
+    const k = getLoraLookupKey(l);
+    if (!k) continue;
+    if (l.enabled === false || !Number.isFinite(l.weight) || l.weight === 0) {
+      byKey.delete(k);
+    } else {
+      byKey.set(k, l);
+    }
   }
   return Array.from(byKey.values());
 }
