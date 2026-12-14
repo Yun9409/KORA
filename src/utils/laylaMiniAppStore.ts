@@ -49,6 +49,8 @@ export interface LaylaMiniAppBundle {
   iconDataUrl?: string;
   hasTaskJs?: boolean;
   bundledPaths?: string[];
+  staticBasePath?: string;
+  manifestVersion?: string;
   files: Record<string, LaylaBundledFile>;
   updatedAt: string;
 }
@@ -62,7 +64,9 @@ export interface LaylaPrivateFileRecord {
   packId: string;
   path: string;
   mime: string;
-  bytes: Uint8Array;
+  bytes?: Uint8Array;
+  blob?: Blob;
+  size?: number;
   updatedAt: string;
 }
 
@@ -655,12 +659,31 @@ function inlineCssUrls(
  */
 export function buildLaylaSandboxedSrcDoc(
   bundle: LaylaMiniAppBundle,
-  bootstrapScript: string
+  bootstrapScript: string,
+  options?: { staticBaseUrl?: string }
 ): string {
+  const safeBootstrap = bootstrapScript.replace(/<\/script/gi, '<\\/script');
+  const bootstrapTag = `<script data-kora-layla-bootstrap="1">\n${safeBootstrap}\n</script>`;
+  let out = bundle.entryHtml || '<!doctype html><html><head></head><body></body></html>';
+
+  if (options?.staticBaseUrl) {
+    const baseHref = options.staticBaseUrl.endsWith('/')
+      ? options.staticBaseUrl
+      : `${options.staticBaseUrl}/`;
+    const baseAndBootstrap = `<base href="${escapeHtmlText(baseHref)}">\n${bootstrapTag}`;
+    if (/<head\b[^>]*>/i.test(out)) {
+      out = out.replace(/<head\b([^>]*)>/i, `<head$1>\n${baseAndBootstrap}`);
+    } else if (/<html\b[^>]*>/i.test(out)) {
+      out = out.replace(/<html\b([^>]*)>/i, `<html$1>\n<head>${baseAndBootstrap}</head>`);
+    } else {
+      out = `<head>${baseAndBootstrap}</head>\n${out}`;
+    }
+    return out;
+  }
+
   const baseDir = bundle.entryPath.includes('/')
     ? bundle.entryPath.slice(0, bundle.entryPath.lastIndexOf('/'))
     : '';
-  let out = bundle.entryHtml || '<!doctype html><html><head></head><body></body></html>';
   let totalInlined = 0;
 
   const canInlineMore = (bytes: Uint8Array): boolean => {
@@ -706,8 +729,6 @@ export function buildLaylaSandboxedSrcDoc(
     }
   );
 
-  const safeBootstrap = bootstrapScript.replace(/<\/script/gi, '<\\/script');
-  const bootstrapTag = `<script data-kora-layla-bootstrap="1">\n${safeBootstrap}\n</script>`;
   if (/<head\b[^>]*>/i.test(out)) {
     out = out.replace(/<head\b([^>]*)>/i, `<head$1>\n${bootstrapTag}`);
   } else if (/<html\b[^>]*>/i.test(out)) {
@@ -948,11 +969,13 @@ export async function saveMiniAppPrivateFile(
 ): Promise<{ filename: string; success: boolean; size?: number; message?: string }> {
   const cleanPath = normalizeMiniAppRelativePath(filename, false);
   const incomingBytes = base64ToBytes(contentBase64);
+  const incomingCopy = new Uint8Array(incomingBytes.byteLength);
+  incomingCopy.set(incomingBytes);
   const key = `${packId}:${cleanPath}`;
   const mime = guessLaylaAssetMime(cleanPath);
 
   const db = await openLaylaDb();
-  let finalBytes = incomingBytes;
+  let finalBlob: Blob;
   try {
     if (options?.append) {
       const existing = await new Promise<LaylaPrivateFileRecord | null>((resolve, reject) => {
@@ -961,12 +984,17 @@ export async function saveMiniAppPrivateFile(
         req.onsuccess = () => resolve((req.result as LaylaPrivateFileRecord) || null);
         req.onerror = () => reject(req.error || new Error('기존 파일 읽기 실패'));
       });
-      if (existing?.bytes) {
-        const combined = new Uint8Array(existing.bytes.byteLength + incomingBytes.byteLength);
-        combined.set(existing.bytes, 0);
-        combined.set(incomingBytes, existing.bytes.byteLength);
-        finalBytes = combined;
+      if (existing?.blob) {
+        finalBlob = new Blob([existing.blob, incomingCopy], { type: mime });
+      } else if (existing?.bytes) {
+        const legacyCopy = new Uint8Array(existing.bytes.byteLength);
+        legacyCopy.set(existing.bytes);
+        finalBlob = new Blob([legacyCopy, incomingCopy], { type: mime });
+      } else {
+        finalBlob = new Blob([incomingCopy], { type: mime });
       }
+    } else {
+      finalBlob = new Blob([incomingCopy], { type: mime });
     }
 
     await new Promise<void>((resolve, reject) => {
@@ -976,7 +1004,8 @@ export async function saveMiniAppPrivateFile(
         packId,
         path: cleanPath,
         mime,
-        bytes: finalBytes,
+        blob: finalBlob,
+        size: finalBlob.size,
         updatedAt: new Date().toISOString(),
       } satisfies LaylaPrivateFileRecord);
       tx.oncomplete = () => resolve();
@@ -988,16 +1017,45 @@ export async function saveMiniAppPrivateFile(
 
   if (options?.share) {
     const basename = cleanPath.split('/').pop() || 'layla-file';
-    const copyBytes = new Uint8Array(finalBytes.byteLength);
-    copyBytes.set(finalBytes);
-    await downloadBlobCrossPlatform(new Blob([copyBytes], { type: mime }), basename, 'KoraMiniApp');
+    await downloadBlobCrossPlatform(finalBlob, basename, 'KoraMiniApp');
   }
 
   return {
     filename: cleanPath,
     success: true,
-    size: finalBytes.byteLength,
+    size: finalBlob.size,
   };
+}
+
+export async function readMiniAppPrivateFileBlob(
+  packId: string,
+  filename: string
+): Promise<{ mime: string; blob: Blob; size: number } | null> {
+  const cleanPath = normalizeMiniAppRelativePath(filename, false);
+  const key = `${packId}:${cleanPath}`;
+  const db = await openLaylaDb();
+  try {
+    const record = await new Promise<LaylaPrivateFileRecord | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_PRIVATE_FILES, 'readonly');
+      const req = tx.objectStore(STORE_PRIVATE_FILES).get(key);
+      req.onsuccess = () => resolve((req.result as LaylaPrivateFileRecord) || null);
+      req.onerror = () => reject(req.error || new Error('파일 읽기 실패'));
+    });
+    if (!record) return null;
+    const mime = record.mime || 'application/octet-stream';
+    if (record.blob) {
+      return { mime, blob: record.blob, size: record.blob.size };
+    }
+    if (record.bytes) {
+      const copy = new Uint8Array(record.bytes.byteLength);
+      copy.set(record.bytes);
+      const blob = new Blob([copy], { type: mime });
+      return { mime, blob, size: blob.size };
+    }
+    return null;
+  } finally {
+    db.close();
+  }
 }
 
 export async function readMiniAppPrivateFile(
@@ -1021,9 +1079,21 @@ export async function readMiniAppPrivateFile(
         message: 'File not found',
       };
     }
+    let bytes: Uint8Array;
+    if (record.blob) {
+      bytes = new Uint8Array(await record.blob.arrayBuffer());
+    } else if (record.bytes) {
+      bytes = record.bytes;
+    } else {
+      return {
+        filename: cleanPath,
+        content_base64: null,
+        message: 'File not found',
+      };
+    }
     return {
       filename: cleanPath,
-      content_base64: `data:${record.mime || 'application/octet-stream'};base64,${bytesToBase64(record.bytes)}`,
+      content_base64: `data:${record.mime || 'application/octet-stream'};base64,${bytesToBase64(bytes)}`,
     };
   } finally {
     db.close();

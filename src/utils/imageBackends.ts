@@ -163,12 +163,13 @@ export const ALL_IMAGE_SCHEDULERS: SchedulerOption[] = [
 
 export function mapSamplerForBackend(rawSampler: string, backend: ImageBackendMode): string {
   const clean = (rawSampler || 'euler_a').trim();
+  const normalizedAlias = clean.toLowerCase() === 'dpm' ? 'dpm++2m' : clean;
   const found = ALL_IMAGE_SAMPLERS.find(
     (s) =>
-      s.value.toLowerCase() === clean.toLowerCase() ||
-      s.forge?.toLowerCase() === clean.toLowerCase() ||
-      s.comfy?.toLowerCase() === clean.toLowerCase() ||
-      s.nai?.toLowerCase() === clean.toLowerCase()
+      s.value.toLowerCase() === normalizedAlias.toLowerCase() ||
+      s.forge?.toLowerCase() === normalizedAlias.toLowerCase() ||
+      s.comfy?.toLowerCase() === normalizedAlias.toLowerCase() ||
+      s.nai?.toLowerCase() === normalizedAlias.toLowerCase()
   );
   if (!found) return clean;
   if (backend === 'forge' || backend === 'nightmare' || backend === 'sd') {

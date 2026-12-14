@@ -1,0 +1,324 @@
+{
+  "version": 1,
+  "apps": [
+    {
+      "id": "pack-layla-llm-ltm",
+      "slug": "llm-based-long-term-memory",
+      "basePath": "./layla-builtin-apps/llm-based-long-term-memory",
+      "entryPath": "index.html",
+      "iconPath": "icon.jpg",
+      "appJsonPath": "app.json",
+      "title": "LLM-based Long-term Memory",
+      "tagline": "Uses LLM to process long-term memory instead of the built-in Layla models",
+      "description": "This mini-app reads through a character's conversation history, slides over it in overlapping windows, and condenses each window into compact memories. It then links those memories into a knowledge graph—connecting people, places, events, and relationships—so the character can recall earlier context, see how details relate, and stay consistent across long-running chats.",
+      "version": "7.3.0",
+      "fileCount": 4,
+      "totalBytes": 439218,
+      "files": [
+        {
+          "path": "app.json",
+          "size": 1359
+        },
+        {
+          "path": "bg.jpg",
+          "size": 126293
+        },
+        {
+          "path": "icon.jpg",
+          "size": 15051
+        },
+        {
+          "path": "index.html",
+          "size": 296515
+        }
+      ]
+    },
+    {
+      "id": "pack-layla-lorebook-workstation",
+      "slug": "lorebook-workstation",
+      "basePath": "./layla-builtin-apps/lorebook-workstation",
+      "entryPath": "index.html",
+      "iconPath": "icon.png",
+      "appJsonPath": "app.json",
+      "title": "Lorebook Workstation",
+      "description": "Trigger-based lore book editor by Dude. Import a .json (file picker or paste) and read it in plain English — every trigger word, filter, and setting explained. Live Trigger Lab shows exactly which entries fire as you type, why the rest didn't, and what gets injected. Chat with your loaded model with lore actually injected. Tap any entry card to edit switches and text inline, autosaving as you go, with a header undo button covering every edit — manual or AI-made. Handles genuinely huge books: search narrows hundreds of entries instantly, and an unfiltered book renders a fast capped view instead of choking on it all at once. In the Library, pick literally any text file and the AI reads it and builds a trigger-ready lore book automatically; pick a file that's already a proper lore book and it skips straight to loading it. A dedicated Chat tab lets a real AI build alongside you too — add and edit entries, fix what's loaded, pull entries straight from other books in your library — fully synced with the Builder and held to the same trigger-word and macro rules as the rest of the app, with no timeout ever cutting off a slow local model. Save to your library, and export share-ready .json compatible with Layla, SillyTavern, and Chub. Full field guide + Ask-AI built in.",
+      "version": "1.9.5",
+      "fileCount": 27,
+      "totalBytes": 379773,
+      "files": [
+        {
+          "path": "README.md",
+          "size": 3108
+        },
+        {
+          "path": "app.json",
+          "size": 1686
+        },
+        {
+          "path": "bg.jpg",
+          "size": 41483
+        },
+        {
+          "path": "build.mjs",
+          "size": 2455
+        },
+        {
+          "path": "icon.png",
+          "size": 44408
+        },
+        {
+          "path": "index.html",
+          "size": 142144
+        },
+        {
+          "path": "package.json",
+          "size": 405
+        },
+        {
+          "path": "src/js/00-crash-banner.js",
+          "size": 3907
+        },
+        {
+          "path": "src/js/01-layla-bridge.js",
+          "size": 8813
+        },
+        {
+          "path": "src/js/02-state-helpers.js",
+          "size": 14016
+        },
+        {
+          "path": "src/js/03-tabs-header.js",
+          "size": 3812
+        },
+        {
+          "path": "src/js/04-book-tab.js",
+          "size": 15829
+        },
+        {
+          "path": "src/js/05-test-tab.js",
+          "size": 8479
+        },
+        {
+          "path": "src/js/06-builder-tab.js",
+          "size": 15061
+        },
+        {
+          "path": "src/js/07-library-tab.js",
+          "size": 11578
+        },
+        {
+          "path": "src/js/08-learn-tab.js",
+          "size": 13465
+        },
+        {
+          "path": "src/js/09-build-assistant.js",
+          "size": 16498
+        },
+        {
+          "path": "src/js/10-boot.js",
+          "size": 1417
+        },
+        {
+          "path": "src/js/10-click-fallback.js",
+          "size": 9316
+        },
+        {
+          "path": "src/js/_order.json",
+          "size": 275
+        },
+        {
+          "path": "src/shell/body.html",
+          "size": 1795
+        },
+        {
+          "path": "src/shell/head.html",
+          "size": 207
+        },
+        {
+          "path": "src/shell/head_close.html",
+          "size": 15
+        },
+        {
+          "path": "src/shell/script_open.html",
+          "size": 9
+        },
+        {
+          "path": "src/shell/styles.css",
+          "size": 17873
+        },
+        {
+          "path": "src/shell/tail.html",
+          "size": 26
+        },
+        {
+          "path": "tools/check-modules.mjs",
+          "size": 1693
+        }
+      ]
+    },
+    {
+      "id": "pack-layla-sillytavern-lorebook",
+      "slug": "sillytavern-lorebook-studio",
+      "basePath": "./layla-builtin-apps/sillytavern-lorebook-studio",
+      "entryPath": "index.html",
+      "iconPath": "icon.jpg",
+      "appJsonPath": "app.json",
+      "title": "SillyTavern Lorebook Studio",
+      "tagline": "Build SillyTavern Lorebooks in Layla.",
+      "description": "Develop a world premise into focused lore entries, refine the canon with guided questions, and export the result in SillyTavern World Info format.",
+      "version": "1.2.0",
+      "fileCount": 5,
+      "totalBytes": 836832,
+      "files": [
+        {
+          "path": "app.json",
+          "size": 1101
+        },
+        {
+          "path": "bg.jpg",
+          "size": 67946
+        },
+        {
+          "path": "icon.jpg",
+          "size": 115416
+        },
+        {
+          "path": "index.html",
+          "size": 652296
+        },
+        {
+          "path": "lorebook_progress.json",
+          "size": 73
+        }
+      ]
+    },
+    {
+      "id": "pack-layla-parallax",
+      "slug": "parallax",
+      "basePath": "./layla-builtin-apps/parallax",
+      "entryPath": "index.html",
+      "iconPath": "icon.jpg",
+      "appJsonPath": "app.json",
+      "title": "Parallax",
+      "tagline": "Turn a photo into a 2.5D scene with depth",
+      "description": "Pick a photo with one clear subject. Parallax cuts the character out, estimates depth, and builds a scene that moves as you tilt your device or move your pointer. Everything runs on your device, and the models are downloaded once. Save the result as its own mini-app.",
+      "version": "1.0.0",
+      "fileCount": 28,
+      "totalBytes": 41210181,
+      "files": [
+        {
+          "path": "app.json",
+          "size": 458
+        },
+        {
+          "path": "assets/dist-Dipe-gYn.js",
+          "size": 37714
+        },
+        {
+          "path": "assets/index-BzqltJRV.js",
+          "size": 836005
+        },
+        {
+          "path": "assets/index-CnA7GEyG.css",
+          "size": 28117
+        },
+        {
+          "path": "assets/ort-wasm-simd-threaded.asyncify-DflcUzkT.wasm",
+          "size": 30068244
+        },
+        {
+          "path": "assets/saveExport-DQiEBBzl.js",
+          "size": 420
+        },
+        {
+          "path": "assets/sceneExport-BM6KYwXb.js",
+          "size": 572977
+        },
+        {
+          "path": "assets/worker-B6dfkIuD.js",
+          "size": 138228
+        },
+        {
+          "path": "favicon.svg",
+          "size": 9522
+        },
+        {
+          "path": "icon.jpg",
+          "size": 39953
+        },
+        {
+          "path": "index.html",
+          "size": 461
+        },
+        {
+          "path": "samples/ironman/background.jpg",
+          "size": 28488
+        },
+        {
+          "path": "samples/ironman/character.png",
+          "size": 539897
+        },
+        {
+          "path": "samples/ironman/depth.png",
+          "size": 527362
+        },
+        {
+          "path": "samples/ironman/original.jpg",
+          "size": 28488
+        },
+        {
+          "path": "samples/layla/background.png",
+          "size": 1532271
+        },
+        {
+          "path": "samples/layla/character.png",
+          "size": 1844899
+        },
+        {
+          "path": "samples/layla/depth.png",
+          "size": 1722839
+        },
+        {
+          "path": "samples/layla/original.png",
+          "size": 1532271
+        },
+        {
+          "path": "samples/yor/background.jpg",
+          "size": 29649
+        },
+        {
+          "path": "samples/yor/character.png",
+          "size": 421986
+        },
+        {
+          "path": "samples/yor/depth.png",
+          "size": 354212
+        },
+        {
+          "path": "samples/yor/original.jpg",
+          "size": 29649
+        },
+        {
+          "path": "thumbnail.jpg",
+          "size": 131748
+        },
+        {
+          "path": "tutorials/import/1.jpg",
+          "size": 182727
+        },
+        {
+          "path": "tutorials/import/2.jpg",
+          "size": 155514
+        },
+        {
+          "path": "tutorials/import/3.jpg",
+          "size": 249192
+        },
+        {
+          "path": "tutorials/mini-app-permissions.jpg",
+          "size": 166890
+        }
+      ]
+    }
+  ]
+}

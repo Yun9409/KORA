@@ -1,0 +1,12 @@
+{
+  "name": "lorebook-workstation",
+  "private": true,
+  "version": "1.9.5",
+  "type": "module",
+  "description": "Lorebook Workstation — Layla mini-app for lore book editing. Multi-file source; build.mjs reassembles it into the single index.html Layla loads.",
+  "scripts": {
+    "build": "node build.mjs build",
+    "verify": "node build.mjs verify",
+    "check": "node tools/check-modules.mjs"
+  }
+}

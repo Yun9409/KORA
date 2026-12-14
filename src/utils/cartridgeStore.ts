@@ -11,7 +11,10 @@ import {
   saveLaylaBundleAssetsToIdb,
   saveLaylaBundleToIdb,
 } from './laylaMiniAppStore';
-import { LAYLA_BUILTIN_CARTRIDGES } from './laylaBuiltinApps';
+import {
+  LAYLA_BUILTIN_CARTRIDGES,
+  LEGACY_REMOVED_LAYLA_STUB_IDS,
+} from './laylaBuiltinApps';
 import { isSafeHttpUrl, normalizeUrl } from './localBackends';
 
 function isAllowedExternalEndpoint(url: string): boolean {
@@ -261,16 +264,21 @@ export function restoreBuiltinLaylaCartridges(current: KoraCartridge[]): KoraCar
   return next;
 }
 
+const REMOVED_LAYLA_STUB_SET = new Set<string>(LEGACY_REMOVED_LAYLA_STUB_IDS);
+
 function appendLaylaBuiltins(list: KoraCartridge[]): KoraCartridge[] {
-  const seen = new Set(list.map((c) => c.id));
+  const filtered = list.filter((item) => !REMOVED_LAYLA_STUB_SET.has(item.id));
+  const seen = new Set(filtered.map((c) => c.id));
   const dismissed = loadDismissedBuiltinLaylaIds();
-  const next = list.map((item) => {
+  const next = filtered.map((item) => {
     const def = LAYLA_BUILTIN_CARTRIDGES.find((b) => b.id === item.id);
     if (!def) return item;
+    const shouldRefreshIcon =
+      !item.iconAssetUrl || item.iconAssetUrl.startsWith('./layla-apps/');
     return {
       ...def,
       ...item,
-      iconAssetUrl: item.iconAssetUrl || def.iconAssetUrl,
+      iconAssetUrl: shouldRefreshIcon ? def.iconAssetUrl : item.iconAssetUrl,
       miniAppFormat: 'layla' as const,
     };
   });

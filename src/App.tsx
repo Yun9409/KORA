@@ -113,6 +113,7 @@ import {
   restoreBuiltinLaylaCartridges,
   saveCartridges,
 } from './utils/cartridgeStore';
+import { syncBuiltinLaylaBundlesToIdb } from './utils/laylaBuiltinApps';
 import {
   flushAllPendingPersistedWrites,
   idbGetMany,
@@ -1034,6 +1035,7 @@ export default function App() {
     };
 
     if (storageHydrated) {
+      void syncBuiltinLaylaBundlesToIdb().catch(() => undefined);
       const elapsed = typeof performance !== 'undefined' ? performance.now() : 400;
       const minHoldMs = Math.max(0, 380 - elapsed);
       const timer = window.setTimeout(dismissSplash, minHoldMs);

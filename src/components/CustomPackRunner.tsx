@@ -12,7 +12,11 @@ import type {
 } from '../types/studio';
 import { loadWebAppBundleFromIdb } from '../utils/cartridgeStore';
 import { buildLaylaBootstrapScript } from '../utils/laylaBridgeBootstrap';
-import { loadBuiltinLaylaBundle } from '../utils/laylaBuiltinApps';
+import {
+  BUILTIN_MANIFEST_VERSION,
+  isVerifiedBuiltinLaylaApp,
+  loadBuiltinLaylaBundle,
+} from '../utils/laylaBuiltinApps';
 import {
   createLaylaHostBridge,
   type LaylaHostBridgeController,
@@ -84,6 +88,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   const laylaBundleRef = useRef<LaylaMiniAppBundle | null>(null);
   const laylaBridgeRef = useRef<LaylaHostBridgeController | null>(null);
   const [htmlDoc, setHtmlDoc] = useState<string | null>(null);
+  const [laylaAllowSameOrigin, setLaylaAllowSameOrigin] = useState(false);
   const [loading, setLoading] = useState(pack.kind === 'custom_webapp');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -113,16 +118,26 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   useEffect(() => {
     if (pack.kind !== 'custom_webapp') {
       laylaBundleRef.current = null;
+      setLaylaAllowSameOrigin(false);
       setLoading(false);
       return;
     }
     let active = true;
+    setLaylaAllowSameOrigin(false);
     setLoading(true);
     setErrorMsg(null);
     const loadApp = async () => {
       if (isLaylaMiniApp) {
+        const isBuiltin = isVerifiedBuiltinLaylaApp(pack.id);
         let laylaBundle = await loadLaylaBundleFromIdb(pack.id);
-        if (!laylaBundle) {
+        if (
+          isBuiltin &&
+          (!laylaBundle ||
+            laylaBundle.manifestVersion !== BUILTIN_MANIFEST_VERSION ||
+            !laylaBundle.staticBasePath)
+        ) {
+          laylaBundle = await loadBuiltinLaylaBundle(pack.id);
+        } else if (!laylaBundle && isBuiltin) {
           laylaBundle = await loadBuiltinLaylaBundle(pack.id);
         }
         if (!laylaBundle) {
@@ -146,14 +161,26 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
           return;
         }
         laylaBundleRef.current = laylaBundle;
+        const isTrustedStaticBuiltin = isBuiltin && Boolean(laylaBundle.staticBasePath);
+        const staticBaseUrl =
+          isTrustedStaticBuiltin && laylaBundle.staticBasePath
+            ? new URL(
+                laylaBundle.staticBasePath.replace(/\/?$/, '/'),
+                window.location.href
+              ).href
+            : undefined;
+        setLaylaAllowSameOrigin(Boolean(staticBaseUrl));
         const bootstrap = buildLaylaBootstrapScript({
           bundledPaths: laylaBundle.bundledPaths || Object.keys(laylaBundle.files || {}),
+          packId: pack.id,
+          staticBaseUrl,
         });
-        setHtmlDoc(buildLaylaSandboxedSrcDoc(laylaBundle, bootstrap));
+        setHtmlDoc(buildLaylaSandboxedSrcDoc(laylaBundle, bootstrap, { staticBaseUrl }));
         return;
       }
 
       laylaBundleRef.current = null;
+      setLaylaAllowSameOrigin(false);
       const bundle = await loadWebAppBundleFromIdb(pack.id);
       if (!active) return;
       if (!bundle?.entryHtml) {
@@ -491,7 +518,11 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
           key={`${pack.id}-${reloadNonce}`}
           srcDoc={htmlDoc}
           title={pack.name}
-          sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-popups"
+          sandbox={
+            isLaylaMiniApp && laylaAllowSameOrigin
+              ? 'allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups'
+              : 'allow-scripts allow-forms allow-downloads allow-modals allow-popups'
+          }
           className="flex-1 w-full h-full border-0 bg-white dark:bg-[#0B0C0F]"
         />
       ) : normalizedUrl ? (

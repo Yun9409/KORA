@@ -21,10 +21,12 @@ import { executeLaylaMiniAppSql } from './laylaMiniAppDb';
 import {
   bytesToBase64,
   deleteMiniAppPrivateFileOrDir,
+  guessLaylaAssetMime,
   listMiniAppPrivateDir,
   loadLaylaBundleAssetFromIdb,
   normalizeMiniAppRelativePath,
   readMiniAppPrivateFile,
+  readMiniAppPrivateFileBlob,
   saveMiniAppPrivateFile,
   type LaylaMiniAppBundle,
 } from './laylaMiniAppStore';
@@ -734,16 +736,38 @@ export function createLaylaHostBridge(
         typeof data.seed === 'number' && Number.isInteger(data.seed) && (data.seed === -1 || data.seed > 0)
           ? data.seed
           : base.imgSeed;
-      const nextDenoise =
-        typeof data.denoise_strength === 'number' && data.denoise_strength >= 0 && data.denoise_strength <= 1
+      const rawPrefix = typeof data.promptPrefix === 'string' ? data.promptPrefix.trim() : '';
+      const effectivePrompt = rawPrefix ? `${rawPrefix}, ${prompt}` : prompt;
+      const rawDenoise =
+        typeof data.denoise_strength === 'number'
           ? data.denoise_strength
+          : typeof data.denoiseStrength === 'number'
+            ? data.denoiseStrength
+            : undefined;
+      const nextDenoise =
+        typeof rawDenoise === 'number' && rawDenoise >= 0 && rawDenoise <= 1
+          ? rawDenoise
           : base.imgDenoisingStrength;
       const nextNeg =
-        typeof data.negative_prompt === 'string' ? data.negative_prompt : base.imgNegativePrompt;
-      const nextScheduler =
-        typeof data.scheduler === 'string' && data.scheduler.trim()
-          ? data.scheduler.trim()
-          : base.imgScheduler;
+        typeof data.negative_prompt === 'string'
+          ? data.negative_prompt
+          : typeof data.negativePrompt === 'string'
+            ? data.negativePrompt
+            : base.imgNegativePrompt;
+      const rawSampler = typeof data.sampler === 'string' && data.sampler.trim() ? data.sampler.trim() : '';
+      const rawScheduler =
+        typeof data.scheduler === 'string' && data.scheduler.trim() ? data.scheduler.trim() : '';
+      const schedulerIsSamplerAlias =
+        !rawSampler &&
+        (rawScheduler.toLowerCase() === 'dpm' || rawScheduler.toLowerCase() === 'euler');
+      const nextSampler = schedulerIsSamplerAlias
+        ? rawScheduler.toLowerCase() === 'dpm'
+          ? 'dpm++2m'
+          : 'euler'
+        : rawSampler || base.imgSampler;
+      const nextScheduler = schedulerIsSamplerAlias
+        ? base.imgScheduler
+        : rawScheduler || base.imgScheduler;
 
       const effectiveSettings: EngineSettings = {
         ...base,
@@ -753,6 +777,7 @@ export function createLaylaHostBridge(
         imgSteps: nextSteps,
         imgCfgScale: nextCfg,
         imgSeed: nextSeed,
+        imgSampler: nextSampler,
         imgScheduler: nextScheduler,
         imgDenoisingStrength: nextDenoise,
         imgNegativePrompt: nextNeg,
@@ -767,7 +792,7 @@ export function createLaylaHostBridge(
         effectiveSettings,
         () =>
           generateStudioImage(effectiveSettings, {
-            prompt,
+            prompt: effectivePrompt,
             negativePrompt: nextNeg,
             initImageDataUrl: initImage,
             comfyApplyGenerationParams: true,
@@ -1230,7 +1255,8 @@ export function createLaylaHostBridge(
               )?.[1];
             const assetFile =
               inlineFile ||
-              (await loadLaylaBundleAssetFromIdb(options.packId, cleanPath).catch(() => null));
+              (await loadLaylaBundleAssetFromIdb(options.packId, cleanPath).catch(() => null)) ||
+              (await fetchStaticBundleAsset(bundle, cleanPath));
             if (assetFile) {
               res = {
                 filename: cleanPath,
@@ -1793,6 +1819,30 @@ export function createLaylaHostBridge(
     }
   };
 
+  const fetchStaticBundleAsset = async (
+    bundle: LaylaMiniAppBundle | null,
+    cleanPath: string
+  ): Promise<{ mime: string; bytes: Uint8Array } | null> => {
+    if (!bundle?.staticBasePath) return null;
+    try {
+      const base = bundle.staticBasePath.replace(/\/+$/, '');
+      const res = await fetch(`${base}/${cleanPath}`);
+      if (!res.ok) return null;
+      const contentType = res.headers.get('content-type') || '';
+      const expectsHtml = /\.html?$/i.test(cleanPath);
+      if (!expectsHtml && contentType.toLowerCase().includes('text/html')) {
+        return null;
+      }
+      const buf = await res.arrayBuffer();
+      return {
+        mime: contentType.split(';')[0].trim() || guessLaylaAssetMime(cleanPath),
+        bytes: new Uint8Array(buf),
+      };
+    } catch {
+      return null;
+    }
+  };
+
   const handleAssetRequest = async (data: Record<string, unknown>) => {
     const win = options.getIframeWindow();
     if (!win) return;
@@ -1806,9 +1856,21 @@ export function createLaylaHostBridge(
         Object.entries(bundle?.files || {}).find(
           ([k]) => k.toLowerCase() === cleanPath.toLowerCase()
         )?.[1];
-      const file =
+      let file: { mime: string; bytes: Uint8Array } | null =
         inlineFile ||
         (await loadLaylaBundleAssetFromIdb(options.packId, cleanPath).catch(() => null));
+      if (!file) {
+        const privateRec = await readMiniAppPrivateFileBlob(options.packId, cleanPath).catch(() => null);
+        if (privateRec) {
+          file = {
+            mime: privateRec.mime,
+            bytes: new Uint8Array(await privateRec.blob.arrayBuffer()),
+          };
+        }
+      }
+      if (!file) {
+        file = await fetchStaticBundleAsset(bundle, cleanPath);
+      }
       if (!file) {
         win.postMessage(
           {

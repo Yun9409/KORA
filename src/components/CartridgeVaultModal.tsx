@@ -464,17 +464,17 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                   {onRestoreBuiltinLayla && (
                     <div className="pt-3 flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-white/[0.06]">
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        기본 내장 Layla 미니앱 10종 (삭제한 앱 복원)
+                        기본 내장 Layla 미니앱 4종 (삭제한 앱 복원)
                       </span>
                       <button
                         type="button"
                         onClick={() => {
                           onRestoreBuiltinLayla();
-                          setNotice('기본 Layla 미니앱 10종을 보관함에 복원했습니다.');
+                          setNotice('기본 Layla 미니앱 4종을 보관함에 복원했습니다.');
                         }}
                         className="kora-btn-glass kora-press min-h-[34px] px-3 rounded-xl text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] whitespace-nowrap"
                       >
-                        기본 Layla 10종 복원
+                        기본 Layla 4종 복원
                       </button>
                     </div>
                   )}

@@ -5,8 +5,17 @@
  * 2) Bundled relative-asset `fetch` resolution via `__koraLaylaAsset`
  * 3) `@layla-network/sdk`-compatible `window.layla` (`LaylaSDK`, `Layla`, errors)
  */
-export function buildLaylaBootstrapScript(options: { bundledPaths: string[] }): string {
+export function buildLaylaBootstrapScript(options: {
+  bundledPaths: string[];
+  packId?: string;
+  staticBaseUrl?: string;
+}): string {
   const safePathsJson = JSON.stringify(options.bundledPaths || []).replace(/<\/script/gi, '<\\/script');
+  const safePackIdJson = JSON.stringify(options.packId || '').replace(/<\/script/gi, '<\\/script');
+  const normalizedStaticBase = options.staticBaseUrl
+    ? (options.staticBaseUrl.endsWith('/') ? options.staticBaseUrl : `${options.staticBaseUrl}/`)
+    : '';
+  const safeStaticBaseJson = JSON.stringify(normalizedStaticBase).replace(/<\/script/gi, '<\\/script');
 
   const script = `
 (function () {
@@ -26,7 +35,9 @@ export function buildLaylaBootstrapScript(options: { bundledPaths: string[] }): 
     };
   }
 
-  /* ---- Bundled relative-asset fetch shim ---- */
+  /* ---- Bundled & static-base asset fetch + Worker shim ---- */
+  var packId = ${safePackIdJson};
+  var staticBaseUrl = ${safeStaticBaseJson};
   var bundledPaths = ${safePathsJson};
   var bundledLookup = Object.create(null);
   for (var bpIdx = 0; bpIdx < bundledPaths.length; bpIdx++) {
@@ -36,6 +47,75 @@ export function buildLaylaBootstrapScript(options: { bundledPaths: string[] }): 
       bundledLookup[bp.toLowerCase()] = bp;
     }
   }
+
+  function buildIdbBlobHelperSource() {
+    return [
+      'function __koraGetHeader(headers, name) {',
+      '  if (!headers) return null;',
+      '  if (typeof headers.get === "function") return headers.get(name);',
+      '  var target = name.toLowerCase();',
+      '  var keys = Object.keys(headers);',
+      '  for (var i = 0; i < keys.length; i++) {',
+      '    if (keys[i].toLowerCase() === target) return headers[keys[i]];',
+      '  }',
+      '  return null;',
+      '}',
+      'function __koraReadIdbPrivateResponse(pId, relPath, init) {',
+      '  if (!pId || !relPath || typeof indexedDB === "undefined") return Promise.resolve(null);',
+      '  return new Promise(function (resolve) {',
+      '    var req;',
+      '    try { req = indexedDB.open("kora_layla_miniapps_v1", 2); } catch (_) { resolve(null); return; }',
+      '    req.onerror = function () { resolve(null); };',
+      '    req.onsuccess = function () {',
+      '      var db = req.result;',
+      '      try {',
+      '        if (!db.objectStoreNames.contains("private_files")) { db.close(); resolve(null); return; }',
+      '        var tx = db.transaction("private_files", "readonly");',
+      '        var getReq = tx.objectStore("private_files").get(pId + ":" + relPath);',
+      '        getReq.onerror = function () { db.close(); resolve(null); };',
+      '        getReq.onsuccess = function () {',
+      '          var rec = getReq.result;',
+      '          db.close();',
+      '          if (!rec) { resolve(null); return; }',
+      '          var mime = rec.mime || "application/octet-stream";',
+      '          var blob = rec.blob || (rec.bytes ? new Blob([rec.bytes], { type: mime }) : null);',
+      '          if (!blob) { resolve(null); return; }',
+      '          var rangeHdr = __koraGetHeader(init && init.headers, "range");',
+      '          if (rangeHdr && /^bytes=\\d+-\\d*$/i.test(String(rangeHdr).trim())) {',
+      '            var m = /^bytes=(\\d+)-(\\d*)$/i.exec(String(rangeHdr).trim());',
+      '            var start = Number(m[1]);',
+      '            var end = m[2] ? Math.min(Number(m[2]), blob.size - 1) : (blob.size - 1);',
+      '            if (Number.isFinite(start) && Number.isFinite(end) && start <= end && start < blob.size) {',
+      '              var slice = blob.slice(start, end + 1, mime);',
+      '              resolve(new Response(slice, {',
+      '                status: 206,',
+      '                headers: {',
+      '                  "Content-Type": mime,',
+      '                  "Content-Length": String(slice.size),',
+      '                  "Content-Range": "bytes " + start + "-" + end + "/" + blob.size',
+      '                }',
+      '              }));',
+      '              return;',
+      '            }',
+      '          }',
+      '          resolve(new Response(blob, {',
+      '            status: 200,',
+      '            headers: {',
+      '              "Content-Type": mime,',
+      '              "Content-Length": String(blob.size)',
+      '            }',
+      '          }));',
+      '        };',
+      '      } catch (_) {',
+      '        try { db.close(); } catch (__) {}',
+      '        resolve(null);',
+      '      }',
+      '    };',
+      '  });',
+      '}'
+    ].join('\\n');
+  }
+
   var assetReqSeq = 0;
   var pendingAssets = Object.create(null);
   window.addEventListener('message', function (ev) {
@@ -66,31 +146,104 @@ export function buildLaylaBootstrapScript(options: { bundledPaths: string[] }): 
     }
   });
 
-  if (typeof window.fetch === 'function' && bundledPaths.length > 0) {
+  if (typeof window.fetch === 'function') {
     var origFetch = window.fetch.bind(window);
-    window.fetch = function (input, init) {
-      try {
-        var rawUrl = typeof input === 'string'
-          ? input
-          : (input && typeof input.url === 'string' ? input.url : '');
-        if (rawUrl && !/^(?:https?:|data:|blob:|about:)/i.test(rawUrl)) {
-          var cleanPath = rawUrl.split(/[?#]/)[0].replace(/^\\.\\//, '').replace(/^\\//, '');
-          var matched = bundledLookup[cleanPath] || bundledLookup[cleanPath.toLowerCase()];
-          if (matched) {
-            var reqId = 'asset-' + (++assetReqSeq);
-            return new Promise(function (resolve, reject) {
-              pendingAssets[reqId] = { resolve: resolve, reject: reject };
-              window.parent.postMessage({
-                __koraLaylaAsset: true,
-                requestId: reqId,
-                path: matched
-              }, '*');
-            });
+    if (staticBaseUrl && packId) {
+      var __readIdbFn = new Function(buildIdbBlobHelperSource() + '; return __koraReadIdbPrivateResponse;')();
+      window.fetch = function (input, init) {
+        try {
+          var rawUrl = typeof input === 'string'
+            ? input
+            : (input && typeof input.url === 'string' ? input.url : '');
+          if (rawUrl && !/^(?:data:|blob:|about:)/i.test(rawUrl)) {
+            var resolvedHref = new URL(rawUrl, document.baseURI || staticBaseUrl).href;
+            if (resolvedHref.indexOf(staticBaseUrl) === 0) {
+              var relPath = decodeURIComponent(resolvedHref.slice(staticBaseUrl.length).split(/[?#]/)[0]).replace(/^\\/+/, '');
+              if (relPath) {
+                return __readIdbFn(packId, relPath, init).then(function (idbResp) {
+                  return idbResp || origFetch(input, init);
+                }).catch(function () {
+                  return origFetch(input, init);
+                });
+              }
+            }
           }
+        } catch (_) {}
+        return origFetch(input, init);
+      };
+    } else if (bundledPaths.length > 0) {
+      window.fetch = function (input, init) {
+        try {
+          var rawUrl = typeof input === 'string'
+            ? input
+            : (input && typeof input.url === 'string' ? input.url : '');
+          if (rawUrl && !/^(?:https?:|data:|blob:|about:)/i.test(rawUrl)) {
+            var cleanPath = rawUrl.split(/[?#]/)[0].replace(/^\\.\\//, '').replace(/^\\//, '');
+            var matched = bundledLookup[cleanPath] || bundledLookup[cleanPath.toLowerCase()];
+            if (matched) {
+              var reqId = 'asset-' + (++assetReqSeq);
+              return new Promise(function (resolve, reject) {
+                pendingAssets[reqId] = { resolve: resolve, reject: reject };
+                window.parent.postMessage({
+                  __koraLaylaAsset: true,
+                  requestId: reqId,
+                  path: matched
+                }, '*');
+              });
+            }
+          }
+        } catch (_) {}
+        return origFetch(input, init);
+      };
+    }
+  }
+
+  if (staticBaseUrl && packId && typeof window.Worker === 'function') {
+    var OrigWorker = window.Worker;
+    var WrappedWorker = function (scriptURL, workerOpts) {
+      try {
+        var resolvedWorkerUrl = new URL(String(scriptURL), document.baseURI || staticBaseUrl).href;
+        if (workerOpts && workerOpts.type === 'module' && resolvedWorkerUrl.indexOf(staticBaseUrl) === 0) {
+          var workerSource = [
+            buildIdbBlobHelperSource(),
+            'const __packId = ' + JSON.stringify(packId) + ';',
+            'const __staticBase = ' + JSON.stringify(staticBaseUrl) + ';',
+            'const __origFetch = self.fetch.bind(self);',
+            'self.fetch = function (input, init) {',
+            '  try {',
+            '    const rawUrl = typeof input === "string" ? input : (input && typeof input.url === "string" ? input.url : "");',
+            '    if (rawUrl && !/^(?:data:|blob:|about:)/i.test(rawUrl)) {',
+            '      const resolvedHref = new URL(rawUrl, __staticBase).href;',
+            '      if (resolvedHref.startsWith(__staticBase)) {',
+            '        const relPath = decodeURIComponent(resolvedHref.slice(__staticBase.length).split(/[?#]/)[0]).replace(/^\\/+/, "");',
+            '        if (relPath) {',
+            '          return __koraReadIdbPrivateResponse(__packId, relPath, init).then((r) => r || __origFetch(input, init)).catch(() => __origFetch(input, init));',
+            '        }',
+            '      }',
+            '    }',
+            '  } catch (_) {}',
+            '  return __origFetch(input, init);',
+            '};',
+            'const __queued = [];',
+            'let __ready = false;',
+            'const __earlyHandler = (ev) => { if (!__ready) __queued.push(ev); };',
+            'self.addEventListener("message", __earlyHandler);',
+            'await import(' + JSON.stringify(resolvedWorkerUrl) + ');',
+            '__ready = true;',
+            'self.removeEventListener("message", __earlyHandler);',
+            'for (const ev of __queued) {',
+            '  if (typeof self.onmessage === "function") self.onmessage(ev);',
+            '  else self.dispatchEvent(new MessageEvent("message", { data: ev.data }));',
+            '}'
+          ].join('\\n');
+          var workerBlobUrl = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+          return new OrigWorker(workerBlobUrl, workerOpts);
         }
       } catch (_) {}
-      return origFetch(input, init);
+      return new OrigWorker(scriptURL, workerOpts);
     };
+    WrappedWorker.prototype = OrigWorker.prototype;
+    window.Worker = WrappedWorker;
   }
 
   /* ---- Errors ---- */

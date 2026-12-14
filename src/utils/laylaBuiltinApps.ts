@@ -1,5 +1,22 @@
-import type { LaylaBundledFile, LaylaMiniAppBundle } from './laylaMiniAppStore';
+import {
+  deleteLaylaMiniAppData,
+  loadLaylaBundleFromIdb,
+  saveLaylaBundleToIdb,
+  type LaylaAppMetadata,
+  type LaylaMiniAppBundle,
+} from './laylaMiniAppStore';
 import type { CartridgeIconKey, KoraCartridge } from '../types/cartridge';
+
+export const BUILTIN_MANIFEST_VERSION = 'orig-v2';
+
+export const LEGACY_REMOVED_LAYLA_STUB_IDS = [
+  'pack-layla-sd',
+  'pack-layla-upscaler',
+  'pack-layla-tags-manager',
+  'pack-layla-ltm',
+  'pack-layla-roleplay',
+  'pack-layla-python',
+] as const;
 
 export interface LaylaBuiltinAppDef {
   id: string;
@@ -11,76 +28,52 @@ export interface LaylaBuiltinAppDef {
   icon: CartridgeIconKey;
   accent: string;
   mountedByDefault: boolean;
+  basePath: string;
   entryAssetPath: string;
   iconAssetUrl?: string;
 }
 
+export interface LaylaBuiltinManifestFileEntry {
+  path: string;
+  size: number;
+}
+
+export interface LaylaBuiltinManifestAppEntry {
+  id: string;
+  slug: string;
+  basePath: string;
+  entryPath: string;
+  iconPath?: string;
+  appJsonPath?: string;
+  title: string;
+  tagline?: string;
+  description?: string;
+  version?: string;
+  fileCount: number;
+  totalBytes: number;
+  files: LaylaBuiltinManifestFileEntry[];
+}
+
+export interface LaylaBuiltinManifest {
+  version: number;
+  apps: LaylaBuiltinManifestAppEntry[];
+}
+
 export const LAYLA_BUILTIN_APPS: LaylaBuiltinAppDef[] = [
-  {
-    id: 'pack-layla-sd',
-    slug: 'sd',
-    name: 'Layla SD Studio',
-    subtitle: 'Local Dream / SDAPI 기본 이미지 생성',
-    description:
-      'KORA의 기본 이미지 백엔드(sd / Local Dream)와 설정이 실시간 동기화되는 이미지 생성 미니앱입니다.',
-    version: '1.0.0',
-    icon: 'sparkles',
-    accent: '#3B9EFF',
-    mountedByDefault: true,
-    entryAssetPath: './layla-apps/sd/index.html',
-  },
-  {
-    id: 'pack-layla-upscaler',
-    slug: 'upscaler',
-    name: '이미지 업스케일러',
-    subtitle: '고해상도 2x/4x 업스케일 · 갤러리 저장',
-    description:
-      '이미지 파일을 2배/4배 선명하게 확대하거나 img2img 리파인 후 KORA 통합 갤러리에 바로 저장합니다.',
-    version: '1.0.0',
-    icon: 'image',
-    accent: '#06B6D4',
-    mountedByDefault: false,
-    entryAssetPath: './layla-apps/upscaler/index.html',
-  },
-  {
-    id: 'pack-layla-tags-manager',
-    slug: 'local-dream-tags-manager',
-    name: 'Danbooru 태그 사전',
-    subtitle: '태그 검색 · 자동완성 · 프롬프트 빌더',
-    description:
-      'KORA Danbooru 한/영 태그 사전과 연동해 태그 검색·자동완성·사용자 태그 편집을 제공합니다.',
-    version: '1.0.0',
-    icon: 'wand',
-    accent: '#EC4899',
-    mountedByDefault: false,
-    entryAssetPath: './layla-apps/local-dream-tags-manager/index.html',
-  },
   {
     id: 'pack-layla-llm-ltm',
     slug: 'llm-based-long-term-memory',
-    name: 'LLM 장기기억 생성기',
+    name: 'LLM-based Long-term Memory',
     subtitle: '대화 기록 요약 · 지식 그래프 LTM 추출',
     description:
-      '캐릭터 대화 기록을 슬라이딩 윈도우로 분석해 핵심 장기기억과 관계 그래프를 추출·저장합니다.',
+      'Uses LLM to process long-term memory instead of the built-in Layla models.',
     version: '7.3.0',
     icon: 'constellation',
     accent: '#8B5CF6',
     mountedByDefault: false,
-    entryAssetPath: './layla-apps/llm-based-long-term-memory/index.html',
-    iconAssetUrl: './layla-apps/llm-based-long-term-memory/icon.jpg',
-  },
-  {
-    id: 'pack-layla-ltm',
-    slug: 'long-term-memory',
-    name: 'Layla LTM 매니저',
-    subtitle: '캐릭터 장기기억 조회 · 고정 · 편집',
-    description:
-      'KORA LTM 저장소의 캐릭터별 장기기억을 조회·랭킹 확인·생성·수정·삭제합니다.',
-    version: '1.0.0',
-    icon: 'constellation',
-    accent: '#7C3AED',
-    mountedByDefault: false,
-    entryAssetPath: './layla-apps/long-term-memory/index.html',
+    basePath: './layla-builtin-apps/llm-based-long-term-memory',
+    entryAssetPath: './layla-builtin-apps/llm-based-long-term-memory/index.html',
+    iconAssetUrl: './layla-builtin-apps/llm-based-long-term-memory/icon.jpg',
   },
   {
     id: 'pack-layla-lorebook-workstation',
@@ -88,67 +81,44 @@ export const LAYLA_BUILTIN_APPS: LaylaBuiltinAppDef[] = [
     name: 'Lorebook Workstation',
     subtitle: '트리거 테스트 · AI 로어북 빌더',
     description:
-      'SillyTavern/Layla 로어북 트리거 검증, 실시간 테스트, AI 공동 편집 및 JSON 내보내기를 지원합니다.',
+      'Trigger-based lore book editor with live Trigger Lab, AI builder, library import, and Layla/SillyTavern JSON export.',
     version: '1.9.5',
     icon: 'book',
     accent: '#F59E0B',
     mountedByDefault: false,
-    entryAssetPath: './layla-apps/lorebook-workstation/index.html',
-    iconAssetUrl: './layla-apps/lorebook-workstation/icon.png',
+    basePath: './layla-builtin-apps/lorebook-workstation',
+    entryAssetPath: './layla-builtin-apps/lorebook-workstation/index.html',
+    iconAssetUrl: './layla-builtin-apps/lorebook-workstation/icon.png',
   },
   {
     id: 'pack-layla-sillytavern-lorebook',
     slug: 'sillytavern-lorebook-studio',
-    name: 'Lorebook Studio',
+    name: 'SillyTavern Lorebook Studio',
     subtitle: '세계관 기반 SillyTavern 로어북 제작',
     description:
-      '세계관 설정을 바탕으로 AI와 단계별 질의응답을 거쳐 SillyTavern World Info JSON을 생성합니다.',
+      'Develop a world premise into focused lore entries, refine the canon with guided questions, and export SillyTavern World Info JSON.',
     version: '1.2.0',
     icon: 'book',
     accent: '#EAB308',
     mountedByDefault: false,
-    entryAssetPath: './layla-apps/sillytavern-lorebook-studio/index.html',
-    iconAssetUrl: './layla-apps/sillytavern-lorebook-studio/icon.jpg',
-  },
-  {
-    id: 'pack-layla-roleplay',
-    slug: 'roleplay',
-    name: 'Layla 롤플레이',
-    subtitle: '시나리오 프리셋 · 캐릭터 1:1 스트리밍',
-    description:
-      'KORA 캐릭터 카드·페르소나·로컬/API LLM과 연결해 시나리오 기반 롤플레이를 실행합니다.',
-    version: '1.0.0',
-    icon: 'layers',
-    accent: '#10B981',
-    mountedByDefault: false,
-    entryAssetPath: './layla-apps/roleplay/index.html',
+    basePath: './layla-builtin-apps/sillytavern-lorebook-studio',
+    entryAssetPath: './layla-builtin-apps/sillytavern-lorebook-studio/index.html',
+    iconAssetUrl: './layla-builtin-apps/sillytavern-lorebook-studio/icon.jpg',
   },
   {
     id: 'pack-layla-parallax',
     slug: 'parallax',
-    name: 'Parallax 2.5D',
-    subtitle: '캐릭터 포트레이트 · 사진 2.5D 깊이 뷰어',
+    name: 'Parallax',
+    subtitle: '사진 2.5D 깊이 추정 · 패럴랙스 씬 빌더',
     description:
-      '사진이나 KORA 캐릭터 이미지를 기울기/포인터에 반응하는 2.5D 패럴랙스 씬으로 감상하고 내보냅니다.',
+      'Pick a photo with one clear subject. Parallax cuts the character out, estimates depth, and builds a 2.5D scene.',
     version: '1.0.0',
     icon: 'globe',
     accent: '#0EA5E9',
     mountedByDefault: false,
-    entryAssetPath: './layla-apps/parallax/index.html',
-    iconAssetUrl: './layla-apps/parallax/icon.jpg',
-  },
-  {
-    id: 'pack-layla-python',
-    slug: 'python',
-    name: 'Layla 스크립트 콘솔',
-    subtitle: '샌드박스 스크립트 · SQLite DB · 파일 API',
-    description:
-      'window.layla.db / saveFile / readFile / chat API를 즉시 테스트하고 자동화 스크립트를 실행합니다.',
-    version: '1.0.0',
-    icon: 'terminal',
-    accent: '#6366F1',
-    mountedByDefault: false,
-    entryAssetPath: './layla-apps/python/index.html',
+    basePath: './layla-builtin-apps/parallax',
+    entryAssetPath: './layla-builtin-apps/parallax/index.html',
+    iconAssetUrl: './layla-builtin-apps/parallax/icon.jpg',
   },
 ];
 
@@ -174,31 +144,134 @@ export function getBuiltinLaylaAppDef(packId: string): LaylaBuiltinAppDef | unde
   return LAYLA_BUILTIN_APPS.find((a) => a.id === packId);
 }
 
+export function isVerifiedBuiltinLaylaApp(packId: string): boolean {
+  return LAYLA_BUILTIN_APPS.some((a) => a.id === packId);
+}
+
+let cachedManifestPromise: Promise<LaylaBuiltinManifest | null> | null = null;
+
+export async function loadBuiltinLaylaManifest(): Promise<LaylaBuiltinManifest | null> {
+  if (!cachedManifestPromise) {
+    cachedManifestPromise = (async () => {
+      try {
+        const res = await fetch('./layla-builtin-apps/manifest.json');
+        if (!res.ok) return null;
+        const data = (await res.json()) as LaylaBuiltinManifest;
+        if (!data || !Array.isArray(data.apps)) return null;
+        return data;
+      } catch {
+        return null;
+      }
+    })();
+  }
+  const result = await cachedManifestPromise;
+  if (!result) {
+    cachedManifestPromise = null;
+  }
+  return result;
+}
+
 export async function loadBuiltinLaylaBundle(
   packId: string
 ): Promise<LaylaMiniAppBundle | null> {
   const def = getBuiltinLaylaAppDef(packId);
   if (!def) return null;
-  const res = await fetch(def.entryAssetPath);
-  if (!res.ok) {
-    throw new Error(`기본 Layla 미니앱(${def.name})을 불러오지 못했습니다 (HTTP ${res.status}).`);
+
+  const manifest = await loadBuiltinLaylaManifest();
+  const manifestEntry = manifest?.apps.find((a) => a.id === packId);
+  const basePath = (manifestEntry?.basePath || def.basePath).replace(/\/+$/, '');
+  const entryPath = manifestEntry?.entryPath || 'index.html';
+  const entryUrl = `${basePath}/${entryPath}`;
+
+  const htmlRes = await fetch(entryUrl);
+  if (!htmlRes.ok) {
+    throw new Error(`기본 Layla 미니앱(${def.name})을 불러오지 못했습니다 (HTTP ${htmlRes.status}).`);
   }
-  const entryHtml = await res.text();
-  const files: Record<string, LaylaBundledFile> = {};
-  return {
+  const entryHtml = await htmlRes.text();
+
+  let metadata: LaylaAppMetadata = {
+    title: manifestEntry?.title || def.name,
+    tagline: manifestEntry?.tagline || def.subtitle,
+    description: manifestEntry?.description || def.description,
+    iconUri: def.iconAssetUrl,
+  };
+
+  try {
+    const appJsonPath = manifestEntry?.appJsonPath || 'app.json';
+    const appJsonRes = await fetch(`${basePath}/${appJsonPath}`);
+    if (appJsonRes.ok) {
+      const parsed = (await appJsonRes.json()) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        metadata = {
+          title:
+            typeof parsed.title === 'string' && parsed.title.trim()
+              ? parsed.title.trim()
+              : metadata.title,
+          tagline:
+            typeof parsed.tagline === 'string' ? parsed.tagline.trim() : metadata.tagline,
+          description:
+            typeof parsed.description === 'string'
+              ? parsed.description.trim()
+              : metadata.description,
+          iconUri: def.iconAssetUrl || (typeof parsed.iconUri === 'string' ? parsed.iconUri.trim() : undefined),
+          backgroundImgUri:
+            typeof parsed.backgroundImgUri === 'string'
+              ? parsed.backgroundImgUri.trim()
+              : undefined,
+        };
+      }
+    }
+  } catch {
+    // Keep fallback metadata from manifest / static def
+  }
+
+  const bundle: LaylaMiniAppBundle = {
     packId: def.id,
     slug: def.slug,
-    metadata: {
-      title: def.name,
-      tagline: def.subtitle,
-      description: def.description,
-      iconUri: def.iconAssetUrl,
-    },
+    metadata,
     entryType: 'html',
-    entryPath: 'index.html',
+    entryPath,
     entryHtml,
-    bundledPaths: [],
-    files,
+    bundledPaths: manifestEntry?.files.map((f) => f.path) || [],
+    staticBasePath: basePath,
+    manifestVersion: BUILTIN_MANIFEST_VERSION,
+    files: {},
     updatedAt: new Date().toISOString(),
   };
+
+  try {
+    await saveLaylaBundleToIdb(bundle);
+  } catch {
+    // Non-fatal if IndexedDB is unavailable in restricted contexts
+  }
+
+  return bundle;
+}
+
+let syncPromise: Promise<void> | null = null;
+
+export function syncBuiltinLaylaBundlesToIdb(): Promise<void> {
+  if (syncPromise) return syncPromise;
+  syncPromise = (async () => {
+    for (const staleId of LEGACY_REMOVED_LAYLA_STUB_IDS) {
+      await deleteLaylaMiniAppData(staleId).catch(() => undefined);
+    }
+    for (const app of LAYLA_BUILTIN_APPS) {
+      try {
+        const existing = await loadLaylaBundleFromIdb(app.id);
+        if (
+          !existing ||
+          existing.manifestVersion !== BUILTIN_MANIFEST_VERSION ||
+          existing.staticBasePath !== app.basePath
+        ) {
+          await loadBuiltinLaylaBundle(app.id);
+        }
+      } catch {
+        // Ignore individual fetch errors during background sync; CustomPackRunner retries on open
+      }
+    }
+  })().finally(() => {
+    syncPromise = null;
+  });
+  return syncPromise;
 }
