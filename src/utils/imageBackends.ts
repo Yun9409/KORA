@@ -171,7 +171,9 @@ export function mapSamplerForBackend(rawSampler: string, backend: ImageBackendMo
       s.nai?.toLowerCase() === clean.toLowerCase()
   );
   if (!found) return clean;
-  if (backend === 'forge' || backend === 'nightmare') return found.forge || clean;
+  if (backend === 'forge' || backend === 'nightmare' || backend === 'sd') {
+    return found.forge || clean;
+  }
   if (backend === 'comfyui') return found.comfy || clean;
   if (backend === 'novelai') return found.nai || 'k_euler_ancestral';
   return clean;
@@ -187,7 +189,9 @@ export function mapSchedulerForBackend(rawScheduler: string, backend: ImageBacke
       s.nai?.toLowerCase() === clean.toLowerCase()
   );
   if (!found) return clean;
-  if (backend === 'forge' || backend === 'nightmare') return found.forge || 'Automatic';
+  if (backend === 'forge' || backend === 'nightmare' || backend === 'sd') {
+    return found.forge || 'Automatic';
+  }
   if (backend === 'comfyui') return found.comfy || 'normal';
   if (backend === 'novelai') return found.nai || 'karras';
   return clean;
@@ -245,6 +249,8 @@ export function getEffectiveImageToken(
   backend: ImageBackendMode = settings.imageBackend
 ): string {
   switch (backend) {
+    case 'sd':
+      return sanitizeBearerToken(settings.sdAccessToken);
     case 'nightmare':
       return sanitizeBearerToken(settings.nightmareAccessToken);
     case 'openrouter':
@@ -910,19 +916,26 @@ async function generateViaSdApi(
   const schedulerName = mapSchedulerForBackend(settings.imgScheduler, backendTag);
 
   params.onProgress?.({
-    phase: backendTag === 'forge' ? 'Forge Neo에 프롬프트 전송 중...' : 'SD API 요청 전송 중...',
+    phase:
+      backendTag === 'forge'
+        ? 'Forge Neo에 프롬프트 전송 중...'
+        : backendTag === 'sd'
+          ? 'Layla SD (Local Dream)에 프롬프트 전송 중...'
+          : 'SD API 요청 전송 중...',
   });
 
   const payload: Record<string, unknown> = params.promptOnly
     ? {
         prompt: promptWithLoras,
-        ...((backendTag === 'forge' || settings.comfyPreserveWorkflowNegative === false) &&
+        ...((backendTag === 'forge' || backendTag === 'sd' || settings.comfyPreserveWorkflowNegative === false) &&
         (params.negativePrompt ?? settings.imgNegativePrompt).trim()
           ? { negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim() }
           : {}),
         seed: usedSeed,
         batch_size: 1,
-        ...(backendTag === 'forge' ? { send_images: true, save_images: false } : {}),
+        ...(backendTag === 'forge' || backendTag === 'sd'
+          ? { send_images: true, save_images: false }
+          : {}),
       }
     : {
         prompt: promptWithLoras,
@@ -938,7 +951,9 @@ async function generateViaSdApi(
         ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
         seed: usedSeed,
         batch_size: 1,
-        ...(backendTag === 'forge' ? { send_images: true, save_images: false } : {}),
+        ...(backendTag === 'forge' || backendTag === 'sd'
+          ? { send_images: true, save_images: false }
+          : {}),
       };
 
   if (!params.promptOnly && backendTag === 'forge' && settings.forgeModelName.trim()) {
@@ -946,12 +961,17 @@ async function generateViaSdApi(
       sd_model_checkpoint: settings.forgeModelName.trim(),
     };
     payload.override_settings_restore_afterwards = false;
+  } else if (backendTag === 'sd' && settings.sdModelName.trim()) {
+    payload.override_settings = {
+      sd_model_checkpoint: settings.sdModelName.trim(),
+    };
+    payload.override_settings_restore_afterwards = false;
   }
 
   if (isImg2Img && params.initImageDataUrl) {
     payload.init_images = [stripDataUrlPrefix(params.initImageDataUrl)];
     payload.denoising_strength = settings.imgDenoisingStrength;
-    if (backendTag === 'forge') {
+    if (backendTag === 'forge' || backendTag === 'sd') {
       payload.resize_mode = 0;
     }
   }
@@ -2969,7 +2989,39 @@ async function generateViaNightmare(
 }
 
 /**
- * Unified Image Generation Dispatcher across all 6 active backends
+ * 8. Layla SD / Local Dream (`http://127.0.0.1:8081` SDAPI `/sdapi/v1/txt2img` & `/sdapi/v1/img2img`)
+ * On Android APK, if the default local loopback `8081` endpoint is unreachable, falls back
+ * transparently to the embedded Nightmare engine while keeping `backend: 'sd'`.
+ */
+async function generateViaLaylaSd(
+  settings: EngineSettings,
+  params: GenerateImageParams
+): Promise<GenerateImageResult> {
+  const targetBase = normalizeUrl(settings.sdBaseUrl || 'http://127.0.0.1:8081') || 'http://127.0.0.1:8081';
+  const token = getEffectiveImageToken(settings, 'sd');
+  try {
+    return await generateViaSdApi(targetBase, settings, params, 'sd', token);
+  } catch (err) {
+    const isAbort =
+      params.signal?.aborted ||
+      (err instanceof Error && err.name === 'AbortError');
+    const isDefaultLoopback = /^https?:\/\/(127\.0\.0\.1|localhost):8081(\/|$)/i.test(targetBase);
+    if (!isAbort && isNativeAndroidApp() && isDefaultLoopback) {
+      params.onProgress?.({
+        phase: 'Local Dream (8081) 미응답 · 내장 SD/Nightmare 엔진으로 전환 중...',
+      });
+      const fallbackRes = await generateViaNightmare(settings, params);
+      return {
+        ...fallbackRes,
+        backend: 'sd',
+      };
+    }
+    throw err;
+  }
+}
+
+/**
+ * Unified Image Generation Dispatcher across all 7 active backends
  */
 export async function generateStudioImage(
   settings: EngineSettings,
@@ -2985,6 +3037,9 @@ export async function generateStudioImage(
       : {};
 
   switch (settings.imageBackend) {
+    case 'sd':
+      return generateViaLaylaSd(settings, params);
+
     case 'nightmare':
       return generateViaNightmare(settings, params);
 
@@ -3079,6 +3134,60 @@ export async function testImageBackendConnection(
       : {};
 
   try {
+    if (backend === 'sd') {
+      const base = normalizeUrl(settings.sdBaseUrl || 'http://127.0.0.1:8081').replace(
+        /\/sdapi\/v1.*$/i,
+        ''
+      );
+      const token = getEffectiveImageToken(settings, 'sd');
+      const [modelsRes, samplersRes, schedulersRes] = await Promise.all([
+        resolveRemoteOrJsonCall({
+          targetUrl: `${base}/sdapi/v1/sd-models`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 10000,
+        }),
+        resolveRemoteOrJsonCall({
+          targetUrl: `${base}/sdapi/v1/samplers`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 8000,
+        }).catch(() => null),
+        resolveRemoteOrJsonCall({
+          targetUrl: `${base}/sdapi/v1/schedulers`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 8000,
+        }).catch(() => null),
+      ]);
+      const models = Array.isArray(modelsRes.data)
+        ? (modelsRes.data as Array<{ title?: string; model_name?: string }>)
+            .map((m) => m.title || m.model_name || '')
+            .filter(Boolean)
+        : [];
+      const samplers = Array.isArray(samplersRes?.data)
+        ? (samplersRes?.data as Array<{ name?: string }>)
+            .map((s) => s.name || '')
+            .filter(Boolean)
+        : [];
+      const schedulers = Array.isArray(schedulersRes?.data)
+        ? (schedulersRes?.data as Array<{ name?: string; label?: string }>)
+            .map((s) => s.name || s.label || '')
+            .filter(Boolean)
+        : [];
+      return {
+        ok: true,
+        latencyMs: Math.round(performance.now() - start),
+        message: `Layla SD (Local Dream) 연결 성공 · 모델 ${models.length}개 · 샘플러 ${samplers.length}개`,
+        models,
+        samplers,
+        schedulers,
+      };
+    }
+
     if (backend === 'nightmare') {
       const conn = await resolveEmbeddedNightmareConnection(settings);
       const base = conn.base;

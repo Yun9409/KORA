@@ -3,13 +3,16 @@ import { isSafeHttpUrl, normalizeUrl } from './localBackends';
 import { downloadBlobCrossPlatform } from './nativeFileDownload';
 
 const LAYLA_IDB_NAME = 'kora_layla_miniapps_v1';
-const LAYLA_IDB_VERSION = 1;
+const LAYLA_IDB_VERSION = 2;
 const STORE_BUNDLES = 'bundles';
 const STORE_PRIVATE_FILES = 'private_files';
 const STORE_DATABASES = 'databases';
+const STORE_BUNDLE_ASSETS = 'bundle_assets';
 
-const MAX_INLINE_ASSET_BYTES = 2 * 1024 * 1024;
+const MAX_INLINE_ASSET_BYTES = 512 * 1024;
+const MAX_TOTAL_INLINE_BYTES = 8 * 1024 * 1024;
 const MAX_ICON_BYTES = 512 * 1024;
+const HEAVY_EXTERNAL_EXT_RE = /\.(?:csv|wasm|onnx|gguf|mnn|so|bin|lvdb|safetensors|pt|pth|ckpt|zip|tar|gz)$/i;
 
 export interface LaylaAppMetadata {
   title: string;
@@ -17,9 +20,19 @@ export interface LaylaAppMetadata {
   description?: string;
   iconUri?: string;
   backgroundImgUri?: string;
+  entry?: string;
+  main?: string;
+  html?: string;
+  index?: string;
 }
 
 export interface LaylaBundledFile {
+  mime: string;
+  bytes: Uint8Array;
+}
+
+export interface LaylaExternalAssetEntry {
+  path: string;
   mime: string;
   bytes: Uint8Array;
 }
@@ -28,17 +41,21 @@ export interface LaylaMiniAppBundle {
   packId: string;
   slug: string;
   metadata: LaylaAppMetadata;
-  entryType: 'html' | 'url';
+  entryType: 'html' | 'url' | 'task';
   entryPath: string;
   entryHtml: string;
   entryUrl?: string;
+  taskScriptPath?: string;
   iconDataUrl?: string;
   hasTaskJs?: boolean;
+  bundledPaths?: string[];
   files: Record<string, LaylaBundledFile>;
   updatedAt: string;
 }
 
-export type ParsedLaylaZipPackage = Omit<LaylaMiniAppBundle, 'packId' | 'updatedAt'>;
+export type ParsedLaylaZipPackage = Omit<LaylaMiniAppBundle, 'packId' | 'updatedAt'> & {
+  externalAssets: LaylaExternalAssetEntry[];
+};
 
 export interface LaylaPrivateFileRecord {
   key: string;
@@ -46,6 +63,16 @@ export interface LaylaPrivateFileRecord {
   path: string;
   mime: string;
   bytes: Uint8Array;
+  updatedAt: string;
+}
+
+export interface LaylaBundleAssetRecord {
+  key: string;
+  packId: string;
+  path: string;
+  mime: string;
+  size: number;
+  blob: Blob;
   updatedAt: string;
 }
 
@@ -169,35 +196,183 @@ function isAllowedExternalUrl(url: string): boolean {
   }
 }
 
-function stripSingleRootPrefix(
+function stripNestedLaylaRootPrefix(
   rawFiles: Record<string, Uint8Array>
 ): Record<string, Uint8Array> {
   const keys = Object.keys(rawFiles);
   if (keys.length === 0) return rawFiles;
-  const firstSlash = keys[0].indexOf('/');
-  if (firstSlash <= 0) return rawFiles;
-  const prefix = keys[0].slice(0, firstSlash + 1);
-  if (!keys.every((k) => k.startsWith(prefix))) {
+
+  // Already has root-level manifest/entry
+  if (
+    keys.some((k) =>
+      /^(?:app\.json|index\.html?|index\.url|task\.js)$/i.test(k)
+    )
+  ) {
     return rawFiles;
   }
-  const hasRootEntry =
-    keys.includes(`${prefix}app.json`) ||
-    keys.includes(`${prefix}index.html`) ||
-    keys.includes(`${prefix}index.htm`) ||
-    keys.includes(`${prefix}index.url`);
-  if (!hasRootEntry) return rawFiles;
 
-  const stripped: Record<string, Uint8Array> = {};
-  for (const [k, v] of Object.entries(rawFiles)) {
-    const rest = k.slice(prefix.length);
-    if (rest) stripped[rest] = v;
+  // Find shallowest app.json, index.html, index.url, or task.js in nested folders
+  const anchorCandidates = keys
+    .filter((k) => /(^|\/)(?:app\.json|index\.html?|index\.url|task\.js)$/i.test(k))
+    .sort((a, b) => a.split('/').length - b.split('/').length);
+
+  if (anchorCandidates.length > 0) {
+    const anchor = anchorCandidates[0];
+    const slashIdx = anchor.lastIndexOf('/');
+    if (slashIdx > 0) {
+      const prefix = anchor.slice(0, slashIdx + 1);
+      if (keys.every((k) => k.startsWith(prefix))) {
+        const stripped: Record<string, Uint8Array> = {};
+        for (const [k, v] of Object.entries(rawFiles)) {
+          const rest = k.slice(prefix.length);
+          if (rest) stripped[rest] = v;
+        }
+        return stripped;
+      }
+    }
   }
-  return stripped;
+
+  // Fallback: single common top-level directory
+  const firstSlash = keys[0].indexOf('/');
+  if (firstSlash > 0) {
+    const prefix = keys[0].slice(0, firstSlash + 1);
+    if (keys.every((k) => k.startsWith(prefix))) {
+      const stripped: Record<string, Uint8Array> = {};
+      for (const [k, v] of Object.entries(rawFiles)) {
+        const rest = k.slice(prefix.length);
+        if (rest) stripped[rest] = v;
+      }
+      return stripped;
+    }
+  }
+
+  return rawFiles;
+}
+
+function escapeHtmlText(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildBackgroundTaskConsoleHtml(params: {
+  title: string;
+  tagline?: string;
+  description?: string;
+  scriptPath: string;
+  scriptSource: string;
+  filePaths: string[];
+}): string {
+  const safeScript = params.scriptSource.replace(/<\/script/gi, '<\\/script');
+  const fileListPreview = params.filePaths.slice(0, 60);
+  const moreCount = Math.max(0, params.filePaths.length - fileListPreview.length);
+
+  return `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeHtmlText(params.title)}</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b0d12; color: #e5e7eb; padding: 16px; }
+  .card { background: #141824; border: 1px solid rgba(255,255,255,0.08); border-radius: 16px; padding: 16px; max-width: 760px; margin: 0 auto 12px; }
+  h1 { margin: 0 0 6px; font-size: 18px; color: #fff; }
+  p { margin: 0 0 10px; font-size: 13px; color: #9ca3af; line-height: 1.5; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button { background: #3b82f6; color: #fff; border: 0; border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  button.sec { background: rgba(255,255,255,0.08); color: #e5e7eb; }
+  .badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: rgba(59,130,246,0.16); color: #93c5fd; font-family: monospace; }
+  pre { background: #07090d; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 12px; font-size: 12px; line-height: 1.45; overflow: auto; max-height: 320px; white-space: pre-wrap; word-break: break-word; }
+  .files { font-size: 11px; font-family: monospace; color: #9ca3af; max-height: 140px; overflow: auto; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
+      <h1>${escapeHtmlText(params.title)}</h1>
+      <span class="badge">${escapeHtmlText(params.scriptPath || 'background-task')}</span>
+    </div>
+    ${params.tagline ? `<p>${escapeHtmlText(params.tagline)}</p>` : ''}
+    ${params.description ? `<p>${escapeHtmlText(params.description)}</p>` : ''}
+    <div class="row">
+      <button id="runBtn" type="button">스크립트 실행</button>
+      <button id="clearBtn" type="button" class="sec">로그 지우기</button>
+      <span id="statusText" class="badge">대기 중</span>
+    </div>
+  </div>
+  <div class="card">
+    <p style="font-weight:600;color:#cbd5e1;">실행 콘솔</p>
+    <pre id="consoleOut"></pre>
+  </div>
+  <div class="card">
+    <p style="font-weight:600;color:#cbd5e1;">포함된 파일 (${params.filePaths.length}개)</p>
+    <div class="files">${fileListPreview.map((p) => escapeHtmlText(p)).join('<br/>')}${moreCount > 0 ? `<br/>... 외 ${moreCount}개` : ''}</div>
+  </div>
+  <script>
+    (function () {
+      var outEl = document.getElementById('consoleOut');
+      var statusEl = document.getElementById('statusText');
+      function appendLog(level, args) {
+        var line = '[' + new Date().toLocaleTimeString() + '] [' + level + '] ' + Array.prototype.map.call(args, function (a) {
+          if (typeof a === 'string') return a;
+          try { return JSON.stringify(a, null, 2); } catch (_) { return String(a); }
+        }).join(' ');
+        outEl.textContent += line + '\\n';
+      }
+      var origLog = console.log, origWarn = console.warn, origErr = console.error;
+      console.log = function () { appendLog('LOG', arguments); origLog.apply(console, arguments); };
+      console.warn = function () { appendLog('WARN', arguments); origWarn.apply(console, arguments); };
+      console.error = function () { appendLog('ERR', arguments); origErr.apply(console, arguments); };
+
+      async function runTask() {
+        statusEl.textContent = '실행 중...';
+        try {
+          var layla = window.layla;
+          var __fn = new Function('layla', 'return (async function () {\\n' + ${JSON.stringify(safeScript)} + '\\n})();');
+          var result = await __fn(layla);
+          if (result !== undefined) appendLog('RESULT', [result]);
+          statusEl.textContent = '완료';
+        } catch (err) {
+          appendLog('ERROR', [err && err.stack ? err.stack : String(err)]);
+          statusEl.textContent = '오류';
+        }
+      }
+      document.getElementById('runBtn').addEventListener('click', runTask);
+      document.getElementById('clearBtn').addEventListener('click', function () { outEl.textContent = ''; });
+      if (${JSON.stringify(Boolean(safeScript.trim()))}) {
+        setTimeout(runTask, 60);
+      } else {
+        appendLog('INFO', ['실행 가능한 JS 엔트리 코드가 없어 파일 목록 모드로 열렸습니다.']);
+        statusEl.textContent = '준비됨';
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+function findEntryKey(
+  fileKeys: string[],
+  candidatePath?: string
+): string | undefined {
+  if (!candidatePath) return undefined;
+  const cleaned = candidatePath.trim().replace(/^\.\//, '').replace(/^\//, '');
+  if (!cleaned) return undefined;
+  const lower = cleaned.toLowerCase();
+  return (
+    fileKeys.find((k) => k === cleaned) ||
+    fileKeys.find((k) => k.toLowerCase() === lower) ||
+    fileKeys.find((k) => k.toLowerCase().endsWith(`/${lower}`))
+  );
 }
 
 /**
- * Detects whether an unzipped archive is a Layla Mini-App (`.zip` with `app.json`, `index.url`, or Layla SDK HTML)
- * and parses its metadata, entry, and bundled assets. Returns `null` for standard KORA packs.
+ * Detects whether an unzipped archive is a Layla Mini-App (`.zip` with `app.json`, `index.url`,
+ * Layla SDK HTML, or HTML-less `task.js`/JS entry) and splits lightweight inline assets from heavy
+ * external assets to avoid WebView OOM. Returns `null` for standard KORA packs (`kora-pack.json`).
  */
 export function detectAndParseLaylaZip(
   entries: Record<string, Uint8Array>,
@@ -214,27 +389,13 @@ export function detectAndParseLaylaZip(
     return null;
   }
 
-  const normalizedFiles = stripSingleRootPrefix(cleanRaw);
+  const normalizedFiles = stripNestedLaylaRootPrefix(cleanRaw);
   const fileKeys = Object.keys(normalizedFiles);
   if (fileKeys.length === 0) return null;
 
-  const appJsonKey = fileKeys.find((k) => k.toLowerCase() === 'app.json');
-  const indexUrlKey = fileKeys.find((k) => k.toLowerCase() === 'index.url');
-  const indexHtmlKey =
-    fileKeys.find((k) => k.toLowerCase() === 'index.html') ||
-    fileKeys.find((k) => k.toLowerCase() === 'index.htm');
-
-  let looksLikeLaylaHtml = false;
-  let rawEntryHtml = '';
-  if (indexHtmlKey) {
-    rawEntryHtml = strFromU8(normalizedFiles[indexHtmlKey]);
-    looksLikeLaylaHtml =
-      /ReactNativeWebView|@layla-network\/sdk|window\.layla\b/i.test(rawEntryHtml);
-  }
-
-  if (!appJsonKey && !indexUrlKey && !looksLikeLaylaHtml) {
-    return null;
-  }
+  const appJsonKey =
+    fileKeys.find((k) => k.toLowerCase() === 'app.json') ||
+    fileKeys.find((k) => /(^|\/)app\.json$/i.test(k));
 
   let metadata: LaylaAppMetadata = {
     title: fallbackName || 'Layla Mini-App',
@@ -256,6 +417,10 @@ export function detectAndParseLaylaZip(
             typeof parsed.backgroundImgUri === 'string'
               ? parsed.backgroundImgUri.trim()
               : undefined,
+          entry: typeof parsed.entry === 'string' ? parsed.entry.trim() : undefined,
+          main: typeof parsed.main === 'string' ? parsed.main.trim() : undefined,
+          html: typeof parsed.html === 'string' ? parsed.html.trim() : undefined,
+          index: typeof parsed.index === 'string' ? parsed.index.trim() : undefined,
         };
       }
     } catch {
@@ -263,12 +428,83 @@ export function detectAndParseLaylaZip(
     }
   }
 
-  const files: Record<string, LaylaBundledFile> = {};
+  const metaEntryCandidates = [
+    metadata.html,
+    metadata.entry,
+    metadata.main,
+    metadata.index,
+  ];
+  const metaHtmlKey = metaEntryCandidates
+    .filter((c): c is string => Boolean(c && /\.html?$/i.test(c)))
+    .map((c) => findEntryKey(fileKeys, c))
+    .find(Boolean);
+  const metaUrlKey = metaEntryCandidates
+    .filter((c): c is string => Boolean(c && /\.url$/i.test(c)))
+    .map((c) => findEntryKey(fileKeys, c))
+    .find(Boolean);
+  const metaJsKey = metaEntryCandidates
+    .filter((c): c is string => Boolean(c && /\.[cm]?js$/i.test(c)))
+    .map((c) => findEntryKey(fileKeys, c))
+    .find(Boolean);
+
+  const indexUrlKey =
+    metaUrlKey ||
+    fileKeys.find((k) => k.toLowerCase() === 'index.url') ||
+    fileKeys.find((k) => /(^|\/)index\.url$/i.test(k));
+
+  const indexHtmlKey =
+    metaHtmlKey ||
+    fileKeys.find((k) => k.toLowerCase() === 'index.html') ||
+    fileKeys.find((k) => k.toLowerCase() === 'index.htm') ||
+    fileKeys.find((k) => /(^|\/)index\.html?$/i.test(k));
+
+  const taskJsKey =
+    metaJsKey ||
+    fileKeys.find((k) => k.toLowerCase() === 'task.js') ||
+    fileKeys.find((k) => k.toLowerCase() === 'index.js') ||
+    fileKeys.find((k) => k.toLowerCase() === 'main.js') ||
+    fileKeys.find((k) => /(^|\/)task\.js$/i.test(k));
+
+  let looksLikeLaylaHtml = false;
+  let rawEntryHtml = '';
+  if (indexHtmlKey) {
+    rawEntryHtml = strFromU8(normalizedFiles[indexHtmlKey]);
+    looksLikeLaylaHtml =
+      /ReactNativeWebView|@layla-network\/sdk|window\.layla\b/i.test(rawEntryHtml);
+  }
+
+  const hasLaylaDataMarker = fileKeys.some((k) =>
+    /(?:^|\/)(?:dictionary\.json|build-manifest\.json|liblython\.so)$/i.test(k) ||
+    /\.(?:mnn|lvdb)$/i.test(k)
+  );
+
+  if (
+    !appJsonKey &&
+    !indexUrlKey &&
+    !looksLikeLaylaHtml &&
+    !taskJsKey &&
+    !hasLaylaDataMarker
+  ) {
+    return null;
+  }
+
+  const inlineFiles: Record<string, LaylaBundledFile> = {};
+  const externalAssets: LaylaExternalAssetEntry[] = [];
+  let inlineTotalBytes = 0;
+
   for (const [k, bytes] of Object.entries(normalizedFiles)) {
-    files[k] = {
-      mime: guessLaylaAssetMime(k),
-      bytes,
-    };
+    const mime = guessLaylaAssetMime(k);
+    const isHeavyExt = HEAVY_EXTERNAL_EXT_RE.test(k);
+    const fitsInline =
+      !isHeavyExt &&
+      bytes.byteLength <= MAX_INLINE_ASSET_BYTES &&
+      inlineTotalBytes + bytes.byteLength <= MAX_TOTAL_INLINE_BYTES;
+    if (fitsInline) {
+      inlineFiles[k] = { mime, bytes };
+      inlineTotalBytes += bytes.byteLength;
+    } else {
+      externalAssets.push({ path: k, mime, bytes });
+    }
   }
 
   let iconDataUrl: string | undefined;
@@ -282,7 +518,7 @@ export function detectAndParseLaylaZip(
   ].filter((x): x is string => Boolean(x));
 
   for (const candidate of iconCandidates) {
-    const matchedKey = fileKeys.find((k) => k.toLowerCase() === candidate.toLowerCase());
+    const matchedKey = findEntryKey(fileKeys, candidate);
     if (matchedKey) {
       const iconBytes = normalizedFiles[matchedKey];
       if (iconBytes.byteLength > 0 && iconBytes.byteLength <= MAX_ICON_BYTES) {
@@ -293,7 +529,7 @@ export function detectAndParseLaylaZip(
     }
   }
 
-  const hasTaskJs = fileKeys.some((k) => k.toLowerCase() === 'task.js');
+  const hasTaskJs = fileKeys.some((k) => /(^|\/)task\.js$/i.test(k));
   const slug = slugifyAppName(metadata.title);
 
   if (indexUrlKey && !indexHtmlKey) {
@@ -314,23 +550,51 @@ export function detectAndParseLaylaZip(
       entryUrl: normalized,
       iconDataUrl,
       hasTaskJs,
-      files,
+      bundledPaths: fileKeys,
+      files: inlineFiles,
+      externalAssets,
     };
   }
 
-  if (!indexHtmlKey) {
-    throw new Error('Layla 미니앱 ZIP 안에 index.html 또는 index.url이 없습니다.');
+  if (indexHtmlKey) {
+    return {
+      slug,
+      metadata,
+      entryType: 'html',
+      entryPath: indexHtmlKey,
+      entryHtml: rawEntryHtml,
+      iconDataUrl,
+      hasTaskJs,
+      bundledPaths: fileKeys,
+      files: inlineFiles,
+      externalAssets,
+    };
   }
+
+  // Background-only / HTML-less Layla mini-app (`app.json` + `task.js` / JS entry / data pack)
+  const fallbackJsKey = taskJsKey || fileKeys.find((k) => /\.[cm]?js$/i.test(k)) || '';
+  const taskScriptSource = fallbackJsKey ? strFromU8(normalizedFiles[fallbackJsKey]) : '';
+  const generatedHtml = buildBackgroundTaskConsoleHtml({
+    title: metadata.title,
+    tagline: metadata.tagline,
+    description: metadata.description,
+    scriptPath: fallbackJsKey || appJsonKey || 'layla-task',
+    scriptSource: taskScriptSource,
+    filePaths: fileKeys,
+  });
 
   return {
     slug,
     metadata,
-    entryType: 'html',
-    entryPath: indexHtmlKey,
-    entryHtml: rawEntryHtml,
+    entryType: 'task',
+    entryPath: fallbackJsKey || appJsonKey || 'task.js',
+    entryHtml: generatedHtml,
+    taskScriptPath: fallbackJsKey || undefined,
     iconDataUrl,
-    hasTaskJs,
-    files,
+    hasTaskJs: hasTaskJs || Boolean(fallbackJsKey),
+    bundledPaths: fileKeys,
+    files: inlineFiles,
+    externalAssets,
   };
 }
 
@@ -354,6 +618,9 @@ function lookupBundledFile(
 ): LaylaBundledFile | null {
   const trimmed = ref.trim();
   if (!trimmed || /^(https?:|data:|blob:|mailto:|javascript:|#)/i.test(trimmed)) {
+    return null;
+  }
+  if (HEAVY_EXTERNAL_EXT_RE.test(trimmed.split(/[?#]/)[0])) {
     return null;
   }
   const resolved = resolveRelativeAssetPath(baseDir, trimmed);
@@ -382,8 +649,9 @@ function inlineCssUrls(
 }
 
 /**
- * Builds a self-contained HTML `srcDoc` for a Layla mini-app, inlining bundled stylesheets, scripts,
- * and media up to 2 MiB per asset and injecting the `@layla-network/sdk` bootstrap into `<head>`.
+ * Builds a self-contained HTML `srcDoc` for a Layla mini-app, inlining only lightweight web
+ * assets (<= 512 KiB each, 8 MiB total; heavy CSV/WASM/binary assets stay in IndexedDB and are
+ * served on-demand via the bootstrap `fetch` proxy).
  */
 export function buildLaylaSandboxedSrcDoc(
   bundle: LaylaMiniAppBundle,
@@ -393,13 +661,21 @@ export function buildLaylaSandboxedSrcDoc(
     ? bundle.entryPath.slice(0, bundle.entryPath.lastIndexOf('/'))
     : '';
   let out = bundle.entryHtml || '<!doctype html><html><head></head><body></body></html>';
+  let totalInlined = 0;
+
+  const canInlineMore = (bytes: Uint8Array): boolean => {
+    if (bytes.byteLength > MAX_INLINE_ASSET_BYTES) return false;
+    if (totalInlined + bytes.byteLength > MAX_TOTAL_INLINE_BYTES) return false;
+    totalInlined += bytes.byteLength;
+    return true;
+  };
 
   out = out.replace(/<link\b([^>]*)>/gi, (match, attrs: string) => {
     if (!/\brel=["']stylesheet["']/i.test(attrs)) return match;
     const hrefMatch = /\bhref=["']([^"']+)["']/i.exec(attrs);
     if (!hrefMatch?.[1]) return match;
     const file = lookupBundledFile(bundle.files, baseDir, hrefMatch[1]);
-    if (!file || file.bytes.byteLength > MAX_INLINE_ASSET_BYTES) return match;
+    if (!file || !canInlineMore(file.bytes)) return match;
     const resolved = resolveRelativeAssetPath(baseDir, hrefMatch[1]);
     const cssBaseDir = resolved.includes('/') ? resolved.slice(0, resolved.lastIndexOf('/')) : '';
     const cssText = inlineCssUrls(strFromU8(file.bytes), cssBaseDir, bundle.files);
@@ -414,7 +690,7 @@ export function buildLaylaSandboxedSrcDoc(
     /<script\b([^>]*)\bsrc=["']([^"']+)["']([^>]*)>\s*<\/script>/gi,
     (match, pre: string, src: string, post: string) => {
       const file = lookupBundledFile(bundle.files, baseDir, src);
-      if (!file || file.bytes.byteLength > MAX_INLINE_ASSET_BYTES) return match;
+      if (!file || !canInlineMore(file.bytes)) return match;
       const attrs = `${pre} ${post}`.replace(/\s+/g, ' ').trim();
       const safeCode = strFromU8(file.bytes).replace(/<\/script/gi, '<\\/script');
       return `<script${attrs ? ` ${attrs}` : ''}>\n${safeCode}\n</script>`;
@@ -425,7 +701,7 @@ export function buildLaylaSandboxedSrcDoc(
     /(<(?:img|audio|video|source)\b[^>]*\bsrc=["'])([^"']+)(["'])/gi,
     (match, prefix: string, src: string, suffix: string) => {
       const file = lookupBundledFile(bundle.files, baseDir, src);
-      if (!file || file.bytes.byteLength > MAX_INLINE_ASSET_BYTES) return match;
+      if (!file || !canInlineMore(file.bytes)) return match;
       return `${prefix}data:${file.mime};base64,${bytesToBase64(file.bytes)}${suffix}`;
     }
   );
@@ -461,6 +737,10 @@ function openLaylaDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_DATABASES)) {
         db.createObjectStore(STORE_DATABASES, { keyPath: 'packId' });
       }
+      if (!db.objectStoreNames.contains(STORE_BUNDLE_ASSETS)) {
+        const assetStore = db.createObjectStore(STORE_BUNDLE_ASSETS, { keyPath: 'key' });
+        assetStore.createIndex('by_pack', 'packId', { unique: false });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('Layla 미니앱 저장소를 열 수 없습니다.'));
@@ -476,6 +756,103 @@ export async function saveLaylaBundleToIdb(bundle: LaylaMiniAppBundle): Promise<
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Layla 번들 저장 실패'));
     });
+  } finally {
+    db.close();
+  }
+}
+
+export async function saveLaylaBundleAssetsToIdb(
+  packId: string,
+  assets: LaylaExternalAssetEntry[]
+): Promise<void> {
+  const db = await openLaylaDb();
+  try {
+    // Clear previous external assets for this packId first
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_BUNDLE_ASSETS, 'readwrite');
+      const store = tx.objectStore(STORE_BUNDLE_ASSETS);
+      const idx = store.index('by_pack');
+      const req = idx.openCursor(IDBKeyRange.only(packId));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        cursor.delete();
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('기존 번들 에셋 정리 실패'));
+    });
+
+    const CHUNK = 200;
+    const now = new Date().toISOString();
+    for (let i = 0; i < assets.length; i += CHUNK) {
+      const slice = assets.slice(i, i + CHUNK);
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_BUNDLE_ASSETS, 'readwrite');
+        const store = tx.objectStore(STORE_BUNDLE_ASSETS);
+        for (const item of slice) {
+          const copy = new Uint8Array(item.bytes.byteLength);
+          copy.set(item.bytes);
+          store.put({
+            key: `${packId}:${item.path}`,
+            packId,
+            path: item.path,
+            mime: item.mime,
+            size: item.bytes.byteLength,
+            blob: new Blob([copy], { type: item.mime }),
+            updatedAt: now,
+          } satisfies LaylaBundleAssetRecord);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('대용량 에셋 저장 실패'));
+      });
+    }
+  } finally {
+    db.close();
+  }
+}
+
+export async function loadLaylaBundleAssetFromIdb(
+  packId: string,
+  relativePath: string
+): Promise<{ mime: string; bytes: Uint8Array } | null> {
+  const cleanPath = normalizeMiniAppRelativePath(relativePath, false);
+  const db = await openLaylaDb();
+  try {
+    const exact = await new Promise<LaylaBundleAssetRecord | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_BUNDLE_ASSETS, 'readonly');
+      const req = tx.objectStore(STORE_BUNDLE_ASSETS).get(`${packId}:${cleanPath}`);
+      req.onsuccess = () => resolve((req.result as LaylaBundleAssetRecord) || null);
+      req.onerror = () => reject(req.error || new Error('번들 에셋 읽기 실패'));
+    });
+    if (exact?.blob) {
+      const buf = await exact.blob.arrayBuffer();
+      return { mime: exact.mime, bytes: new Uint8Array(buf) };
+    }
+    // Case-insensitive fallback scan for this packId
+    const lowerTarget = cleanPath.toLowerCase();
+    const matched = await new Promise<LaylaBundleAssetRecord | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_BUNDLE_ASSETS, 'readonly');
+      const idx = tx.objectStore(STORE_BUNDLE_ASSETS).index('by_pack');
+      const req = idx.openCursor(IDBKeyRange.only(packId));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve(null);
+          return;
+        }
+        const rec = cursor.value as LaylaBundleAssetRecord;
+        if (rec.path.toLowerCase() === lowerTarget) {
+          resolve(rec);
+          return;
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('번들 에셋 검색 실패'));
+    });
+    if (!matched?.blob) return null;
+    const buf = await matched.blob.arrayBuffer();
+    return { mime: matched.mime, bytes: new Uint8Array(buf) };
   } finally {
     db.close();
   }
@@ -502,20 +879,24 @@ export async function deleteLaylaMiniAppData(packId: string): Promise<void> {
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(
-        [STORE_BUNDLES, STORE_PRIVATE_FILES, STORE_DATABASES],
+        [STORE_BUNDLES, STORE_PRIVATE_FILES, STORE_DATABASES, STORE_BUNDLE_ASSETS],
         'readwrite'
       );
       tx.objectStore(STORE_BUNDLES).delete(packId);
       tx.objectStore(STORE_DATABASES).delete(packId);
-      const fileStore = tx.objectStore(STORE_PRIVATE_FILES);
-      const idx = fileStore.index('by_pack');
-      const cursorReq = idx.openCursor(IDBKeyRange.only(packId));
-      cursorReq.onsuccess = () => {
-        const cursor = cursorReq.result;
-        if (!cursor) return;
-        cursor.delete();
-        cursor.continue();
+      const deletePackCursor = (storeName: string) => {
+        const store = tx.objectStore(storeName);
+        const idx = store.index('by_pack');
+        const cursorReq = idx.openCursor(IDBKeyRange.only(packId));
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (!cursor) return;
+          cursor.delete();
+          cursor.continue();
+        };
       };
+      deletePackCursor(STORE_PRIVATE_FILES);
+      deletePackCursor(STORE_BUNDLE_ASSETS);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Layla 미니앱 데이터 삭제 실패'));
     });

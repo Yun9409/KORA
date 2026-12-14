@@ -3422,6 +3422,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           subtitle={
             (
               {
+                sd: '기본 툴: Layla SD (Local Dream)',
                 nightmare: '기본 툴: Nightmare',
                 comfyui: '기본 툴: ComfyUI',
                 forge: '기본 툴: WebUI Forge Neo',
@@ -3454,6 +3455,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {(
                   [
+                    {
+                      id: 'sd',
+                      label: 'Layla SD (기본)',
+                      desc: 'Local Dream · SDAPI',
+                    },
                     {
                       id: 'nightmare',
                       label: 'Nightmare',
@@ -3518,6 +3524,83 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 채팅 장면 생성에 사용할 기본 툴과 API 키를 설정합니다.
               </p>
+            </div>
+
+            {/* Layla SD / Local Dream Connection */}
+            <div className="p-3.5 rounded-xl border border-[#3B9EFF]/30 bg-[#3B9EFF]/5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Layla SD (Local Dream · SDAPI)
+                </label>
+                <span className="text-[11px] font-mono text-[#1A7FE8] dark:text-[#7CC4FF]">
+                  기본 백엔드
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Local Dream / SD WebUI 호환 주소(기본 127.0.0.1:8081)를 연결합니다. Android에서는 미응답 시 내장 엔진으로 자동 폴백합니다.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  inputMode="url"
+                  value={settings.sdBaseUrl}
+                  onChange={(e) => onUpdateSettings({ sdBaseUrl: e.target.value })}
+                  placeholder="127.0.0.1:8081"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className={numInputClass}
+                />
+                <input
+                  type={showImageTokens ? 'text' : 'password'}
+                  value={settings.sdAccessToken}
+                  onChange={(e) => onUpdateSettings({ sdAccessToken: e.target.value })}
+                  onInput={(e) => onUpdateSettings({ sdAccessToken: e.currentTarget.value })}
+                  placeholder="Bearer 토큰 (필요 시에만 입력)"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={numInputClass}
+                />
+              </div>
+              {settings.imageBackend === 'sd' && (
+                <div className="space-y-1 pt-1">
+                  <label className="block text-[11px] text-slate-600 dark:text-slate-300">
+                    Layla SD 모델 체크포인트 (선택)
+                  </label>
+                  {(fetchedImageModelsByBackend.sd || []).length > 0 && (
+                    <select
+                      value={
+                        (fetchedImageModelsByBackend.sd || []).includes(settings.sdModelName)
+                          ? settings.sdModelName
+                          : '__custom__'
+                      }
+                      onChange={(e) => {
+                        if (e.target.value !== '__custom__') {
+                          onUpdateSettings({ sdModelName: e.target.value });
+                        }
+                      }}
+                      className={numInputClass}
+                      aria-label="Layla SD 모델 목록 선택"
+                    >
+                      <option value="__custom__">
+                        직접 입력 ({settings.sdModelName || '기본 모델'})
+                      </option>
+                      {(fetchedImageModelsByBackend.sd || []).map((id) => (
+                        <option key={id} value={id}>
+                          {id}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <input
+                    type="text"
+                    value={settings.sdModelName}
+                    onChange={(e) => onUpdateSettings({ sdModelName: e.target.value })}
+                    placeholder="비워두면 서버 활성 모델 사용"
+                    className={numInputClass}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Nightmare Connection */}

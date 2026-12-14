@@ -69,6 +69,7 @@ interface EditableLoraOverrideRow {
 }
 
 const BACKEND_LABELS: Record<EngineSettings['imageBackend'], string> = {
+  sd: 'Layla SD',
   nightmare: 'Nightmare',
   comfyui: 'ComfyUI',
   forge: 'WebUI Forge Neo',

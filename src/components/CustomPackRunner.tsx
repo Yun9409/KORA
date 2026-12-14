@@ -12,6 +12,7 @@ import type {
 } from '../types/studio';
 import { loadWebAppBundleFromIdb } from '../utils/cartridgeStore';
 import { buildLaylaBootstrapScript } from '../utils/laylaBridgeBootstrap';
+import { loadBuiltinLaylaBundle } from '../utils/laylaBuiltinApps';
 import {
   createLaylaHostBridge,
   type LaylaHostBridgeController,
@@ -51,6 +52,7 @@ interface CustomPackRunnerProps {
     msg: ChatMessage,
     replaceMsgId?: string
   ) => void;
+  onUpdateSettings?: (patch: Partial<EngineSettings>) => void;
   onOpenModelsApp: () => void;
   onOpenSettingsApp: () => void;
 }
@@ -71,6 +73,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   onUpdateCharacter,
   onAddCharacter,
   onSaveChatMessage,
+  onUpdateSettings,
   onOpenModelsApp,
   onOpenSettingsApp,
 }) => {
@@ -120,6 +123,9 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       if (isLaylaMiniApp) {
         let laylaBundle = await loadLaylaBundleFromIdb(pack.id);
         if (!laylaBundle) {
+          laylaBundle = await loadBuiltinLaylaBundle(pack.id);
+        }
+        if (!laylaBundle) {
           const fallback = await loadWebAppBundleFromIdb(pack.id);
           if (fallback?.entryHtml) {
             laylaBundle = {
@@ -141,7 +147,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         }
         laylaBundleRef.current = laylaBundle;
         const bootstrap = buildLaylaBootstrapScript({
-          bundledPaths: Object.keys(laylaBundle.files || {}),
+          bundledPaths: laylaBundle.bundledPaths || Object.keys(laylaBundle.files || {}),
         });
         setHtmlDoc(buildLaylaSandboxedSrcDoc(laylaBundle, bootstrap));
         return;
@@ -198,6 +204,8 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   onAddCharacterRef.current = onAddCharacter;
   const onSaveChatMessageRef = useRef(onSaveChatMessage);
   onSaveChatMessageRef.current = onSaveChatMessage;
+  const onUpdateSettingsRef = useRef(onUpdateSettings);
+  onUpdateSettingsRef.current = onUpdateSettings;
   const onOpenModelsAppRef = useRef(onOpenModelsApp);
   onOpenModelsAppRef.current = onOpenModelsApp;
   const onOpenSettingsAppRef = useRef(onOpenSettingsApp);
@@ -235,6 +243,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       onAddCharacter: (card) => onAddCharacterRef.current?.(card),
       onSaveChatMessage: (charId, sessionId, msg, replaceMsgId) =>
         onSaveChatMessageRef.current?.(charId, sessionId, msg, replaceMsgId),
+      onUpdateSettings: (patch) => onUpdateSettingsRef.current?.(patch),
       onActivityChange: (act) => setLaylaActivity(act),
     });
     laylaBridgeRef.current = controller;

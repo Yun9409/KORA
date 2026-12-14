@@ -8,8 +8,10 @@ import { boundedUnzipBytes } from './fileParsers';
 import {
   deleteLaylaMiniAppData,
   detectAndParseLaylaZip,
+  saveLaylaBundleAssetsToIdb,
   saveLaylaBundleToIdb,
 } from './laylaMiniAppStore';
+import { LAYLA_BUILTIN_CARTRIDGES } from './laylaBuiltinApps';
 import { isSafeHttpUrl, normalizeUrl } from './localBackends';
 
 function isAllowedExternalEndpoint(url: string): boolean {
@@ -32,6 +34,7 @@ import {
 } from './studioPersistenceIdb';
 
 const CARTRIDGES_STORAGE_KEY = 'kora_cartridges_registry_v1';
+const LAYLA_DISMISSED_KEY = 'kora_layla_builtins_dismissed_v1';
 const PACK_IDB_NAME = 'kora_cartridge_blobs_v1';
 const PACK_IDB_STORE = 'bundles';
 const PACK_IDB_VERSION = 1;
@@ -216,6 +219,69 @@ const LEGACY_BUILTIN_ORDER = [
   'pack-chat',
 ];
 
+function loadDismissedBuiltinLaylaIds(): Set<string> {
+  try {
+    if (typeof localStorage === 'undefined') return new Set();
+    const raw = localStorage.getItem(LAYLA_DISMISSED_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function markBuiltinLaylaDismissed(packId: string): void {
+  if (!LAYLA_BUILTIN_CARTRIDGES.some((c) => c.id === packId)) return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const set = loadDismissedBuiltinLaylaIds();
+    set.add(packId);
+    localStorage.setItem(LAYLA_DISMISSED_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function restoreBuiltinLaylaCartridges(current: KoraCartridge[]): KoraCartridge[] {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(LAYLA_DISMISSED_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+  const byId = new Map(current.map((c) => [c.id, c]));
+  const next = [...current];
+  for (const app of LAYLA_BUILTIN_CARTRIDGES) {
+    if (!byId.has(app.id)) {
+      next.push({ ...app });
+    }
+  }
+  return next;
+}
+
+function appendLaylaBuiltins(list: KoraCartridge[]): KoraCartridge[] {
+  const seen = new Set(list.map((c) => c.id));
+  const dismissed = loadDismissedBuiltinLaylaIds();
+  const next = list.map((item) => {
+    const def = LAYLA_BUILTIN_CARTRIDGES.find((b) => b.id === item.id);
+    if (!def) return item;
+    return {
+      ...def,
+      ...item,
+      iconAssetUrl: item.iconAssetUrl || def.iconAssetUrl,
+      miniAppFormat: 'layla' as const,
+    };
+  });
+  for (const def of LAYLA_BUILTIN_CARTRIDGES) {
+    if (!seen.has(def.id) && !dismissed.has(def.id)) {
+      next.push({ ...def });
+    }
+  }
+  return next;
+}
+
 function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
   const savedBuiltins = savedList.filter((item) =>
     BUILTIN_CARTRIDGES.some((b) => b.id === item?.id)
@@ -239,7 +305,7 @@ function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
       seenCustom.add(item.id);
       upgraded.push({ ...item, builtin: false });
     }
-    return upgraded;
+    return appendLaylaBuiltins(upgraded);
   }
 
   const merged: KoraCartridge[] = [];
@@ -279,20 +345,22 @@ function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
       merged.push({ ...b });
     }
   }
-  return merged;
+  return appendLaylaBuiltins(merged);
 }
 
 export function loadCartridges(): KoraCartridge[] {
   try {
     const raw = localStorage.getItem(CARTRIDGES_STORAGE_KEY);
-    if (!raw) return BUILTIN_CARTRIDGES.map((c) => ({ ...c }));
+    if (!raw) {
+      return appendLaylaBuiltins(BUILTIN_CARTRIDGES.map((c) => ({ ...c })));
+    }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      return BUILTIN_CARTRIDGES.map((c) => ({ ...c }));
+      return appendLaylaBuiltins(BUILTIN_CARTRIDGES.map((c) => ({ ...c })));
     }
     return mergeCartridgesList(parsed as KoraCartridge[]);
   } catch {
-    return BUILTIN_CARTRIDGES.map((c) => ({ ...c }));
+    return appendLaylaBuiltins(BUILTIN_CARTRIDGES.map((c) => ({ ...c })));
   }
 }
 
@@ -572,11 +640,11 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
 
   if (lowerName.endsWith('.zip')) {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const MAX_CART_ENTRIES = 1000;
-    const MAX_CART_BYTES = 100 * 1024 * 1024;
+    const MAX_CART_ENTRIES = 15000;
+    const MAX_CART_BYTES = 1024 * 1024 * 1024;
     const entries = boundedUnzipBytes(bytes, MAX_CART_ENTRIES, MAX_CART_BYTES, {
-      entries: '카트리지 ZIP 항목 수가 허용 한도(1000개)를 초과했습니다.',
-      bytes: '카트리지 ZIP 압축 해제 크기가 허용 한도(100MB)를 초과했습니다.',
+      entries: '카트리지 ZIP 항목 수가 허용 한도(15,000개)를 초과했습니다.',
+      bytes: '카트리지 ZIP 압축 해제 크기가 허용 한도(1GB)를 초과했습니다.',
     });
     const fileKeys = Object.keys(entries).filter((k) => !k.endsWith('/') && !k.startsWith('__MACOSX/'));
     if (fileKeys.length === 0) {
@@ -619,23 +687,33 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
           };
         }
 
+        const { externalAssets, ...bundleWithoutExternal } = laylaParsed;
         await saveLaylaBundleToIdb({
-          ...laylaParsed,
+          ...bundleWithoutExternal,
           packId: laylaPackId,
           updatedAt: new Date().toISOString(),
         });
-        await saveWebAppBundleToIdb(laylaPackId, laylaParsed.entryHtml);
+        if (externalAssets.length > 0) {
+          await saveLaylaBundleAssetsToIdb(laylaPackId, externalAssets);
+        } else {
+          await saveLaylaBundleAssetsToIdb(laylaPackId, []);
+        }
+        if (laylaParsed.entryHtml.length <= 4 * 1024 * 1024) {
+          await saveWebAppBundleToIdb(laylaPackId, laylaParsed.entryHtml);
+        }
 
+        const subtitleDefault =
+          laylaParsed.entryType === 'task' ? 'Layla 백그라운드 미니앱' : 'Layla 미니앱';
         const cartridge: KoraCartridge = {
           id: laylaPackId,
           name: laylaParsed.metadata.title || baseName,
-          subtitle: laylaParsed.metadata.tagline || 'Layla 미니앱',
+          subtitle: laylaParsed.metadata.tagline || subtitleDefault,
           description: laylaParsed.metadata.description,
           version: '1.0',
           author: 'Layla Mini-App',
           kind: 'custom_webapp',
           miniAppFormat: 'layla',
-          icon: 'sparkles',
+          icon: laylaParsed.entryType === 'task' ? 'terminal' : 'sparkles',
           accent: '#8B5CF6',
           iconDataUrl: laylaParsed.iconDataUrl,
           mounted: true,

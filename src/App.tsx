@@ -109,6 +109,8 @@ import {
   deleteWebAppBundleFromIdb,
   loadCartridges,
   loadCartridgesAsync,
+  markBuiltinLaylaDismissed,
+  restoreBuiltinLaylaCartridges,
   saveCartridges,
 } from './utils/cartridgeStore';
 import {
@@ -829,6 +831,7 @@ export default function App() {
       llmModelName,
       rememberTokens: remember,
       llmAccessToken: syncTokens?.llmAccessToken || '',
+      sdAccessToken: syncTokens?.sdAccessToken || '',
       nightmareAccessToken: syncTokens?.nightmareAccessToken || '',
       imageAccessToken: syncTokens?.imageAccessToken || '',
       novelAiAccessToken: syncTokens?.novelAiAccessToken || '',
@@ -961,6 +964,7 @@ export default function App() {
                 ...(savedSettings.chatTextColors || {}),
               },
               llmAccessToken: prev.llmAccessToken,
+              sdAccessToken: prev.sdAccessToken,
               nightmareAccessToken: prev.nightmareAccessToken,
               imageAccessToken: prev.imageAccessToken,
               novelAiAccessToken: prev.novelAiAccessToken,
@@ -1051,6 +1055,7 @@ export default function App() {
           setSettings((prev) => ({
             ...prev,
             llmAccessToken: prev.llmAccessToken || stored.llmAccessToken || '',
+            sdAccessToken: prev.sdAccessToken || stored.sdAccessToken || '',
             nightmareAccessToken:
               prev.nightmareAccessToken || stored.nightmareAccessToken || '',
             imageAccessToken: prev.imageAccessToken || stored.imageAccessToken || '',
@@ -1074,6 +1079,7 @@ export default function App() {
 
   const pendingTokenSaveRef = useRef<{
     llmAccessToken: string;
+    sdAccessToken?: string;
     nightmareAccessToken?: string;
     imageAccessToken?: string;
     novelAiAccessToken?: string;
@@ -1113,6 +1119,7 @@ export default function App() {
     }
     const payload = {
       llmAccessToken: settings.llmAccessToken,
+      sdAccessToken: settings.sdAccessToken,
       nightmareAccessToken: settings.nightmareAccessToken,
       imageAccessToken: settings.imageAccessToken,
       novelAiAccessToken: settings.novelAiAccessToken,
@@ -1140,6 +1147,7 @@ export default function App() {
     vaultReady,
     settings.rememberTokens,
     settings.llmAccessToken,
+    settings.sdAccessToken,
     settings.nightmareAccessToken,
     settings.imageAccessToken,
     settings.novelAiAccessToken,
@@ -1334,6 +1342,7 @@ export default function App() {
     const sanitizedSettings: EngineSettings = {
       ...settings,
       llmAccessToken: '',
+      sdAccessToken: '',
       nightmareAccessToken: '',
       imageAccessToken: '',
       novelAiAccessToken: '',
@@ -1571,6 +1580,7 @@ export default function App() {
 
   const handleDeleteCartridge = useCallback(
     (id: string) => {
+      markBuiltinLaylaDismissed(id);
       void deleteWebAppBundleFromIdb(id).catch(() => undefined);
       setCartridges((prev) => prev.filter((c) => c.id !== id || c.builtin));
       if (activePackId === id) {
@@ -1646,6 +1656,7 @@ export default function App() {
     const safeSettings: EngineSettings = {
       ...settings,
       llmAccessToken: '',
+      sdAccessToken: '',
       nightmareAccessToken: '',
       imageAccessToken: '',
       novelAiAccessToken: '',
@@ -1853,6 +1864,7 @@ export default function App() {
             ...(migrated.chatTextColors || {}),
           },
           llmAccessToken: prev.llmAccessToken,
+          sdAccessToken: prev.sdAccessToken,
           nightmareAccessToken: prev.nightmareAccessToken,
           imageAccessToken: prev.imageAccessToken,
           novelAiAccessToken: prev.novelAiAccessToken,
@@ -2586,6 +2598,7 @@ export default function App() {
                       : [...sess.messages, msg],
                   }))
                 }
+                onUpdateSettings={updateSettings}
                 onOpenModelsApp={() => navigateToTab('models')}
                 onOpenSettingsApp={() => navigateToTab('settings')}
               />
@@ -2656,6 +2669,7 @@ export default function App() {
                   void clearTokensFromDevice();
                   updateSettings({
                     llmAccessToken: '',
+                    sdAccessToken: '',
                     nightmareAccessToken: '',
                     imageAccessToken: '',
                     novelAiAccessToken: '',
@@ -2713,6 +2727,9 @@ export default function App() {
             onToggleMount={handleToggleMountCartridge}
             onAddCartridge={handleAddCartridge}
             onDeleteCartridge={handleDeleteCartridge}
+            onRestoreBuiltinLayla={() =>
+              setCartridges((prev) => restoreBuiltinLaylaCartridges(prev))
+            }
           />
         </Suspense>
       )}

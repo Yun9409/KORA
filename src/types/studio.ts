@@ -97,6 +97,7 @@ export type ChatTemplatePreset =
   | 'custom';
 
 export type ImageBackendMode =
+  | 'sd'
   | 'nightmare'
   | 'openrouter'
   | 'novelai'
@@ -706,10 +707,12 @@ export interface EngineSettings {
   customLlmApiPresets: CustomApiEndpointPreset[];
   rememberTokens: boolean;
 
-  // Image Generation Studio (Nightmare NPU, ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API)
+  // Image Generation Studio (Layla SD / Local Dream, Nightmare NPU, ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API)
   imageBackend: ImageBackendMode;
   activeLoras: ActiveLoraItem[];
 
+  sdBaseUrl: string;
+  sdModelName: string;
   nightmareBaseUrl: string;
   nightmareModelName: string;
   nightmareFlow: string;
@@ -740,6 +743,7 @@ export interface EngineSettings {
   customImageApiProtocol: CustomImageApiProtocol;
   customImageExtraHeadersJson: string;
   /** Centralized API keys managed exclusively in 설정 → 모델 · API */
+  sdAccessToken: string;
   nightmareAccessToken: string;
   imageAccessToken: string;
   novelAiAccessToken: string;

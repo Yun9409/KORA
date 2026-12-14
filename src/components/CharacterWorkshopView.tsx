@@ -364,6 +364,7 @@ function normalizeGeneratedCharacterDraft(
 }
 
 const WORKSHOP_BACKEND_LABELS: Record<EngineSettings['imageBackend'], string> = {
+  sd: 'Layla SD',
   nightmare: 'Nightmare',
   comfyui: 'ComfyUI',
   forge: 'WebUI Forge Neo',
@@ -3042,7 +3043,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       const resolvedSource =
         res.backend === 'nightmare'
           ? ('nightmare' as const)
-          : res.backend === 'comfyui' || res.backend === 'forge'
+          : res.backend === 'comfyui' || res.backend === 'forge' || res.backend === 'sd'
             ? ('webui' as const)
             : ('chat' as const);
 

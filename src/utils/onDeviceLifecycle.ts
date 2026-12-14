@@ -1881,11 +1881,18 @@ export async function runWithMlKitCoordinator<T>(options: {
  * return false so active local LLMs are NEVER unnecessarily unloaded!
  */
 export function isOnDeviceLocalImageBackend(settings: EngineSettings): boolean {
-  if (settings.imageBackend !== 'nightmare' || !isNativeAndroidApp()) {
+  if (!isNativeAndroidApp()) {
     return false;
   }
-  const rawUrl = (settings.nightmareBaseUrl || 'http://127.0.0.1:8820').trim().toLowerCase();
-  return !rawUrl || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
+  if (settings.imageBackend === 'nightmare') {
+    const rawUrl = (settings.nightmareBaseUrl || 'http://127.0.0.1:8820').trim().toLowerCase();
+    return !rawUrl || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
+  }
+  if (settings.imageBackend === 'sd') {
+    const rawUrl = (settings.sdBaseUrl || 'http://127.0.0.1:8081').trim().toLowerCase();
+    return !rawUrl || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
+  }
+  return false;
 }
 
 export type ReloadLocalLlmResult =

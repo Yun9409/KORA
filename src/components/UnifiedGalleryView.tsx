@@ -116,6 +116,7 @@ const SOURCE_META: Record<
 };
 
 const BACKEND_LABEL_MAP: Record<EngineSettings['imageBackend'], string> = {
+  sd: 'Layla SD',
   nightmare: 'Nightmare',
   comfyui: 'ComfyUI',
   forge: 'WebUI Forge Neo',
@@ -1047,7 +1048,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       const resolvedSource: GallerySourceType =
         res.backend === 'nightmare'
           ? 'nightmare'
-          : res.backend === 'comfyui' || res.backend === 'forge'
+          : res.backend === 'comfyui' || res.backend === 'forge' || res.backend === 'sd'
             ? 'webui'
             : 'chat';
 

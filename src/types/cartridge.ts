@@ -56,6 +56,8 @@ export interface KoraCartridge {
   miniAppFormat?: 'kora' | 'layla';
   /** Optional square icon data URI extracted from Layla `app.json` (`iconUri`) */
   iconDataUrl?: string;
+  /** Optional static asset URL for built-in Layla mini-app icons (e.g. `./layla-apps/parallax/icon.jpg`) */
+  iconAssetUrl?: string;
   /** Optional long-form description from Layla `app.json` */
   description?: string;
   createdAt: string;

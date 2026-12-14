@@ -2693,6 +2693,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       onUpdateSettings({ imgPositivePrompt: finalPrompt });
 
       const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
+        sd: 'Layla SD',
         nightmare: 'Nightmare',
         comfyui: 'ComfyUI',
         forge: 'WebUI Forge Neo',
@@ -2887,6 +2888,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setSceneProgress(null);
 
     const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
+      sd: 'Layla SD',
       nightmare: 'Nightmare',
       comfyui: 'ComfyUI',
       forge: 'WebUI Forge Neo',
@@ -4374,6 +4376,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <div className="grid grid-cols-3 gap-1.5">
                     {(
                       [
+                        { id: 'sd', label: 'Layla SD' },
                         { id: 'nightmare', label: 'Nightmare' },
                         { id: 'comfyui', label: 'ComfyUI' },
                         { id: 'forge', label: 'Forge Neo' },
@@ -4399,6 +4402,25 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       );
                     })}
                   </div>
+
+                  {settings.imageBackend === 'sd' && (
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        Layla SD / Local Dream 엔드포인트
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="url"
+                        value={settings.sdBaseUrl}
+                        onChange={(e) => onUpdateSettings({ sdBaseUrl: e.target.value })}
+                        placeholder="127.0.0.1:8081"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
+                      />
+                    </div>
+                  )}
 
                   {settings.imageBackend === 'nightmare' && (
                     <div className="space-y-1.5">

@@ -37,6 +37,7 @@ interface CartridgeVaultModalProps {
   onToggleMount: (id: string) => void;
   onAddCartridge: (pack: KoraCartridge) => void;
   onDeleteCartridge: (id: string) => void;
+  onRestoreBuiltinLayla?: () => void;
 }
 
 type VaultTab = 'shelf' | 'create' | 'import';
@@ -72,6 +73,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   onToggleMount,
   onAddCartridge,
   onDeleteCartridge,
+  onRestoreBuiltinLayla,
 }) => {
   const [tab, setTab] = useState<VaultTab>('shelf');
   const [editingPackId, setEditingPackId] = useState<string | null>(null);
@@ -370,8 +372,16 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                       className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="kora-module-icon-box w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border">
-                          <CartridgeIcon icon={pack.icon} className="w-5 h-5" />
+                        <div className="kora-module-icon-box w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border overflow-hidden">
+                          {pack.iconDataUrl || pack.iconAssetUrl ? (
+                            <img
+                              src={pack.iconDataUrl || pack.iconAssetUrl}
+                              alt=""
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <CartridgeIcon icon={pack.icon} className="w-5 h-5" />
+                          )}
                         </div>
                         <div className="min-w-0">
                           <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
@@ -450,6 +460,24 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                       </div>
                     </div>
                   ))}
+
+                  {onRestoreBuiltinLayla && (
+                    <div className="pt-3 flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-white/[0.06]">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        기본 내장 Layla 미니앱 10종 (삭제한 앱 복원)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onRestoreBuiltinLayla();
+                          setNotice('기본 Layla 미니앱 10종을 보관함에 복원했습니다.');
+                        }}
+                        className="kora-btn-glass kora-press min-h-[34px] px-3 rounded-xl text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] whitespace-nowrap"
+                      >
+                        기본 Layla 10종 복원
+                      </button>
+                    </div>
+                  )}
 
                   {/* Optional Native Runtime Modules (Zero Bloat Unless Explicitly Installed) */}
                   <div className="pt-4 mt-2 border-t border-slate-200/80 dark:border-white/[0.08] space-y-2.5">
@@ -781,7 +809,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   "accent": "#3B9EFF"
 }`}</pre>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      <code className="font-mono">app.json</code> + <code className="font-mono">index.html</code>(또는 <code className="font-mono">index.url</code>) 구조의 Layla 미니앱 <code className="font-mono">.zip</code>도 자동 인식해 <code className="font-mono">window.layla</code> SDK 브릿지로 실행합니다.
+                      <code className="font-mono">app.json</code> + <code className="font-mono">index.html</code>(또는 <code className="font-mono">index.url</code> · 백그라운드 <code className="font-mono">task.js</code>) 구조의 Layla 미니앱 <code className="font-mono">.zip</code>(최대 1GB)도 자동 인식해 <code className="font-mono">window.layla</code> SDK 브릿지로 실행합니다.
                     </p>
                   </div>
                 </div>

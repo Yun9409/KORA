@@ -13,16 +13,31 @@ import {
   generateStudioImage,
   type ImageGenerationProgress,
 } from './imageBackends';
+import {
+  probeImageDimensions,
+  saveGalleryImageToIdb,
+} from './imageGalleryIdb';
 import { executeLaylaMiniAppSql } from './laylaMiniAppDb';
 import {
   bytesToBase64,
   deleteMiniAppPrivateFileOrDir,
   listMiniAppPrivateDir,
+  loadLaylaBundleAssetFromIdb,
   normalizeMiniAppRelativePath,
   readMiniAppPrivateFile,
   saveMiniAppPrivateFile,
   type LaylaMiniAppBundle,
 } from './laylaMiniAppStore';
+import {
+  deleteTag as deleteDictionaryTag,
+  getTag as getDictionaryTag,
+  getTagDictionaries,
+  getTags as getDictionaryTags,
+  searchTags as searchDictionaryTags,
+  suggestTags as suggestDictionaryTags,
+  upsertTag as upsertDictionaryTag,
+  type LaylaImageGenTag,
+} from './laylaTagDictionaryBridge';
 import {
   sendLocalLlmChat,
   type LlmChatMessage,
@@ -57,6 +72,7 @@ export interface LaylaHostBridgeOptions {
     msg: ChatMessage,
     replaceMsgId?: string
   ) => void;
+  onUpdateSettings?: (patch: Partial<EngineSettings>) => void;
   onActivityChange?: (activity: { active: boolean; label: string }) => void;
 }
 
@@ -404,10 +420,18 @@ export function createLaylaHostBridge(
         cfg: true,
         steps: true,
         scheduler: true,
-        img2img: backend === 'comfyui' || backend === 'forge' || backend === 'nightmare',
+        img2img:
+          backend === 'sd' ||
+          backend === 'comfyui' ||
+          backend === 'forge' ||
+          backend === 'nightmare',
         reference_images: false,
-        use_gpu: backend === 'nightmare',
-        preview: backend === 'comfyui' || backend === 'forge' || backend === 'nightmare',
+        use_gpu: backend === 'nightmare' || backend === 'sd',
+        preview:
+          backend === 'sd' ||
+          backend === 'comfyui' ||
+          backend === 'forge' ||
+          backend === 'nightmare',
         transparent_output: false,
         size_range: { min: 256, max: 2048, step: 64 },
         size_presets: [
@@ -433,6 +457,12 @@ export function createLaylaHostBridge(
     });
 
     const candidates: Array<{ backend: ImageBackendMode; name: string; desc: string; enabled: boolean }> = [
+      {
+        backend: 'sd',
+        name: s.sdModelName || 'Layla SD (Local Dream)',
+        desc: 'KORA 기본 이미지 백엔드 (Local Dream / SDAPI)',
+        enabled: isNative || Boolean(s.sdBaseUrl.trim()),
+      },
       {
         backend: 'nightmare',
         name: s.nightmareModelName || 'Nightmare (On-Device)',
@@ -679,7 +709,7 @@ export function createLaylaHostBridge(
       let targetBackend: ImageBackendMode = base.imageBackend;
       if (requestedModelId.startsWith('kora:')) {
         const candidate = requestedModelId.slice(5) as ImageBackendMode;
-        if (['nightmare', 'comfyui', 'forge', 'novelai', 'openrouter', 'custom_api'].includes(candidate)) {
+        if (['sd', 'nightmare', 'comfyui', 'forge', 'novelai', 'openrouter', 'custom_api'].includes(candidate)) {
           targetBackend = candidate;
         }
       }
@@ -1034,19 +1064,52 @@ export function createLaylaHostBridge(
 
             const prevNode = existingById.get(nodeId);
             const charObj = options.getCharacters().find((c) => c.id === charId);
+            const safeSessionId =
+              prevNode && (prevNode.sessionId === 'manual-solo' || prevNode.sessionId === 'imported')
+                ? prevNode.sessionId
+                : sessionId.trim() || 'imported';
+
+            let parsedKg: {
+              keywords?: string[];
+              emotion?: string;
+              importance?: 1 | 2 | 3 | 4 | 5;
+              interactions?: LtmMemoryNode['interactions'];
+            } = {};
+            if (typeof m.knowledgeGraphJSON === 'string' && m.knowledgeGraphJSON.trim()) {
+              try {
+                const kg = JSON.parse(m.knowledgeGraphJSON) as Record<string, unknown>;
+                if (kg && typeof kg === 'object') {
+                  if (Array.isArray(kg.keywords)) {
+                    parsedKg.keywords = kg.keywords.map(String).filter(Boolean).slice(0, 12);
+                  }
+                  if (typeof kg.emotion === 'string' && kg.emotion.trim()) {
+                    parsedKg.emotion = kg.emotion.trim().slice(0, 24);
+                  }
+                  if (typeof kg.importance === 'number' && kg.importance >= 1 && kg.importance <= 5) {
+                    parsedKg.importance = Math.round(kg.importance) as 1 | 2 | 3 | 4 | 5;
+                  }
+                  if (Array.isArray(kg.interactions)) {
+                    parsedKg.interactions = kg.interactions as LtmMemoryNode['interactions'];
+                  }
+                }
+              } catch {
+                // Ignore malformed knowledgeGraphJSON
+              }
+            }
+
             const node: LtmMemoryNode = {
               id: nodeId,
               scope: prevNode?.scope ?? 'solo',
-              sessionId,
+              sessionId: safeSessionId,
               sessionName: prevNode?.sessionName ?? 'Layla 미니앱 기억',
               ...(charId ? { primaryCharId: charId } : {}),
               turnRange: prevNode?.turnRange ?? [1, 1],
               title: summary.slice(0, 64) || '미니앱 기억',
               summary: summary || rawText || '기억',
               detail: rawText || summary || '',
-              keywords: prevNode?.keywords ?? [],
-              emotion: prevNode?.emotion ?? '담담함',
-              importance: prevNode?.importance ?? 3,
+              keywords: parsedKg.keywords ?? prevNode?.keywords ?? [],
+              emotion: parsedKg.emotion ?? prevNode?.emotion ?? '담담함',
+              importance: parsedKg.importance ?? prevNode?.importance ?? 3,
               participants:
                 prevNode?.participants ??
                 (charObj
@@ -1054,7 +1117,7 @@ export function createLaylaHostBridge(
                   : charId
                     ? [{ id: charId, name: charId, kind: 'char' }]
                     : []),
-              interactions: prevNode?.interactions ?? [],
+              interactions: parsedKg.interactions ?? prevNode?.interactions ?? [],
               sourceExcerpt: rawText || summary || '',
               pinned: prevNode?.pinned ?? false,
               createdAt: createdIso,
@@ -1096,7 +1159,7 @@ export function createLaylaHostBridge(
           }
           const allNodes = options.getLtmMemories();
           syncLtmMappings(allNodes);
-          const existingSet = new Set(allNodes.map((n) => n.id));
+          const nodeById = new Map(allNodes.map((n) => [n.id, n]));
           const deletedNumericIds: number[] = [];
           const deletedNodeIds: string[] = [];
           const seen = new Set<number>();
@@ -1105,12 +1168,19 @@ export function createLaylaHostBridge(
             if (seen.has(numId)) continue;
             seen.add(numId);
             const nodeId = numericToLtmId.get(numId);
-            if (nodeId && existingSet.has(nodeId)) {
-              deletedNumericIds.push(numId);
-              deletedNodeIds.push(nodeId);
-              numericToLtmId.delete(numId);
-              ltmIdToNumeric.delete(nodeId);
+            const node = nodeId ? nodeById.get(nodeId) : undefined;
+            if (!nodeId || !node) continue;
+            // Protect KORA native pinned/manual-solo/imported memories from accidental deletion
+            if (
+              !nodeId.startsWith('layla-mem-') &&
+              (node.pinned || node.sessionId === 'manual-solo' || node.sessionId === 'imported')
+            ) {
+              continue;
             }
+            deletedNumericIds.push(numId);
+            deletedNodeIds.push(nodeId);
+            numericToLtmId.delete(numId);
+            ltmIdToNumeric.delete(nodeId);
           }
 
           if (deletedNodeIds.length > 0) {
@@ -1149,7 +1219,25 @@ export function createLaylaHostBridge(
 
         case 'read_file': {
           const filename = typeof dataObj.filename === 'string' ? dataObj.filename : '';
-          const res = await readMiniAppPrivateFile(options.packId, filename);
+          let res = await readMiniAppPrivateFile(options.packId, filename);
+          if (!res.content_base64) {
+            const cleanPath = normalizeMiniAppRelativePath(filename, false);
+            const bundle = options.getBundle();
+            const inlineFile =
+              bundle?.files[cleanPath] ||
+              Object.entries(bundle?.files || {}).find(
+                ([k]) => k.toLowerCase() === cleanPath.toLowerCase()
+              )?.[1];
+            const assetFile =
+              inlineFile ||
+              (await loadLaylaBundleAssetFromIdb(options.packId, cleanPath).catch(() => null));
+            if (assetFile) {
+              res = {
+                filename: cleanPath,
+                content_base64: `data:${assetFile.mime || 'application/octet-stream'};base64,${bytesToBase64(assetFile.bytes)}`,
+              };
+            }
+          }
           postEvent('on_read_file_response', res, jobId);
           return;
         }
@@ -1431,6 +1519,272 @@ export function createLaylaHostBridge(
           return;
         }
 
+        case 'image_gen_tag_get_dictionaries': {
+          postEvent('on_image_gen_tag_get_dictionaries_response', getTagDictionaries(), jobId);
+          return;
+        }
+
+        case 'image_gen_tag_get_tags': {
+          const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
+          const res = getDictionaryTags(fn, {
+            offset: typeof dataObj.offset === 'number' ? dataObj.offset : 0,
+            limit: typeof dataObj.limit === 'number' ? dataObj.limit : 50,
+            category: typeof dataObj.category === 'number' ? dataObj.category : null,
+          });
+          postEvent('on_image_gen_tag_get_tags_response', res, jobId);
+          return;
+        }
+
+        case 'image_gen_tag_get_tag': {
+          const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
+          const english = typeof dataObj.english === 'string' ? dataObj.english : '';
+          postEvent(
+            'on_image_gen_tag_get_tag_response',
+            { dictionary_filename: fn, tag: getDictionaryTag(fn, english) },
+            jobId
+          );
+          return;
+        }
+
+        case 'image_gen_tag_upsert_tag': {
+          const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
+          const tag = dataObj.tag as LaylaImageGenTag;
+          const replacing = typeof dataObj.replacing === 'string' ? dataObj.replacing : null;
+          const saved = upsertDictionaryTag(fn, tag, replacing);
+          postEvent(
+            'on_image_gen_tag_upsert_tag_response',
+            { dictionary_filename: fn, tag: saved },
+            jobId
+          );
+          return;
+        }
+
+        case 'image_gen_tag_delete_tag': {
+          const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
+          const english = typeof dataObj.english === 'string' ? dataObj.english : '';
+          const deleted = deleteDictionaryTag(fn, english);
+          postEvent(
+            'on_image_gen_tag_delete_tag_response',
+            { dictionary_filename: fn, english, deleted },
+            jobId
+          );
+          return;
+        }
+
+        case 'image_gen_tag_search_tags': {
+          const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
+          const query = typeof dataObj.query === 'string' ? dataObj.query : '';
+          const res = searchDictionaryTags(fn, query, {
+            mode: dataObj.mode === 'prefix' ? 'prefix' : 'name',
+            offset: typeof dataObj.offset === 'number' ? dataObj.offset : 0,
+            limit: typeof dataObj.limit === 'number' ? dataObj.limit : 50,
+            category: typeof dataObj.category === 'number' ? dataObj.category : null,
+          });
+          postEvent('on_image_gen_tag_search_tags_response', res, jobId);
+          return;
+        }
+
+        case 'image_gen_tag_suggest_tags': {
+          const fn = typeof dataObj.dictionary_filename === 'string' ? dataObj.dictionary_filename : '';
+          const query = typeof dataObj.query === 'string' ? dataObj.query : '';
+          const limit = typeof dataObj.limit === 'number' ? dataObj.limit : 40;
+          const suggestions = suggestDictionaryTags(fn, query, { limit });
+          postEvent(
+            'on_image_gen_tag_suggest_tags_response',
+            { dictionary_filename: fn, query, limit, suggestions },
+            jobId
+          );
+          return;
+        }
+
+        case 'get_tts_voices': {
+          const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
+          const rawVoices = synth?.getVoices ? synth.getVoices() : [];
+          const voices = rawVoices.map((v) => ({
+            id: v.voiceURI || v.name,
+            type: 'web-speech',
+            tags: v.lang ? [v.lang] : [],
+            name: v.name,
+          }));
+          postEvent('on_get_tts_voices_response', { voices }, jobId);
+          return;
+        }
+
+        case 'generate_voice': {
+          const text = typeof dataObj.text === 'string' ? dataObj.text : '';
+          const voiceId = typeof dataObj.ttsVoiceId === 'string' ? dataObj.ttsVoiceId : null;
+          const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
+          if (!synth || typeof SpeechSynthesisUtterance === 'undefined' || !text.trim()) {
+            postEvent('on_finished_speaking', null, jobId);
+            return;
+          }
+          await new Promise<void>((resolve) => {
+            try {
+              synth.cancel();
+              const utt = new SpeechSynthesisUtterance(text);
+              if (voiceId) {
+                const match = synth
+                  .getVoices()
+                  .find((v) => v.voiceURI === voiceId || v.name === voiceId);
+                if (match) utt.voice = match;
+              }
+              utt.onend = () => resolve();
+              utt.onerror = () => resolve();
+              synth.speak(utt);
+            } catch {
+              resolve();
+            }
+          });
+          postEvent('on_finished_speaking', null, jobId);
+          return;
+        }
+
+        case 'stop_speaking': {
+          if (typeof window !== 'undefined' && window.speechSynthesis) {
+            window.speechSynthesis.cancel();
+          }
+          postEvent('on_finished_speaking', null, jobId);
+          return;
+        }
+
+        case 'kora_get_sd_settings': {
+          const s = options.getSettings();
+          postEvent(
+            'on_kora_sd_settings_response',
+            {
+              imageBackend: s.imageBackend,
+              sdBaseUrl: s.sdBaseUrl,
+              sdModelName: s.sdModelName,
+              imgWidth: s.imgWidth,
+              imgHeight: s.imgHeight,
+              imgSteps: s.imgSteps,
+              imgCfgScale: s.imgCfgScale,
+              imgSampler: s.imgSampler,
+              imgScheduler: s.imgScheduler,
+              imgNegativePrompt: s.imgNegativePrompt,
+              imgDenoisingStrength: s.imgDenoisingStrength,
+            },
+            jobId
+          );
+          return;
+        }
+
+        case 'kora_update_sd_settings': {
+          const patch: Partial<EngineSettings> = {};
+          if (typeof dataObj.sdBaseUrl === 'string') patch.sdBaseUrl = dataObj.sdBaseUrl.trim();
+          if (typeof dataObj.sdModelName === 'string') patch.sdModelName = dataObj.sdModelName.trim();
+          if (typeof dataObj.imgWidth === 'number' && dataObj.imgWidth >= 256 && dataObj.imgWidth <= 2048) {
+            patch.imgWidth = Math.round(dataObj.imgWidth);
+          }
+          if (typeof dataObj.imgHeight === 'number' && dataObj.imgHeight >= 256 && dataObj.imgHeight <= 2048) {
+            patch.imgHeight = Math.round(dataObj.imgHeight);
+          }
+          if (typeof dataObj.imgSteps === 'number' && dataObj.imgSteps >= 1 && dataObj.imgSteps <= 150) {
+            patch.imgSteps = Math.round(dataObj.imgSteps);
+          }
+          if (typeof dataObj.imgCfgScale === 'number' && Number.isFinite(dataObj.imgCfgScale) && dataObj.imgCfgScale >= 0) {
+            patch.imgCfgScale = dataObj.imgCfgScale;
+          }
+          if (typeof dataObj.imgSampler === 'string' && dataObj.imgSampler.trim()) {
+            patch.imgSampler = dataObj.imgSampler.trim();
+          }
+          if (typeof dataObj.imgScheduler === 'string' && dataObj.imgScheduler.trim()) {
+            patch.imgScheduler = dataObj.imgScheduler.trim();
+          }
+          if (typeof dataObj.imgNegativePrompt === 'string') {
+            patch.imgNegativePrompt = dataObj.imgNegativePrompt;
+          }
+          if (
+            typeof dataObj.imgDenoisingStrength === 'number' &&
+            dataObj.imgDenoisingStrength >= 0 &&
+            dataObj.imgDenoisingStrength <= 1
+          ) {
+            patch.imgDenoisingStrength = dataObj.imgDenoisingStrength;
+          }
+          if (
+            typeof dataObj.imageBackend === 'string' &&
+            ['sd', 'nightmare', 'comfyui', 'forge', 'openrouter', 'novelai', 'custom_api'].includes(
+              dataObj.imageBackend
+            )
+          ) {
+            patch.imageBackend = dataObj.imageBackend as ImageBackendMode;
+          }
+          if (Object.keys(patch).length > 0) {
+            options.onUpdateSettings?.(patch);
+          }
+          const updated = { ...options.getSettings(), ...patch };
+          postEvent(
+            'on_kora_sd_settings_response',
+            {
+              imageBackend: updated.imageBackend,
+              sdBaseUrl: updated.sdBaseUrl,
+              sdModelName: updated.sdModelName,
+              imgWidth: updated.imgWidth,
+              imgHeight: updated.imgHeight,
+              imgSteps: updated.imgSteps,
+              imgCfgScale: updated.imgCfgScale,
+              imgSampler: updated.imgSampler,
+              imgScheduler: updated.imgScheduler,
+              imgNegativePrompt: updated.imgNegativePrompt,
+              imgDenoisingStrength: updated.imgDenoisingStrength,
+            },
+            jobId
+          );
+          return;
+        }
+
+        case 'kora_save_gallery_image': {
+          const dataUrl = typeof dataObj.dataUrl === 'string' ? dataObj.dataUrl : '';
+          if (!dataUrl.startsWith('data:image/')) {
+            postError('kora_save_gallery_image requires a valid image dataUrl.', jobId);
+            return;
+          }
+          const s = options.getSettings();
+          const dims = await probeImageDimensions(dataUrl);
+          const itemId = `layla-gal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const rawBackend =
+            typeof dataObj.backend === 'string' &&
+            ['sd', 'nightmare', 'comfyui', 'forge', 'openrouter', 'novelai', 'custom_api'].includes(
+              dataObj.backend
+            )
+              ? (dataObj.backend as ImageBackendMode)
+              : s.imageBackend;
+          await saveGalleryImageToIdb(
+            {
+              id: itemId,
+              dataUrl,
+              mediaType: 'image',
+              prompt: typeof dataObj.prompt === 'string' ? dataObj.prompt : 'Layla 미니앱 이미지',
+              negativePrompt:
+                typeof dataObj.negativePrompt === 'string'
+                  ? dataObj.negativePrompt
+                  : s.imgNegativePrompt,
+              width: dims.width,
+              height: dims.height,
+              steps: typeof dataObj.steps === 'number' ? dataObj.steps : s.imgSteps,
+              cfgScale: typeof dataObj.cfgScale === 'number' ? dataObj.cfgScale : s.imgCfgScale,
+              sampler: typeof dataObj.sampler === 'string' ? dataObj.sampler : s.imgSampler,
+              seed: typeof dataObj.seed === 'number' ? dataObj.seed : -1,
+              model: typeof dataObj.model === 'string' ? dataObj.model : s.sdModelName || rawBackend,
+              backend: rawBackend,
+              source: rawBackend === 'nightmare' ? 'nightmare' : 'webui',
+              createdAt: new Date().toISOString(),
+            },
+            { force: true }
+          );
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('kora:gallery-updated', { detail: { addedCount: 1 } })
+            );
+          }
+          postEvent(
+            'on_kora_save_gallery_image_response',
+            { success: true, id: itemId, width: dims.width, height: dims.height },
+            jobId
+          );
+          return;
+        }
+
         default:
           postError(`Unsupported Layla command in KORA host: ${cmd}`, jobId);
       }
@@ -1439,7 +1793,7 @@ export function createLaylaHostBridge(
     }
   };
 
-  const handleAssetRequest = (data: Record<string, unknown>) => {
+  const handleAssetRequest = async (data: Record<string, unknown>) => {
     const win = options.getIframeWindow();
     if (!win) return;
     const requestId = String(data.requestId || '');
@@ -1447,11 +1801,14 @@ export function createLaylaHostBridge(
     try {
       const cleanPath = normalizeMiniAppRelativePath(rawPath, false);
       const bundle = options.getBundle();
-      const file =
+      const inlineFile =
         bundle?.files[cleanPath] ||
         Object.entries(bundle?.files || {}).find(
           ([k]) => k.toLowerCase() === cleanPath.toLowerCase()
         )?.[1];
+      const file =
+        inlineFile ||
+        (await loadLaylaBundleAssetFromIdb(options.packId, cleanPath).catch(() => null));
       if (!file) {
         win.postMessage(
           {
@@ -1464,15 +1821,18 @@ export function createLaylaHostBridge(
         );
         return;
       }
+      const copy = new Uint8Array(file.bytes.byteLength);
+      copy.set(file.bytes);
       win.postMessage(
         {
           __koraLaylaAssetResponse: true,
           requestId,
           ok: true,
           mime: file.mime,
-          base64: bytesToBase64(file.bytes),
+          buffer: copy.buffer,
         },
-        '*'
+        '*',
+        [copy.buffer]
       );
     } catch (err) {
       win.postMessage(
@@ -1495,7 +1855,7 @@ export function createLaylaHostBridge(
     if (!data || typeof data !== 'object') return;
     const rec = data as Record<string, unknown>;
     if (rec.__koraLaylaAsset === true) {
-      handleAssetRequest(rec);
+      void handleAssetRequest(rec);
       return;
     }
     if (rec.__koraLaylaBridge === true && typeof rec.payload === 'string') {

@@ -20,3 +20,6 @@ graphify-out/
 .graphify_*.json
 .graphify_python
 
+# Local unpacked Layla mini-app staging folder
+_layla_imports/
+

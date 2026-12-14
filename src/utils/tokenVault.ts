@@ -8,6 +8,7 @@
 
 export interface StoredTokens {
   llmAccessToken: string;
+  sdAccessToken?: string;
   nightmareAccessToken?: string;
   imageAccessToken?: string;
   novelAiAccessToken?: string;
@@ -198,6 +199,7 @@ function sanitizeLoadedTokenRecord(
 ): Partial<StoredTokens> {
   const keys: Array<keyof StoredTokens> = [
     'llmAccessToken',
+    'sdAccessToken',
     'nightmareAccessToken',
     'imageAccessToken',
     'novelAiAccessToken',

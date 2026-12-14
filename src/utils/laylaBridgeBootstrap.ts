@@ -49,9 +49,14 @@ export function buildLaylaBootstrapScript(options: { bundledPaths: string[] }): 
       return;
     }
     try {
-      var bin = atob(d.base64 || '');
-      var bytes = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      var bytes;
+      if (d.buffer instanceof ArrayBuffer) {
+        bytes = new Uint8Array(d.buffer);
+      } else {
+        var bin = atob(d.base64 || '');
+        bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      }
       entry.resolve(new Response(bytes, {
         status: 200,
         headers: { 'Content-Type': d.mime || 'application/octet-stream' }
@@ -908,6 +913,103 @@ export function buildLaylaBootstrapScript(options: { bundledPaths: string[] }): 
               laneKey: 'on_generate_image_response'
             });
           });
+        },
+        getTagDictionaries: function (opts) {
+          return oneShot(
+            { cmd: 'image_gen_tag_get_dictionaries', data: null },
+            'on_image_gen_tag_get_dictionaries_response',
+            function (ev) { return ev.data || []; },
+            opts && opts.signal
+          );
+        },
+        getTags: function (dictionaryFilename, opts) {
+          var o = opts || {};
+          return oneShot(
+            {
+              cmd: 'image_gen_tag_get_tags',
+              data: {
+                dictionary_filename: dictionaryFilename,
+                offset: o.offset || 0,
+                limit: o.limit === undefined ? 50 : o.limit,
+                category: o.category
+              }
+            },
+            'on_image_gen_tag_get_tags_response',
+            function (ev) { return ev.data; },
+            o.signal
+          );
+        },
+        getTag: function (dictionaryFilename, english, opts) {
+          return oneShot(
+            {
+              cmd: 'image_gen_tag_get_tag',
+              data: { dictionary_filename: dictionaryFilename, english: english }
+            },
+            'on_image_gen_tag_get_tag_response',
+            function (ev) { return ev.data ? ev.data.tag : null; },
+            opts && opts.signal
+          );
+        },
+        upsertTag: function (dictionaryFilename, tag, replacing, opts) {
+          return oneShot(
+            {
+              cmd: 'image_gen_tag_upsert_tag',
+              data: {
+                dictionary_filename: dictionaryFilename,
+                tag: tag,
+                replacing: replacing === undefined ? null : replacing
+              }
+            },
+            'on_image_gen_tag_upsert_tag_response',
+            function (ev) { return ev.data && ev.data.tag; },
+            opts && opts.signal
+          );
+        },
+        deleteTag: function (dictionaryFilename, english, opts) {
+          return oneShot(
+            {
+              cmd: 'image_gen_tag_delete_tag',
+              data: { dictionary_filename: dictionaryFilename, english: english }
+            },
+            'on_image_gen_tag_delete_tag_response',
+            function (ev) { return Boolean(ev.data && ev.data.deleted); },
+            opts && opts.signal
+          );
+        },
+        searchTags: function (dictionaryFilename, query, opts) {
+          var o = opts || {};
+          return oneShot(
+            {
+              cmd: 'image_gen_tag_search_tags',
+              data: {
+                dictionary_filename: dictionaryFilename,
+                query: query,
+                mode: o.mode,
+                offset: o.offset || 0,
+                limit: o.limit === undefined ? 50 : o.limit,
+                category: o.category
+              }
+            },
+            'on_image_gen_tag_search_tags_response',
+            function (ev) { return ev.data; },
+            o.signal
+          );
+        },
+        suggestTags: function (dictionaryFilename, query, opts) {
+          var o = opts || {};
+          return oneShot(
+            {
+              cmd: 'image_gen_tag_suggest_tags',
+              data: {
+                dictionary_filename: dictionaryFilename,
+                query: query,
+                limit: o.limit === undefined ? 40 : o.limit
+              }
+            },
+            'on_image_gen_tag_suggest_tags_response',
+            function (ev) { return (ev.data && ev.data.suggestions) || []; },
+            o.signal
+          );
         }
       };
 
@@ -1095,6 +1197,61 @@ export function buildLaylaBootstrapScript(options: { bundledPaths: string[] }): 
             { cmd: 'get_persona', data: { character_id: characterId === undefined ? null : characterId } },
             'on_get_persona_response',
             function (ev) { return ev.data && ev.data.persona; },
+            opts && opts.signal
+          );
+        }
+      };
+
+      this.tts = {
+        getVoices: function (opts) {
+          return oneShot(
+            { cmd: 'get_tts_voices', data: null },
+            'on_get_tts_voices_response',
+            function (ev) { return (ev.data && ev.data.voices) || []; },
+            opts && opts.signal
+          );
+        },
+        generateVoice: function (ttsVoiceId, text, opts) {
+          return oneShot(
+            { cmd: 'generate_voice', data: { ttsVoiceId: ttsVoiceId || null, text: text } },
+            'on_finished_speaking',
+            function () { return undefined; },
+            opts && opts.signal,
+            function () { return { cmd: 'stop_speaking', data: null }; }
+          );
+        },
+        stopSpeaking: function (opts) {
+          return oneShot(
+            { cmd: 'stop_speaking', data: null },
+            'on_finished_speaking',
+            function () { return undefined; },
+            opts && opts.signal
+          );
+        }
+      };
+
+      this.kora = {
+        getSdSettings: function (opts) {
+          return oneShot(
+            { cmd: 'kora_get_sd_settings', data: null },
+            'on_kora_sd_settings_response',
+            function (ev) { return ev.data; },
+            opts && opts.signal
+          );
+        },
+        updateSdSettings: function (patch, opts) {
+          return oneShot(
+            { cmd: 'kora_update_sd_settings', data: patch || {} },
+            'on_kora_sd_settings_response',
+            function (ev) { return ev.data; },
+            opts && opts.signal
+          );
+        },
+        saveToGallery: function (params, opts) {
+          return oneShot(
+            { cmd: 'kora_save_gallery_image', data: params || {} },
+            'on_kora_save_gallery_image_response',
+            function (ev) { return ev.data; },
             opts && opts.signal
           );
         }

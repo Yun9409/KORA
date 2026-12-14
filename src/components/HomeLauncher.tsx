@@ -361,9 +361,9 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                         className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center text-white shrink-0 overflow-hidden"
                         style={{ backgroundColor: badge.bg }}
                       >
-                        {pack.iconDataUrl ? (
+                        {pack.iconDataUrl || pack.iconAssetUrl ? (
                           <img
-                            src={pack.iconDataUrl}
+                            src={pack.iconDataUrl || pack.iconAssetUrl}
                             alt=""
                             className="w-full h-full object-cover rounded-2xl"
                           />
