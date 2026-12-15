@@ -73,6 +73,7 @@ export interface ImageGenerationProgress {
   accelerator?: string;
   fallbackReason?: string;
   diagSummary?: string;
+  timingSummary?: string;
   previewDataUrl?: string;
   lastLog?: string;
   logTail?: string;
@@ -113,6 +114,7 @@ export interface GenerateImageResult {
   seed: number;
   model: string;
   backend: ImageBackendMode;
+  timingSummary?: string;
 }
 
 export interface ImageBackendProbeResult {
@@ -3113,6 +3115,8 @@ async function ensureEmbeddedLocalSdServer(
   backendLabel?: string;
   fallbackReason?: string;
   diagSummary?: string;
+  availRamMb?: number;
+  totalRamMb?: number;
   selectedModel: Awaited<ReturnType<typeof resolveSelectedSdModelWithVaultPairing>>['selectedModel'];
 }> {
   const rootBase = normalizeUrl(targetBase).replace(/\/(sdapi|sdcpp)\/v1.*$/i, '');
@@ -3273,6 +3277,8 @@ async function ensureEmbeddedLocalSdServer(
     backendLabel: startRes?.backend,
     fallbackReason: startRes?.fallbackReason || undefined,
     diagSummary: startRes?.diagSummary || undefined,
+    availRamMb: startRes?.availRamMb,
+    totalRamMb: startRes?.totalRamMb,
     selectedModel,
   };
 }
@@ -3297,8 +3303,10 @@ function buildSdCppImgGenPayload(options: {
   usedSeed: number;
   selectedModel: ReturnType<typeof getSelectedSdModelConfig>;
   resolvedLoras: Array<{ path: string; multiplier: number }>;
+  availRamMb?: number;
+  totalRamMb?: number;
 }): Record<string, unknown> {
-  const { settings, params, usedSeed, selectedModel, resolvedLoras } = options;
+  const { settings, params, usedSeed, selectedModel, resolvedLoras, availRamMb, totalRamMb } = options;
   const sdStudio = resolveSdStudioSettings(settings.sdStudio);
   const showPreview = sdStudio.showDiffusionProcess ?? true;
 
@@ -3383,25 +3391,62 @@ function buildSdCppImgGenPayload(options: {
     payload.lora = resolvedLoras;
   }
 
-  // VAE tiling defaults to enabled on mobile unless explicitly set to 'off'
+  // Nightmare-aligned smart VAE tiling:
+  // - When 'default' and free RAM >= 4.5 GiB (4608 MB), decode 512~1024+ txt2img in 1 untiled pass (no 9~25-tile 256px CPU split).
+  // - When tiling IS enabled without custom tile sizes, default to 512x512 large tiles instead of sd.cpp's 256px fallback.
+  // - sd.cpp automatically retries with halved tiles if an untiled decode ever hits GGML_STATUS_ALLOC_FAILED.
   const vt = sdStudio.vaeTiling;
-  const vaeTilingEnabled = vt.enabled !== 'off';
+  const modelVaePref = selectedModel?.vaeTilingDefault;
+  const effectiveVaeMode =
+    vt.enabled !== 'default'
+      ? vt.enabled
+      : modelVaePref === 'on' || modelVaePref === 'off'
+        ? modelVaePref
+        : 'default';
+  const pixels = width * height;
+  const isImg2Img = Boolean(params.initImageDataUrl);
+  const hasRoomyRam = availRamMb === undefined || availRamMb <= 0 || availRamMb >= 4608;
+  const autoTileAbovePixels = !hasRoomyRam
+    ? 512 * 512
+    : isImg2Img
+      ? 640 * 640
+      : totalRamMb && totalRamMb >= 10240
+        ? 1536 * 1536
+        : 1024 * 1024;
+  const vaeTilingEnabled =
+    effectiveVaeMode === 'on'
+      ? true
+      : effectiveVaeMode === 'off'
+        ? false
+        : pixels > autoTileAbovePixels;
   const vaeTilingParams: Record<string, unknown> = {
     enabled: vaeTilingEnabled,
   };
-  if (typeof vt.tileSizeX === 'number' && Number.isFinite(vt.tileSizeX) && vt.tileSizeX > 0) {
-    vaeTilingParams.tile_size_w = Math.round(vt.tileSizeX);
+  const hasCustomTileX =
+    typeof vt.tileSizeX === 'number' && Number.isFinite(vt.tileSizeX) && vt.tileSizeX > 0;
+  const hasCustomTileY =
+    typeof vt.tileSizeY === 'number' && Number.isFinite(vt.tileSizeY) && vt.tileSizeY > 0;
+  const hasCustomRelX =
+    typeof vt.relSizeX === 'number' && Number.isFinite(vt.relSizeX) && vt.relSizeX > 0;
+  const hasCustomRelY =
+    typeof vt.relSizeY === 'number' && Number.isFinite(vt.relSizeY) && vt.relSizeY > 0;
+  if (hasCustomTileX) {
+    vaeTilingParams.tile_size_w = Math.round(vt.tileSizeX!);
+  } else if (vaeTilingEnabled && !hasCustomRelX) {
+    vaeTilingParams.tile_size_w = 512;
   }
-  if (typeof vt.tileSizeY === 'number' && Number.isFinite(vt.tileSizeY) && vt.tileSizeY > 0) {
-    vaeTilingParams.tile_size_h = Math.round(vt.tileSizeY);
+  if (hasCustomTileY) {
+    vaeTilingParams.tile_size_h = Math.round(vt.tileSizeY!);
+  } else if (vaeTilingEnabled && !hasCustomRelY) {
+    vaeTilingParams.tile_size_h = 512;
   }
   if (typeof vt.targetOverlap === 'number' && Number.isFinite(vt.targetOverlap) && vt.targetOverlap > 0) {
     vaeTilingParams.target_overlap = vt.targetOverlap;
   }
-  if (typeof vt.relSizeX === 'number' && Number.isFinite(vt.relSizeX) && vt.relSizeX > 0) {
+  if (hasCustomRelX) {
     vaeTilingParams.rel_size_w = vt.relSizeX;
   }
-  if (typeof vt.relSizeY === 'number' && Number.isFinite(vt.relSizeY) && vt.relSizeY > 0) {
+  if (hasCustomRelY) {
     vaeTilingParams.rel_size_h = vt.relSizeY;
   }
   payload.vae_tiling_params = vaeTilingParams;
@@ -3521,6 +3566,89 @@ function formatSdCppStagePhase(
   }
 }
 
+let activeNativeSdCppJob: {
+  rootBase: string;
+  jobId: string;
+  token: string;
+} | null = null;
+
+async function cancelNativeSdCppJobWithRetry(
+  rootBase: string,
+  jobId: string,
+  token: string,
+  extraHeaders: Record<string, string> = {}
+): Promise<void> {
+  const sendCancel = () =>
+    resolveRemoteOrJsonCall({
+      targetUrl: `${rootBase}/sdcpp/v1/jobs/${jobId}/cancel`,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload: {},
+      timeoutMs: 4000,
+    });
+  try {
+    await sendCancel();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // routes_sdcpp.cpp returns 409 if a queued job transitioned to generating right before cancel; retry once to set cancel_requested
+    if (/409/.test(msg)) {
+      await new Promise((r) => setTimeout(r, 140));
+      await sendCancel().catch(() => {});
+    }
+  }
+}
+
+async function drainResidualNativeSdCppJob(
+  rootBase: string,
+  token: string,
+  extraHeaders: Record<string, string>,
+  signal?: AbortSignal
+): Promise<void> {
+  const residual = activeNativeSdCppJob;
+  if (!residual || residual.rootBase !== rootBase || !residual.jobId) return;
+  const effToken = token || residual.token;
+  await cancelNativeSdCppJobWithRetry(rootBase, residual.jobId, effToken, extraHeaders);
+  for (let i = 0; i < 6; i += 1) {
+    if (signal?.aborted) break;
+    try {
+      const check = await resolveRemoteOrJsonCall({
+        targetUrl: `${rootBase}/sdcpp/v1/jobs/${residual.jobId}`,
+        method: 'GET',
+        token: effToken,
+        extraHeaders,
+        noCache: true,
+        timeoutMs: 2500,
+        signal,
+      });
+      const st = ((check.data as { status?: string } | undefined)?.status || '').toLowerCase();
+      if (st === 'completed' || st === 'cancelled' || st === 'failed') {
+        break;
+      }
+    } catch {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  if (activeNativeSdCppJob?.jobId === residual.jobId) {
+    activeNativeSdCppJob = null;
+  }
+}
+
+function formatSdThreeStageTimingSummary(
+  teMs: number,
+  ditMs: number,
+  steps: number,
+  vaeMs: number
+): string {
+  const teSec = Math.max(0, teMs) / 1000;
+  const ditSec = Math.max(0, ditMs) / 1000;
+  const vaeSec = Math.max(0, vaeMs) / 1000;
+  const effSteps = Math.max(1, steps);
+  const perStep = ditSec / effSteps;
+  return `TE(인코딩) ${teSec.toFixed(1)}s · DiT(샘플링) ${ditSec.toFixed(1)}s (${perStep.toFixed(1)}s/step) · VAE(디코딩) ${vaeSec.toFixed(1)}s`;
+}
+
 async function generateViaNativeSdCpp(options: {
   rootBase: string;
   settings: EngineSettings;
@@ -3532,6 +3660,8 @@ async function generateViaNativeSdCpp(options: {
   initialBackendLabel?: string;
   initialFallbackReason?: string;
   initialDiagSummary?: string;
+  availRamMb?: number;
+  totalRamMb?: number;
 }): Promise<GenerateImageResult> {
   const {
     rootBase,
@@ -3544,6 +3674,8 @@ async function generateViaNativeSdCpp(options: {
     initialBackendLabel,
     initialFallbackReason,
     initialDiagSummary,
+    availRamMb,
+    totalRamMb,
   } = options;
 
   const selectedModel = getSelectedSdModelConfig(settings);
@@ -3574,7 +3706,11 @@ async function generateViaNativeSdCpp(options: {
     usedSeed,
     selectedModel,
     resolvedLoras,
+    availRamMb,
+    totalRamMb,
   });
+
+  await drainResidualNativeSdCppJob(rootBase, token, extraHeaders, params.signal);
 
   params.onProgress?.({
     phase: '내장 SD 서버에 생성 작업 등록 중...',
@@ -3583,21 +3719,42 @@ async function generateViaNativeSdCpp(options: {
     diagSummary: formatDiagWithPreview(initialDiagSummary),
   });
 
-  const submitRes = await resolveRemoteOrJsonCall({
-    targetUrl: `${rootBase}/sdcpp/v1/img_gen`,
-    method: 'POST',
-    token,
-    extraHeaders,
-    payload,
-    timeoutMs: 15000,
-    signal: params.signal,
-  });
+  let submitRes: Awaited<ReturnType<typeof resolveRemoteOrJsonCall>>;
+  try {
+    submitRes = await resolveRemoteOrJsonCall({
+      targetUrl: `${rootBase}/sdcpp/v1/img_gen`,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload,
+      timeoutMs: 15000,
+      signal: params.signal,
+    });
+  } catch (submitErr) {
+    const submitMsg = submitErr instanceof Error ? submitErr.message : String(submitErr);
+    if (!params.signal?.aborted && /(?:409|429|busy|queue is full)/i.test(submitMsg)) {
+      await drainResidualNativeSdCppJob(rootBase, token, extraHeaders, params.signal);
+      await new Promise((r) => setTimeout(r, 650));
+      submitRes = await resolveRemoteOrJsonCall({
+        targetUrl: `${rootBase}/sdcpp/v1/img_gen`,
+        method: 'POST',
+        token,
+        extraHeaders,
+        payload,
+        timeoutMs: 15000,
+        signal: params.signal,
+      });
+    } else {
+      throw submitErr;
+    }
+  }
 
   const submitData = submitRes.data as { id?: string; poll_url?: string } | undefined;
   const jobId = typeof submitData?.id === 'string' ? submitData.id.trim() : '';
   if (!jobId) {
     throw new Error('내장 SD 서버(/sdcpp/v1/img_gen)에서 작업 ID를 반환하지 않았습니다.');
   }
+  activeNativeSdCppJob = { rootBase, jobId, token };
 
   const pollUrl = submitData?.poll_url?.startsWith('http')
     ? submitData.poll_url
@@ -3607,14 +3764,7 @@ async function generateViaNativeSdCpp(options: {
   const onAbortJob = () => {
     if (cancelSent) return;
     cancelSent = true;
-    void resolveRemoteOrJsonCall({
-      targetUrl: `${rootBase}/sdcpp/v1/jobs/${jobId}/cancel`,
-      method: 'POST',
-      token,
-      extraHeaders,
-      payload: {},
-      timeoutMs: 4000,
-    }).catch(() => {});
+    void cancelNativeSdCppJobWithRetry(rootBase, jobId, token, extraHeaders);
   };
   if (params.signal) {
     if (params.signal.aborted) {
@@ -3635,6 +3785,12 @@ async function generateViaNativeSdCpp(options: {
   let lastSamplingStep = 0;
   let lastSamplingTotal = expectedSamplingSteps;
   let hasEnteredSampling = false;
+  const jobWallStartMs = Date.now();
+  let samplingStartWallMs = 0;
+  let postSamplingStartWallMs = 0;
+  let polledTeMs = 0;
+  let polledDitMs = 0;
+  let polledVaeMs = 0;
 
   try {
     while (true) {
@@ -3732,11 +3888,66 @@ async function generateViaNativeSdCpp(options: {
 
       const status = job?.status || '';
       if (status === 'completed') {
+        if (activeNativeSdCppJob?.jobId === jobId) {
+          activeNativeSdCppJob = null;
+        }
         const firstImgObj = job?.result?.images?.[0];
         const b64 = firstImgObj?.b64_json?.trim() || '';
         if (!b64) {
           throw new Error('SD 생성이 완료되었지만 결과 이미지(b64_json)가 비어 있습니다.');
         }
+        if (isNativeLoopback) {
+          const finalSt = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
+          if (finalSt) {
+            nativeStatus = finalSt;
+            cachedNativeStatus = finalSt;
+          }
+        }
+        const nowWall = Date.now();
+        const fallbackTeMs =
+          polledTeMs > 0
+            ? polledTeMs
+            : samplingStartWallMs > jobWallStartMs
+              ? samplingStartWallMs - jobWallStartMs
+              : 0;
+        const fallbackDitMs =
+          polledDitMs > 0
+            ? polledDitMs
+            : samplingStartWallMs > 0
+              ? (postSamplingStartWallMs > samplingStartWallMs ? postSamplingStartWallMs : nowWall) -
+                samplingStartWallMs
+              : 0;
+        const fallbackVaeMs =
+          polledVaeMs > 0
+            ? polledVaeMs
+            : postSamplingStartWallMs > 0
+              ? Math.max(100, nowWall - postSamplingStartWallMs)
+              : 0;
+        const timingSummary =
+          nativeStatus?.timingSummary?.trim() ||
+          formatSdThreeStageTimingSummary(
+            fallbackTeMs,
+            fallbackDitMs,
+            lastSamplingTotal,
+            fallbackVaeMs
+          );
+        const baseDiag = formatDiagWithPreview(nativeStatus?.diagSummary || initialDiagSummary);
+        const finalDiag =
+          timingSummary && baseDiag && !baseDiag.includes('[KORA-SD-TIME]')
+            ? `${baseDiag}\n[KORA-SD-TIME] ${timingSummary}`
+            : baseDiag || (timingSummary ? `[KORA-SD-TIME] ${timingSummary}` : undefined);
+        params.onProgress?.({
+          step: lastSamplingTotal,
+          totalSteps: lastSamplingTotal,
+          percent: 100,
+          phase: `생성 완료 (${timingSummary})`,
+          accelerator: nativeStatus?.backend || initialBackendLabel || undefined,
+          fallbackReason: nativeStatus?.fallbackReason || initialFallbackReason || undefined,
+          diagSummary: finalDiag,
+          timingSummary,
+          lastLog: nativeStatus?.lastLog,
+          logTail: nativeStatus?.logTail,
+        });
         let actualSeed = usedSeed;
         if (typeof firstImgObj?.generation_info === 'string' && firstImgObj.generation_info) {
           try {
@@ -3753,14 +3964,21 @@ async function generateViaNativeSdCpp(options: {
           seed: actualSeed,
           model: selectedModel?.name || settings.sdModelName.trim() || '로컬 이미지 (SD)',
           backend: 'sd',
+          timingSummary,
         };
       }
 
       if (status === 'cancelled') {
+        if (activeNativeSdCppJob?.jobId === jobId) {
+          activeNativeSdCppJob = null;
+        }
         throw createAbortError();
       }
 
       if (status === 'failed') {
+        if (activeNativeSdCppJob?.jobId === jobId) {
+          activeNativeSdCppJob = null;
+        }
         if (isNativeLoopback && !shouldQueryNativeStatus) {
           nativeStatus = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
         }
@@ -3785,9 +4003,22 @@ async function generateViaNativeSdCpp(options: {
 
       const isSamplingStepEvent =
         stage === 'sampling' && (!rawUnit || rawUnit === 'steps' || rawUnit === 'step');
+      const stageElapsedMs =
+        typeof prog?.stage_elapsed_ms === 'number' && prog.stage_elapsed_ms > 0
+          ? prog.stage_elapsed_ms
+          : 0;
+      if (stage === 'conditioning' && stageElapsedMs > polledTeMs) {
+        polledTeMs = stageElapsedMs;
+      }
 
       if (isSamplingStepEvent) {
+        if (!hasEnteredSampling) {
+          samplingStartWallMs = Date.now() - stageElapsedMs;
+        }
         hasEnteredSampling = true;
+        if (stageElapsedMs > polledDitMs) {
+          polledDitMs = stageElapsedMs;
+        }
         if (rawCompleted !== undefined && rawCompleted >= 0) {
           lastSamplingStep = rawCompleted;
         }
@@ -3795,7 +4026,13 @@ async function generateViaNativeSdCpp(options: {
           lastSamplingTotal = rawTotal;
         }
       } else if (stage === 'sampling' && typeof job?.preview?.step === 'number' && job.preview.step > 0) {
+        if (!hasEnteredSampling) {
+          samplingStartWallMs = Date.now() - stageElapsedMs;
+        }
         hasEnteredSampling = true;
+        if (stageElapsedMs > polledDitMs) {
+          polledDitMs = stageElapsedMs;
+        }
         lastSamplingStep = Math.max(lastSamplingStep, job.preview.step);
         if (typeof job?.preview?.total_steps === 'number' && job.preview.total_steps > 0) {
           lastSamplingTotal = job.preview.total_steps;
@@ -3805,8 +4042,16 @@ async function generateViaNativeSdCpp(options: {
       const isPostSamplingStage =
         hasEnteredSampling &&
         (stage === 'tiling' || stage === 'vae_decode' || stage === 'upscaling' || stage === 'encoding');
-      if (isPostSamplingStage && lastSamplingStep < lastSamplingTotal) {
-        lastSamplingStep = lastSamplingTotal;
+      if (isPostSamplingStage) {
+        if (postSamplingStartWallMs === 0) {
+          postSamplingStartWallMs = Date.now() - stageElapsedMs;
+        }
+        if ((stage === 'tiling' || stage === 'vae_decode') && stageElapsedMs > polledVaeMs) {
+          polledVaeMs = stageElapsedMs;
+        }
+        if (lastSamplingStep < lastSamplingTotal) {
+          lastSamplingStep = lastSamplingTotal;
+        }
       }
 
       const percent = isPostSamplingStage
@@ -3968,6 +4213,8 @@ async function generateViaLaylaSd(
     let backendLabel: string | undefined;
     let fallbackReason = runtimeOverrides?.explicitFallbackReason;
     let diagSummary: string | undefined;
+    let availRamMb: number | undefined;
+    let totalRamMb: number | undefined;
     if (isNativeLoopbackSd) {
       const ensured = await ensureEmbeddedLocalSdServer(
         settings,
@@ -3980,6 +4227,8 @@ async function generateViaLaylaSd(
       backendLabel = ensured.backendLabel;
       fallbackReason = ensured.fallbackReason || fallbackReason;
       diagSummary = ensured.diagSummary;
+      availRamMb = ensured.availRamMb;
+      totalRamMb = ensured.totalRamMb;
     }
 
     const caps = await fetchSdCppCapabilities(rootBase, token);
@@ -3995,6 +4244,8 @@ async function generateViaLaylaSd(
         initialBackendLabel: backendLabel,
         initialFallbackReason: fallbackReason,
         initialDiagSummary: diagSummary,
+        availRamMb,
+        totalRamMb,
       });
     } else if (isNativeLoopbackSd) {
       throw new Error(

@@ -504,6 +504,8 @@ export interface StartSdServerResult {
   backend?: string;
   fallbackReason?: string;
   diagSummary?: string;
+  availRamMb?: number;
+  totalRamMb?: number;
   modelName?: string;
   loraModelDir?: string;
   convertedModelPath?: string;
@@ -523,6 +525,9 @@ export interface SdServerRuntimeStatus {
   modelName: string;
   loadedComponents: string;
   stage: string;
+  timingSummary?: string;
+  availRamMb?: number;
+  totalRamMb?: number;
   lastLog: string;
   logTail: string;
 }

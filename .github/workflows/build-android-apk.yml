@@ -1065,6 +1065,206 @@ jobs:
                   st_cpp.write_text(st_src.replace(st_anchor, st_repl, 1), encoding="utf-8")
                   print(f"Patched {st_cpp} to flatten 2D [n, 1] weight_scale tensors")
 
+          # 3b) Prevent OpenCL / non-CPU LoRA merge CPY SIGABRT when backend lacks CPY(F32 -> quantized) writeback
+          lora_dgl_cpp = sd_root / "src/dgl/models/lora.cpp"
+          if not lora_dgl_cpp.is_file():
+              raise RuntimeError(f"Missing {lora_dgl_cpp}")
+          ld_src = lora_dgl_cpp.read_text(encoding="utf-8")
+          ld_anchor = (
+              "    lora_apply_mode_t resolve_lora_mode(lora_apply_mode_t mode, const ModelLoader& loader, SDBackendManager& backends, SDBackendModule module, bool row_split) {\n"
+              "        if (mode != LORA_APPLY_AUTO)\n"
+              "            return mode;"
+          )
+          if "kora_lora_merge_requires_forward" not in ld_src:
+              if ld_anchor not in ld_src:
+                  raise RuntimeError(f"Missing resolve_lora_mode anchor in {lora_dgl_cpp}")
+              ld_repl = (
+                  "    lora_apply_mode_t resolve_lora_mode(lora_apply_mode_t mode, const ModelLoader& loader, SDBackendManager& backends, SDBackendModule module, bool row_split) {\n"
+                  "        if (mode == LORA_APPLY_FORWARD)\n"
+                  "            return LORA_APPLY_FORWARD;\n"
+                  "        if (row_split || backends.params_backend_is_disk(module))\n"
+                  "            return LORA_APPLY_FORWARD;\n"
+                  "        if (mode == LORA_APPLY_MERGE) {\n"
+                  "            const auto runtime = backends.runtime_backend(module);\n"
+                  "            const auto params  = backends.params_backend(module);\n"
+                  "            if (runtime && !sd_backend_is_cpu(runtime) && (!params || !sd_backend_is_cpu(params))) {\n"
+                  "                const auto& tensors = loader.get_tensor_storage_map();\n"
+                  "                const bool kora_lora_merge_requires_forward = std::any_of(tensors.begin(), tensors.end(), [&](const auto& entry) {\n"
+                  "                    const auto& t = entry.second;\n"
+                  "                    if (t.is_int8_tensorwise)\n"
+                  "                        return false;\n"
+                  "                    const ggml_type wt = t.expected_type < GGML_TYPE_COUNT ? t.expected_type : t.type;\n"
+                  "                    if (wt == GGML_TYPE_F32 || wt == GGML_TYPE_F16)\n"
+                  "                        return false;\n"
+                  "#ifndef SD_USE_UPSTREAM_GGML\n"
+                  "                    return !supports_writeback(runtime, wt);\n"
+                  "#else\n"
+                  "                    return ggml_is_quantized(wt);\n"
+                  "#endif\n"
+                  "                });\n"
+                  "                if (kora_lora_merge_requires_forward) {\n"
+                  "                    LOG_INFO(\"LoRA merge downgraded to forward for %s (backend lacks CPY writeback for quantized weights)\", sd_backend_module_name(module));\n"
+                  "                    return LORA_APPLY_FORWARD;\n"
+                  "                }\n"
+                  "            }\n"
+                  "            return LORA_APPLY_MERGE;\n"
+                  "        }"
+              )
+              lora_dgl_cpp.write_text(ld_src.replace(ld_anchor, ld_repl, 1), encoding="utf-8")
+              print(f"Patched {lora_dgl_cpp} to guard OpenCL/GPU quantized LoRA merge against unsupported CPY")
+
+          # 3c) Exact C++ 3-stage timing logs ([KORA-STAGE] te_ms / dit_ms / vae_ms)
+          te_cpp = sd_root / "src/dgl/models/text_encoder.cpp"
+          if te_cpp.is_file():
+              tesrc = te_cpp.read_text(encoding="utf-8")
+              te_anchor = "        return conditioning_cache_->get(*cond_stage_model, n_threads, resolved);"
+              if "[KORA-STAGE] te_ms=" not in tesrc and te_anchor in tesrc:
+                  te_repl = (
+                      "        const int64_t kora_te_t0 = ggml_time_ms();\n"
+                      "        auto kora_cond = conditioning_cache_->get(*cond_stage_model, n_threads, resolved);\n"
+                      "        LOG_INFO(\"[KORA-STAGE] te_ms=%lld\", (long long)(ggml_time_ms() - kora_te_t0));\n"
+                      "        return kora_cond;"
+                  )
+                  te_cpp.write_text(tesrc.replace(te_anchor, te_repl, 1), encoding="utf-8")
+
+          samp_cpp = sd_root / "src/dgl/ops/sampling.cpp"
+          if samp_cpp.is_file():
+              smsrc = samp_cpp.read_text(encoding="utf-8")
+              sm_start = '        LOG_INFO("sampling started: method=%s, steps=%zu", options.method.c_str(), sigmas.size() - 1);'
+              sm_end = "        observation.end(output);\n        return output;"
+              if "[KORA-STAGE] dit_ms=" not in smsrc and sm_start in smsrc and sm_end in smsrc:
+                  smsrc = smsrc.replace(sm_start, sm_start + "\n        const int64_t kora_dit_t0 = ggml_time_ms();", 1)
+                  smsrc = smsrc.replace(
+                      sm_end,
+                      "        observation.end(output);\n"
+                      "        LOG_INFO(\"[KORA-STAGE] dit_ms=%lld steps=%zu\", (long long)(ggml_time_ms() - kora_dit_t0), sigmas.size() - 1);\n"
+                      "        return output;",
+                      1,
+                  )
+                  samp_cpp.write_text(smsrc, encoding="utf-8")
+
+          vae_dgl_cpp = sd_root / "src/dgl/models/vae.cpp"
+          if vae_dgl_cpp.is_file():
+              vsrc = vae_dgl_cpp.read_text(encoding="utf-8")
+              v_start = '        report_run_progress("vae_decode");'
+              v_end = "            if (!decoded.empty()) {\n                return decoded;\n            }"
+              if "[KORA-STAGE] vae_ms=" not in vsrc and v_start in vsrc and v_end in vsrc:
+                  vsrc = vsrc.replace(v_start, v_start + "\n        const int64_t kora_vae_t0 = ggml_time_ms();", 1)
+                  vsrc = vsrc.replace(
+                      v_end,
+                      "            if (!decoded.empty()) {\n"
+                      "                LOG_INFO(\"[KORA-STAGE] vae_ms=%lld tiled=%d\", (long long)(ggml_time_ms() - kora_vae_t0), tiling_params.enabled ? 1 : 0);\n"
+                      "                return decoded;\n"
+                      "            }",
+                      1,
+                  )
+                  vae_dgl_cpp.write_text(vsrc, encoding="utf-8")
+
+          # 3e) Adreno OpenCL QKV split + QK RMSNorm + RoPE fusion kernel (dit/081: llama.cpp PR #28446, ~1.8x faster DiT steps)
+          ggml_c = sd_root / "ggml/src/ggml.c"
+          if not ggml_c.is_file():
+              raise RuntimeError(f"Missing {ggml_c}")
+          gc_src = ggml_c.read_text(encoding="utf-8")
+          fuse_old = (
+              "        int subgraph_uses = 0;\n"
+              "        for (int j = i + 1; j < count; ++j) {\n"
+              "            const struct ggml_tensor * other_node = cgraph->nodes[node_idxs[j]];"
+          )
+          fuse_new = (
+              "        int subgraph_uses = 0;\n"
+              "        for (int j = i; j < count; ++j) {\n"
+              "            const struct ggml_tensor * other_node = cgraph->nodes[node_idxs[j]];"
+          )
+          if fuse_old in gc_src:
+              ggml_c.write_text(gc_src.replace(fuse_old, fuse_new, 1), encoding="utf-8")
+
+          ocl_cmake = sd_root / "ggml/src/ggml-opencl/CMakeLists.txt"
+          if not ocl_cmake.is_file():
+              raise RuntimeError(f"Missing {ocl_cmake}")
+          ocm_src = ocl_cmake.read_text(encoding="utf-8")
+          ocm_old = "list(APPEND GGML_OPENCL_KERNELS gemm_xmem_f16_f32_os8 sdpa_xmem_f32_f16_os8)"
+          ocm_new = "list(APPEND GGML_OPENCL_KERNELS gemm_xmem_f16_f32_os8 sdpa_xmem_f32_f16_os8 fused_qknorm_rope)"
+          if "fused_qknorm_rope" not in ocm_src:
+              if ocm_old not in ocm_src:
+                  raise RuntimeError(f"Missing GGML_OPENCL_USE_ADRENO_KERNELS list in {ocl_cmake}")
+              ocl_cmake.write_text(ocm_src.replace(ocm_old, ocm_new, 1), encoding="utf-8")
+
+          fused_cl = sd_root / "ggml/src/ggml-opencl/kernels/fused_qknorm_rope.cl"
+          fused_cl.write_text(
+              "#pragma OPENCL EXTENSION cl_khr_fp16 : enable\n"
+              "#pragma OPENCL EXTENSION cl_khr_subgroups : enable\n"
+              "#pragma OPENCL EXTENSION cl_qcom_reqd_sub_group_size : enable\n\n"
+              "__attribute__((qcom_reqd_sub_group_size(\"half\")))\n"
+              "__attribute__((reqd_work_group_size(64, 1, 1)))\n"
+              "kernel void kernel_fused_qknorm_rope_f32(\n"
+              "        global const char * src,\n"
+              "        ulong4              offsets,\n"
+              "        ulong4              strides,\n"
+              "        global const char * weight_q,\n"
+              "        ulong               weight_q_offset,\n"
+              "        global const char * weight_k,\n"
+              "        ulong               weight_k_offset,\n"
+              "        global const char * pe,\n"
+              "        ulong               pe_offset,\n"
+              "        ulong               pe_stride,\n"
+              "        global char       * dst_q,\n"
+              "        ulong               dst_q_offset,\n"
+              "        global char       * dst_k,\n"
+              "        ulong               dst_k_offset,\n"
+              "        global char       * dst_v,\n"
+              "        ulong               dst_v_offset,\n"
+              "        int                 d_head,\n"
+              "        int                 n_head,\n"
+              "        int                 n_tokens,\n"
+              "        int                 dst_tokens,\n"
+              "        int                 token_offset,\n"
+              "        float               eps_q,\n"
+              "        float               eps_k,\n"
+              "        float               scale_k,\n"
+              "        float               scale_v) {\n"
+              "    const int head  = get_group_id(0);\n"
+              "    const int token = get_group_id(1) % n_tokens;\n"
+              "    const int batch = get_group_id(1) / n_tokens;\n"
+              "    const int lane  = get_local_id(0);\n"
+              "    const int pairs = d_head / 2;\n"
+              "    const ulong row = head * strides.s1 + token * strides.s2 + batch * strides.s3;\n\n"
+              "    global const float * q  = (global const float *) (src + offsets.s0 + row);\n"
+              "    global const float * k  = (global const float *) (src + offsets.s1 + row);\n"
+              "    global const float * v  = (global const float *) (src + offsets.s2 + row);\n"
+              "    global const float * wq = (global const float *) (weight_q + weight_q_offset);\n"
+              "    global const float * wk = (global const float *) (weight_k + weight_k_offset);\n"
+              "    global const float * r  = (global const float *) (pe + pe_offset + (token_offset + token) * pe_stride);\n\n"
+              "    const float2 q0 = lane < pairs ? vload2(lane, q) : (float2) (0.0f);\n"
+              "    const float2 k0 = lane < pairs ? vload2(lane, k) : (float2) (0.0f);\n"
+              "    float sq = dot(q0, q0);\n"
+              "    float sk = dot(k0, k0);\n"
+              "    for (int p = lane + 64; p < pairs; p += 64) {\n"
+              "        const float2 qp = vload2(p, q);\n"
+              "        const float2 kp = vload2(p, k);\n"
+              "        sq += dot(qp, qp);\n"
+              "        sk += dot(kp, kp);\n"
+              "    }\n"
+              "    const float iq = rsqrt(sub_group_reduce_add(sq) / d_head + eps_q);\n"
+              "    const float ik = rsqrt(sub_group_reduce_add(sk) / d_head + eps_k);\n"
+              "    const ulong out = ((ulong) batch * n_head + head) * dst_tokens * d_head +\n"
+              "                      (ulong) (token_offset + token) * d_head;\n\n"
+              "    global float * oq = (global float *) (dst_q + dst_q_offset) + out;\n"
+              "    global half  * ok = (global half  *) (dst_k + dst_k_offset) + out;\n"
+              "    global half  * ov = (global half  *) (dst_v + dst_v_offset) + out;\n"
+              "    for (int p = lane; p < pairs; p += 64) {\n"
+              "        const float2 qn  = (p == lane ? q0 : vload2(p, q)) * iq * vload2(p, wq);\n"
+              "        const float2 kn  = (p == lane ? k0 : vload2(p, k)) * ik * vload2(p, wk);\n"
+              "        const float4 rot = vload4(p, r);\n"
+              "        const float2 qr  = qn.x * rot.xz + qn.y * rot.yw;\n"
+              "        const float2 kr  = kn.x * rot.xz + kn.y * rot.yw;\n"
+              "        vstore2(qr, p, oq);\n"
+              "        vstore2(convert_half2(kr * scale_k), p, ok);\n"
+              "        vstore2(convert_half2(vload2(p, v) * scale_v), p, ov);\n"
+              "    }\n"
+              "}\n",
+              encoding="utf-8",
+          )
+
           # 4) ggml-opencl patches: runtime dlsym clCreateBufferWithProperties (067), GPU screen yield & MM/FA split (080), Adreno sub-buffer view_offs (085)
           ocl_cpp = sd_root / "ggml/src/ggml-opencl/ggml-opencl.cpp"
           if not ocl_cpp.is_file():
@@ -1147,15 +1347,274 @@ jobs:
                   1,
               )
 
-          # OpenCL GPU time-sliced screen-yield & matmul/attention dispatch splitting (dit/080 optimized: avoids 3,000x per-node clFinish stalls)
+          # OpenCL QKV preprocess fusion (dit/081) + GPU time-sliced screen-yield & matmul/attention dispatch splitting (dit/080)
+          qkv_buf_anchor = "    ggml_cl_buffer prealloc_splitk_partial;"
+          qkv_kern_anchor = "    cl_kernel kernel_adreno_xmem_store_dst_f32;"
+          qkv_compile_anchor = "        xmem_attn.compiled = true;\n        GGML_LOG_CONT(\".\");\n    }\n#endif // GGML_OPENCL_USE_ADRENO_KERNELS"
+          qkv_op_anchor = "static void ggml_opencl_op_rms_norm_fused(ggml_backend_t backend, ggml_tensor * rms_norm_tensor, ggml_tensor * mul_tensor) {"
+          if "kernel_fused_qknorm_rope_f32" not in osrc:
+              if (
+                  qkv_buf_anchor not in osrc
+                  or qkv_kern_anchor not in osrc
+                  or qkv_compile_anchor not in osrc
+                  or qkv_op_anchor not in osrc
+              ):
+                  raise RuntimeError("Missing Adreno QKV fusion anchors in ggml-opencl.cpp")
+              osrc = osrc.replace(
+                  qkv_buf_anchor,
+                  "    ggml_cl_buffer prealloc_fused_qkv;\n" + qkv_buf_anchor,
+                  1,
+              )
+              osrc = osrc.replace(
+                  qkv_kern_anchor,
+                  qkv_kern_anchor + "\n    cl_kernel kernel_fused_qknorm_rope_f32 = nullptr;",
+                  1,
+              )
+              osrc = osrc.replace(
+                  qkv_compile_anchor,
+                  qkv_compile_anchor + "\n\n"
+                  "#ifdef GGML_OPENCL_USE_ADRENO_KERNELS\n"
+                  "    if (backend_ctx->gpu_family == GPU_FAMILY::ADRENO) {\n"
+                  "#ifdef GGML_OPENCL_EMBED_KERNELS\n"
+                  "        const std::string kernel_src {\n"
+                  "            #include \"fused_qknorm_rope.cl.h\"\n"
+                  "        };\n"
+                  "#else\n"
+                  "        const std::string kernel_src = read_file(\"fused_qknorm_rope.cl\");\n"
+                  "#endif\n"
+                  "        cl_program program = build_program_from_source(backend_ctx, kernel_src.c_str(), compile_opts);\n"
+                  "        CL_CHECK((backend_ctx->kernel_fused_qknorm_rope_f32 =\n"
+                  "            clCreateKernel(program, \"kernel_fused_qknorm_rope_f32\", &err), err));\n"
+                  "        CL_CHECK(clReleaseProgram(program));\n"
+                  "        GGML_LOG_CONT(\".\");\n"
+                  "    }\n"
+                  "#endif // GGML_OPENCL_USE_ADRENO_KERNELS",
+                  1,
+              )
+              qkv_op_impl = (
+                  "static void ggml_opencl_op_qkv_preprocess(ggml_backend_t backend, const ggml_opencl_qkv_preprocess & m) {\n"
+                  "    auto * ctx = (ggml_backend_opencl_context *) backend->context;\n"
+                  "    cl_kernel kernel = ctx->kernel_fused_qknorm_rope_f32;\n"
+                  "    size_t bytes = 0;\n"
+                  "    for (int j = 0; j < 3; ++j) { bytes += GGML_PAD(ggml_nbytes(m.attn->src[j]), 128); }\n"
+                  "    ctx->prealloc_fused_qkv.allocate(ctx->context, bytes);\n"
+                  "    ggml_tensor attn = *m.attn;\n"
+                  "    ggml_tensor qkv[3];\n"
+                  "    ggml_tensor_extra_cl extra[3] = {};\n"
+                  "    size_t offset = 0;\n"
+                  "    for (int j = 0; j < 3; ++j) {\n"
+                  "        qkv[j] = *m.attn->src[j];\n"
+                  "        extra[j].data_device = ctx->prealloc_fused_qkv.buffer;\n"
+                  "        extra[j].offset = offset;\n"
+                  "        extra[j].actual_size = ctx->prealloc_fused_qkv.size;\n"
+                  "        qkv[j].extra = &extra[j];\n"
+                  "        qkv[j].view_src = nullptr;\n"
+                  "        qkv[j].view_offs = 0;\n"
+                  "        attn.src[j] = &qkv[j];\n"
+                  "        offset += GGML_PAD(ggml_nbytes(&qkv[j]), 128);\n"
+                  "    }\n"
+                  "    int token_offset = 0;\n"
+                  "    for (int s = 0; s < m.n_streams; ++s) {\n"
+                  "        const auto & src = m.src[s];\n"
+                  "        int arg = 0;\n"
+                  "        auto tensor_arg = [&](const ggml_tensor * t) {\n"
+                  "            auto * e = (ggml_tensor_extra_cl *) t->extra;\n"
+                  "            const cl_ulong off = e->offset + t->view_offs;\n"
+                  "            CL_CHECK(clSetKernelArg(kernel, arg++, sizeof(cl_mem), &e->data_device));\n"
+                  "            CL_CHECK(clSetKernelArg(kernel, arg++, sizeof(cl_ulong), &off));\n"
+                  "        };\n"
+                  "        auto * extra0 = (ggml_tensor_extra_cl *) src[0]->extra;\n"
+                  "        CL_CHECK(clSetKernelArg(kernel, arg++, sizeof(cl_mem), &extra0->data_device));\n"
+                  "        cl_ulong4 offsets = {};\n"
+                  "        cl_ulong4 strides = {};\n"
+                  "        for (int j = 0; j < 3; ++j) {\n"
+                  "            auto * e = (ggml_tensor_extra_cl *) src[j]->extra;\n"
+                  "            GGML_ASSERT(e->data_device == extra0->data_device);\n"
+                  "            offsets.s[j] = e->offset + src[j]->view_offs;\n"
+                  "        }\n"
+                  "        for (int j = 0; j < 4; ++j) { strides.s[j] = src[0]->nb[j]; }\n"
+                  "        CL_CHECK(clSetKernelArg(kernel, arg++, sizeof(offsets), &offsets));\n"
+                  "        CL_CHECK(clSetKernelArg(kernel, arg++, sizeof(strides), &strides));\n"
+                  "        tensor_arg(m.weight[s][0]);\n"
+                  "        tensor_arg(m.weight[s][1]);\n"
+                  "        tensor_arg(m.pe);\n"
+                  "        const cl_ulong pe_stride = m.pe->nb[3];\n"
+                  "        CL_CHECK(clSetKernelArg(kernel, arg++, sizeof(pe_stride), &pe_stride));\n"
+                  "        for (const auto & dst : qkv) { tensor_arg(&dst); }\n"
+                  "        const int dims[] = {(int) src[0]->ne[0], (int) src[0]->ne[1], (int) src[0]->ne[2], (int) qkv[0].ne[1], token_offset};\n"
+                  "        for (const int & dim : dims) { CL_CHECK(clSetKernelArg(kernel, arg++, sizeof(dim), &dim)); }\n"
+                  "        const float params[] = {m.eps[s][0], m.eps[s][1], m.scale[0], m.scale[1]};\n"
+                  "        for (const float & val : params) { CL_CHECK(clSetKernelArg(kernel, arg++, sizeof(val), &val)); }\n"
+                  "        size_t gws[] = {(size_t) dims[1] * 64, (size_t) dims[2] * (size_t) src[0]->ne[3]};\n"
+                  "        size_t lws[] = {64, 1};\n"
+                  "        ctx->enqueue_ndrange_kernel(kernel, 2, gws, lws, m.attn->src[0]);\n"
+                  "        token_offset += dims[2];\n"
+                  "    }\n"
+                  "    const bool ok = ggml_cl_compute_forward(backend, &attn);\n"
+                  "    GGML_ASSERT(ok);\n"
+                  "}\n\n"
+              )
+              osrc = osrc.replace(qkv_op_anchor, qkv_op_impl + qkv_op_anchor, 1)
+
           gc_sig = "static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {\n    ggml_backend_opencl_context *backend_ctx = (ggml_backend_opencl_context *)backend->context;"
           gc_loop_hook = "        if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {\n            continue;\n        }"
           if "GGML_OPENCL_YIELD_EVERY" not in osrc:
               if gc_sig not in osrc or gc_loop_hook not in osrc:
                   raise RuntimeError("Missing ggml_backend_opencl_graph_compute anchors in ggml-opencl.cpp")
+              qkv_match_helpers = (
+                  "struct ggml_opencl_qkv_preprocess {\n"
+                  "    const ggml_tensor * src[2][3] = {};\n"
+                  "    const ggml_tensor * weight[2][2] = {};\n"
+                  "    const ggml_tensor * pe = nullptr;\n"
+                  "    const ggml_tensor * attn = nullptr;\n"
+                  "    float eps[2][2] = {};\n"
+                  "    float scale[2] = {1.0f, 1.0f};\n"
+                  "    int n_streams = 1;\n"
+                  "    std::vector<int> nodes;\n"
+                  "};\n\n"
+                  "static void ggml_opencl_op_qkv_preprocess(ggml_backend_t backend, const ggml_opencl_qkv_preprocess & m);\n\n"
+                  "static const ggml_tensor * ggml_opencl_match_qkv_rope(const ggml_tensor * out, const ggml_tensor * & pe,\n"
+                  "                                                       std::vector<const ggml_tensor *> & nodes) {\n"
+                  "    if (out->op != GGML_OP_RESHAPE || out->src[0]->op != GGML_OP_ADD || out->ne[0] % 2 != 0) { return nullptr; }\n"
+                  "    const auto * add = out->src[0];\n"
+                  "    const int64_t d = out->ne[0], l = out->ne[1], heads = out->ne[2] * out->ne[3];\n"
+                  "    const int64_t rotated_shape[] = {2, d / 2, l, heads}, pe_shape[] = {2, 2, d / 2, l};\n"
+                  "    const int32_t split_axes[] = {3, 0, 1, 2}, head_axes[] = {0, 2, 1, 3};\n"
+                  "    if (memcmp(add->ne, rotated_shape, sizeof(rotated_shape)) != 0) { return nullptr; }\n"
+                  "    nodes.insert(nodes.end(), {out, add});\n"
+                  "    const ggml_tensor * packed = nullptr, * coeffs = nullptr;\n"
+                  "    for (int b = 0; b < 2; ++b) {\n"
+                  "        const auto * t = add->src[b];\n"
+                  "        const ggml_tensor * x[4];\n"
+                  "        int j = 0;\n"
+                  "        for (ggml_op op : {GGML_OP_MUL, GGML_OP_REPEAT, GGML_OP_RESHAPE, GGML_OP_VIEW}) {\n"
+                  "            if (!t || t->op != op) { return nullptr; }\n"
+                  "            x[j++] = t;\n"
+                  "            nodes.push_back(t);\n"
+                  "            t = t->src[0];\n"
+                  "        }\n"
+                  "        const auto * p = x[0]->src[1];\n"
+                  "        if (!t || (packed && packed != t) || p->op != GGML_OP_VIEW ||\n"
+                  "            (coeffs && coeffs != p->src[0])) { return nullptr; }\n"
+                  "        packed = t;\n"
+                  "        coeffs = p->src[0];\n"
+                  "        nodes.push_back(p);\n"
+                  "        if (x[2]->ne[0] != 1 || !ggml_is_contiguous(x[3]) || !ggml_is_contiguous(p) || p->ne[3] != 1 ||\n"
+                  "            ggml_nelements(x[3]) * 2 != ggml_nelements(packed) || ggml_nelements(p) * 2 != ggml_nelements(coeffs) ||\n"
+                  "            x[3]->view_offs != b * ggml_nbytes(packed) / 2 || p->view_offs != b * ggml_nbytes(coeffs) / 2) { return nullptr; }\n"
+                  "    }\n"
+                  "    const ggml_tensor * x[5];\n"
+                  "    const auto * t = packed;\n"
+                  "    int j = 0;\n"
+                  "    for (ggml_op op : {GGML_OP_CONT, GGML_OP_PERMUTE, GGML_OP_RESHAPE, GGML_OP_CONT, GGML_OP_PERMUTE}) {\n"
+                  "        if (!t || t->op != op) { return nullptr; }\n"
+                  "        x[j++] = t;\n"
+                  "        nodes.push_back(t);\n"
+                  "        t = t->src[0];\n"
+                  "    }\n"
+                  "    if (!t || t->type != GGML_TYPE_F32 || t->ne[0] != d || t->ne[2] != l || t->ne[1] * t->ne[3] != heads ||\n"
+                  "        !ggml_are_same_shape(x[2], add) || memcmp(x[1]->op_params, split_axes, sizeof(split_axes)) != 0 ||\n"
+                  "        memcmp(x[4]->op_params, head_axes, sizeof(head_axes)) != 0) { return nullptr; }\n"
+                  "    if (coeffs->op != GGML_OP_CONT || coeffs->src[0]->op != GGML_OP_PERMUTE ||\n"
+                  "        memcmp(coeffs->src[0]->op_params, split_axes, sizeof(split_axes)) != 0) { return nullptr; }\n"
+                  "    const auto * p = coeffs->src[0]->src[0];\n"
+                  "    if (p->type != GGML_TYPE_F32 || !ggml_is_contiguous(p) || (pe && pe != p) ||\n"
+                  "        memcmp(p->ne, pe_shape, sizeof(pe_shape)) != 0) { return nullptr; }\n"
+                  "    pe = p;\n"
+                  "    nodes.push_back(coeffs);\n"
+                  "    return t;\n"
+                  "}\n\n"
+                  "static bool ggml_opencl_can_fuse_qkv(const ggml_backend_opencl_context * backend_ctx, const ggml_cgraph * graph, int first, ggml_opencl_qkv_preprocess & m) {\n"
+                  "    auto * begin = graph->nodes + first, * end = graph->nodes + graph->n_nodes;\n"
+                  "    auto * last = std::find_if(begin, end, [](const ggml_tensor * t) { return t->op == GGML_OP_FLASH_ATTN_EXT; });\n"
+                  "    if (last == end) { return false; }\n"
+                  "    const auto * attn = *last;\n"
+                  "    std::vector<const ggml_tensor *> nodes = {attn}, inputs;\n"
+                  "    const ggml_tensor * input[3];\n"
+                  "    const int32_t head_axes[] = {0, 2, 1, 3};\n"
+                  "    for (int j = 0; j < 3; ++j) {\n"
+                  "        const auto * t = attn->src[j];\n"
+                  "        if (t->type != (j == 0 ? GGML_TYPE_F32 : GGML_TYPE_F16) || !ggml_is_contiguous(t) ||\n"
+                  "            (j > 0 && !ggml_are_same_shape(t, attn->src[0]))) { return false; }\n"
+                  "        if (j > 0) {\n"
+                  "            if (t->op != GGML_OP_CPY || t->src[1] != t) { return false; }\n"
+                  "            nodes.push_back(t);\n"
+                  "            t = t->src[0];\n"
+                  "            if (t->op == GGML_OP_SCALE) {\n"
+                  "                if (ggml_get_op_params_f32(t, 1) != 0.0f) { return false; }\n"
+                  "                m.scale[j - 1] = ggml_get_op_params_f32(t, 0);\n"
+                  "                nodes.push_back(t);\n"
+                  "                t = t->src[0];\n"
+                  "            }\n"
+                  "        }\n"
+                  "        if (j < 2) {\n"
+                  "            input[j] = ggml_opencl_match_qkv_rope(t, m.pe, nodes);\n"
+                  "            if (!input[j]) { return false; }\n"
+                  "        } else {\n"
+                  "            for (ggml_op op : {GGML_OP_RESHAPE, GGML_OP_CONT, GGML_OP_PERMUTE}) {\n"
+                  "                if (t->op != op) { return false; }\n"
+                  "                if (op != GGML_OP_PERMUTE || t->src[0]->op == GGML_OP_CONCAT) { nodes.push_back(t); }\n"
+                  "                if (op == GGML_OP_PERMUTE && memcmp(t->op_params, head_axes, sizeof(head_axes)) != 0) { return false; }\n"
+                  "                t = t->src[0];\n"
+                  "            }\n"
+                  "            input[j] = t;\n"
+                  "        }\n"
+                  "    }\n"
+                  "    m.n_streams = input[0]->op == GGML_OP_CONCAT ? 2 : 1;\n"
+                  "    inputs.push_back(m.pe);\n"
+                  "    for (int j = 0; j < 3; ++j) {\n"
+                  "        if (!ggml_are_same_shape(input[0], input[j])) { return false; }\n"
+                  "        if (m.n_streams == 2) {\n"
+                  "            if (input[j]->op != GGML_OP_CONCAT || input[j]->op_params[0] != 2) { return false; }\n"
+                  "            nodes.push_back(input[j]);\n"
+                  "        }\n"
+                  "    }\n"
+                  "    for (int s = 0; s < m.n_streams; ++s) {\n"
+                  "        const auto * v = m.n_streams == 2 ? input[2]->src[s] : input[2];\n"
+                  "        if (v->type != GGML_TYPE_F32 || !v->view_src || !ggml_is_contiguous_rows(v)) { return false; }\n"
+                  "        m.src[s][2] = v;\n"
+                  "        inputs.push_back(v);\n"
+                  "        for (int j = 0; j < 2; ++j) {\n"
+                  "            const auto * mul = m.n_streams == 2 ? input[j]->src[s] : input[j];\n"
+                  "            const auto * norm = mul->src[0];\n"
+                  "            const auto * weight = mul->src[1];\n"
+                  "            auto * ni = std::find(begin, last + 1, norm);\n"
+                  "            if (ni >= last || ni[1] != mul || !ggml_opencl_can_fuse(backend_ctx, graph, ni - graph->nodes, {GGML_OP_RMS_NORM, GGML_OP_MUL}) ||\n"
+                  "                !ggml_is_vector(weight) || weight->ne[0] != norm->ne[0]) { return false; }\n"
+                  "            const auto * src = norm->src[0];\n"
+                  "            if (!ggml_are_same_layout(src, v) || src->view_src != v->view_src) { return false; }\n"
+                  "            m.src[s][j] = src;\n"
+                  "            m.weight[s][j] = weight;\n"
+                  "            m.eps[s][j] = ggml_get_op_params_f32(norm, 0);\n"
+                  "            nodes.insert(nodes.end(), {norm, mul});\n"
+                  "            inputs.insert(inputs.end(), {src, weight});\n"
+                  "        }\n"
+                  "    }\n"
+                  "    std::vector<ggml_op> ops;\n"
+                  "    for (auto * it = begin; it <= last; ++it) {\n"
+                  "        const auto * t = *it;\n"
+                  "        if (std::find(nodes.begin(), nodes.end(), t) != nodes.end()) {\n"
+                  "            m.nodes.push_back(it - graph->nodes);\n"
+                  "            ops.push_back(t->op);\n"
+                  "        } else if (!ggml_op_is_empty(t->op)) {\n"
+                  "            for (const auto * src : inputs) {\n"
+                  "                auto * producer = std::find(begin, last + 1, src);\n"
+                  "                if ((producer < it || producer == last + 1) && ggml_cl_tensors_overlap(t, src)) { return false; }\n"
+                  "            }\n"
+                  "        }\n"
+                  "    }\n"
+                  "    const int output = last - graph->nodes;\n"
+                  "    if (m.nodes.empty() || m.nodes.front() != first ||\n"
+                  "        !std::all_of(nodes.begin(), nodes.end(), [&](const ggml_tensor * t) { return std::find(begin, last + 1, t) != last + 1; }) ||\n"
+                  "        !ggml_can_fuse_subgraph_ext(graph, m.nodes.data(), m.nodes.size(), ops.data(), &output, 1)) { return false; }\n"
+                  "    m.attn = attn;\n"
+                  "    return true;\n"
+                  "}\n\n"
+              )
               yield_helpers = (
+                  qkv_match_helpers +
                   "static int kora_ocl_yield_every()    { static const int v = [] { const char * e = getenv(\"GGML_OPENCL_YIELD_EVERY\"); return e ? atoi(e) : 0; }(); return v; }\n"
-                  "static int kora_ocl_yield_us()       { static const int v = [] { const char * e = getenv(\"GGML_OPENCL_YIELD_US\"); return e ? atoi(e) : 350; }(); return v; }\n"
+                  "static int kora_ocl_yield_us()       { static const int v = [] { const char * e = getenv(\"GGML_OPENCL_YIELD_US\"); return e ? atoi(e) : 250; }(); return v; }\n"
                   "static int64_t kora_ocl_slice_us()   { static const int64_t v = [] { const char * e = getenv(\"GGML_OPENCL_YIELD_SLICE_US\"); return e ? (int64_t) atoll(e) : 0; }(); return v; }\n"
                   "static int64_t & kora_ocl_last_us()  { static int64_t t = 0; return t; }\n"
                   "static inline int64_t kora_ocl_now_us() {\n"
@@ -1189,7 +1648,30 @@ jobs:
                   "            kora_ocl_yield_now(backend_ctx);\n"
                   "            since_yield = 0;\n"
                   "        }\n"
-                  "        since_yield++;",
+                  "        since_yield++;\n\n"
+                  "        if (!backend_ctx->disable_fusion && backend_ctx->kernel_fused_qknorm_rope_f32 &&\n"
+                  "            node->op == GGML_OP_RMS_NORM && node->src[0]->op == GGML_OP_VIEW) {\n"
+                  "            ggml_opencl_qkv_preprocess qkv;\n"
+                  "            if (ggml_opencl_can_fuse_qkv(backend_ctx, cgraph, i, qkv)) {\n"
+                  "                int first = i;\n"
+                  "                for (int idx : qkv.nodes) {\n"
+                  "                    if (first < idx) {\n"
+                  "                        auto inputs = ggml_graph_view(cgraph, first, idx);\n"
+                  "                        const auto status = ggml_backend_opencl_graph_compute(backend, &inputs);\n"
+                  "                        if (status != GGML_STATUS_SUCCESS) { return status; }\n"
+                  "                    }\n"
+                  "                    first = idx + 1;\n"
+                  "                }\n"
+                  "                ggml_opencl_op_qkv_preprocess(backend, qkv);\n"
+                  "                static bool kora_qkv_said = false;\n"
+                  "                if (!kora_qkv_said) {\n"
+                  "                    kora_qkv_said = true;\n"
+                  "                    GGML_LOG_INFO(\"ggml_opencl: QKV preprocess fused (PR #28446)\\n\");\n"
+                  "                }\n"
+                  "                i = qkv.nodes.back();\n"
+                  "                continue;\n"
+                  "            }\n"
+                  "        }",
                   1,
               )
 

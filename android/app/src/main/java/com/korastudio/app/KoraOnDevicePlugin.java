@@ -262,6 +262,14 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile int sdLastAttemptRawExit = Integer.MIN_VALUE;
     private volatile boolean sdLastAttemptWasAlive = false;
     private volatile String sdLastCrashReason = "";
+    private volatile long sdAvailRamMb = 0L;
+    private volatile long sdTotalRamMb = 0L;
+    private volatile long sdStageTeMs = 0L;
+    private volatile long sdStageDitMs = 0L;
+    private volatile int sdStageDitSteps = 0;
+    private volatile long sdStageVaeMs = 0L;
+    private volatile boolean sdTimingCycleDone = false;
+    private volatile String sdLastTimingSummary = "";
     private final Deque<String> sdLogRing = new ArrayDeque<>();
     private final Deque<String> sdProcessRawLines = new ArrayDeque<>();
     private volatile String localSdApiToken = "";
@@ -4526,6 +4534,9 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("modelName", sdLoadedModel != null ? sdLoadedModel : "");
         ret.put("loadedComponents", sdLoadedComponentsSummary != null ? sdLoadedComponentsSummary : "");
         ret.put("stage", alive ? sdCurrentStage : (crashReason != null && !crashReason.isEmpty() ? "error" : "idle"));
+        ret.put("timingSummary", sdLastTimingSummary != null ? sdLastTimingSummary : "");
+        ret.put("availRamMb", sdAvailRamMb);
+        ret.put("totalRamMb", sdTotalRamMb);
         ret.put("lastLog", sdLastLogLine != null ? sdLastLogLine : "");
         ret.put("logTail", getSdLogTail());
         call.resolve(ret);
@@ -4747,6 +4758,10 @@ public class KoraOnDevicePlugin extends Plugin {
                             if (llamaProcess != null || liteRtEngine != null || aiCoreBridge.isLoaded()) {
                                 ensureAllLocalEnginesUnloadedInternal("startSdServer.reuse", false, true, null, true);
                             }
+                            MemoryStats reuseMem = readRealMemoryStats();
+                            long reuseAvailBytes = reuseMem.kernelAvailBytes > 0L ? reuseMem.kernelAvailBytes : reuseMem.availBytes;
+                            sdAvailRamMb = reuseAvailBytes > 0L ? (reuseAvailBytes / (1024L * 1024L)) : sdAvailRamMb;
+                            sdTotalRamMb = reuseMem.totalBytes > 0L ? (reuseMem.totalBytes / (1024L * 1024L)) : sdTotalRamMb;
                             JSObject reusedRet = new JSObject();
                             reusedRet.put("ok", true);
                             reusedRet.put("reused", true);
@@ -4756,6 +4771,8 @@ public class KoraOnDevicePlugin extends Plugin {
                             reusedRet.put("backend", sdActiveBackend);
                             reusedRet.put("fallbackReason", sdFallbackReason);
                             reusedRet.put("diagSummary", sdDiagnosticSummary);
+                            reusedRet.put("availRamMb", sdAvailRamMb);
+                            reusedRet.put("totalRamMb", sdTotalRamMb);
                             reusedRet.put("modelName", sdLoadedModel);
                             reusedRet.put("loraModelDir", effLoraDir);
                             reusedRet.put("convertedModelPath", convertedModelPath);
@@ -4888,6 +4905,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("backend", sdActiveBackend);
                     ret.put("fallbackReason", sdFallbackReason);
                     ret.put("diagSummary", sdDiagnosticSummary);
+                    ret.put("availRamMb", sdAvailRamMb);
+                    ret.put("totalRamMb", sdTotalRamMb);
                     ret.put("modelName", sdLoadedModel);
                     ret.put("loraModelDir", effLoraDir);
                     ret.put("convertedModelPath", convertedModelPath);
@@ -4959,6 +4978,12 @@ public class KoraOnDevicePlugin extends Plugin {
         sdLastAttemptRawExit = Integer.MIN_VALUE;
         sdLastAttemptWasAlive = false;
         sdLastCrashReason = "";
+        sdStageTeMs = 0L;
+        sdStageDitMs = 0L;
+        sdStageDitSteps = 0;
+        sdStageVaeMs = 0L;
+        sdTimingCycleDone = false;
+        sdLastTimingSummary = "";
         sdVulkanCompatLevel = effCompat;
         sdVulkanSafeActive = isSafeOrCompat;
         synchronized (sdLogRing) {
@@ -5103,16 +5128,21 @@ public class KoraOnDevicePlugin extends Plugin {
         MemoryStats memStats = readRealMemoryStats();
         // Use raw /proc/meminfo MemAvailable (kernelAvailBytes) rather than Android's conservative availMem threshold
         final long rawMemAvailBytes = memStats.kernelAvailBytes > 0L ? memStats.kernelAvailBytes : memStats.availBytes;
+        sdAvailRamMb = rawMemAvailBytes > 0L ? (rawMemAvailBytes / (1024L * 1024L)) : 0L;
+        sdTotalRamMb = memStats.totalBytes > 0L ? (memStats.totalBytes / (1024L * 1024L)) : 0L;
         double availGiB = rawMemAvailBytes / (1024.0 * 1024.0 * 1024.0);
         double totalGiB = memStats.totalBytes / (1024.0 * 1024.0 * 1024.0);
         final boolean isMobileRamLimited = totalWeightBytes > 1_500_000_000L || (totalGiB > 0.0 && totalGiB <= 16.5);
         final long primaryDitBytes = activePrimaryWeightBytes > 0L ? activePrimaryWeightBytes : maxComponentWeightBytes;
-        // Keep DiT weights 100% resident in RAM/GPU whenever MemAvailable covers DiT + ~1.55 GB working set
-        // (guarantees 5 GB+ MemAvailable phones never fall into all=disk per-step disk thrashing; TE & VAE stream once via mmap)
+        final long vaeWeightBytes = fileLengthOrZero(vaePath);
+        // Keep DiT weights 100% resident in RAM/GPU whenever MemAvailable covers DiT + ~1.55 GB working set;
+        // keep ~250-335 MB VAE resident in RAM too (te=disk only, matching Nightmare) when free RAM covers DiT + VAE + 1.35 GB.
         final long residentFloorBytes = 1_550_000_000L;
         final boolean ditFitsResident = !isSafeOrCompat
             && primaryDitBytes > 0L
             && (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (primaryDitBytes + residentFloorBytes));
+        final boolean vaeFitsResident = ditFitsResident
+            && (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (primaryDitBytes + vaeWeightBytes + 1_350_000_000L));
 
         List<String> compParts = new ArrayList<>();
         if (!checkpointPath.isEmpty()) compParts.add("model=" + new File(checkpointPath).getName());
@@ -5138,24 +5168,26 @@ public class KoraOnDevicePlugin extends Plugin {
         if (useMmap) {
             cmd.add("--mmap");
         }
-        if (!"off".equalsIgnoreCase(vaeTiling)) {
+        if ("on".equalsIgnoreCase(vaeTiling)) {
             cmd.add("--vae-tiling");
+            cmd.add("--vae-tile-size");
+            cmd.add("512x512");
         }
 
         final boolean useParamsEviction = !"off".equalsIgnoreCase(offloadParamsToCpu);
         final String paramsBackendArg = useParamsEviction
-            ? (ditFitsResident ? "te=disk,vae=disk" : "all=disk")
+            ? (ditFitsResident ? (vaeFitsResident ? "te=disk" : "te=disk,vae=disk") : "all=disk")
             : "resident";
         if (useParamsEviction) {
             cmd.add("--params-backend");
             cmd.add(paramsBackendArg);
         }
 
-        // Pre-merge LoRA weights ("merge") whenever DiT stays resident so quantized GGUF DiTs never fall back to
-        // sd.cpp's 5-10x slower "forward" runtime LoRA mode; use "auto" only when DiT streams per step from disk.
+        // Match Nightmare on OpenCL: "auto" merges F16/F32 weights and executes Q4_0/quantized LoRAs via GPUOpenCL
+        // low-rank forward adapter without OpenCL CPY(F32->Q4_0) crashes or 4-bit requantization precision loss.
         String normLoraApplyMode = normalizeSdLoraApplyModeArg(loraApplyMode);
         if (normLoraApplyMode.isEmpty()) {
-            normLoraApplyMode = (!useParamsEviction || !"all=disk".equals(paramsBackendArg)) ? "merge" : "auto";
+            normLoraApplyMode = (useOpenCl || (useParamsEviction && "all=disk".equals(paramsBackendArg))) ? "auto" : "merge";
         }
         cmd.add("--lora-apply-mode");
         cmd.add(normLoraApplyMode);
@@ -5351,12 +5383,13 @@ public class KoraOnDevicePlugin extends Plugin {
 
             boolean ultraFlagshipAdreno = isUltraFlagshipAdrenoGpu();
             boolean flagshipAdreno = ultraFlagshipAdreno || isFlagshipAdrenoGpu(totalGiB);
-            String yieldSliceUs = ultraFlagshipAdreno ? "12000" : "10000";
+            String yieldSliceUs = ultraFlagshipAdreno ? "16000" : "10000";
+            String yieldUs = ultraFlagshipAdreno ? "250" : "350";
             String faSplitHeads = ultraFlagshipAdreno ? "8" : "4";
             // Time-sliced screen yield: keeps 60/120Hz Android UI smooth without 3,000x per-node clFinish stalls
             sdEnv.put("GGML_OPENCL_YIELD_EVERY", "1");
             sdEnv.put("GGML_OPENCL_YIELD_SLICE_US", yieldSliceUs);
-            sdEnv.put("GGML_OPENCL_YIELD_US", "350");
+            sdEnv.put("GGML_OPENCL_YIELD_US", yieldUs);
             sdEnv.put("GGML_OPENCL_FA_SPLIT_HEADS", faSplitHeads);
 
             // Enable hardware-gated Dense DP4A GEMM across all quantized GGUF formats (ggml verifies has_integer_dot)
@@ -5372,14 +5405,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 || modelHintLower.contains("z_image")
                 || modelHintLower.contains("zimage")
                 || modelHintLower.contains("nitrofusion");
-            String mmMaxGflop = ultraFlagshipAdreno ? "24" : (flagshipAdreno ? "16" : "12");
-            String faSplitQ = flagshipAdreno ? "1024" : "512";
+            String mmMaxGflop = ultraFlagshipAdreno ? "36" : (flagshipAdreno ? "20" : "12");
+            String faSplitQ = ultraFlagshipAdreno ? "2048" : (flagshipAdreno ? "1024" : "512");
             String xmemSdpa = (!isZImage && isAdrenoXmemSdpaSafeSoc()) ? "1" : "0";
             sdEnv.put("GGML_OPENCL_MM_MAX_GFLOP", mmMaxGflop);
             sdEnv.put("GGML_OPENCL_FA_SPLIT_Q", faSplitQ);
             sdEnv.put("GGML_OPENCL_XMEM_SDPA", xmemSdpa);
             String tierTag = ultraFlagshipAdreno ? "ultra" : (flagshipAdreno ? "flagship" : "std");
-            oclTuningDiag = " | ocl(" + tierTag + ",mm=" + mmMaxGflop + "G,faQ=" + faSplitQ + ",faH=" + faSplitHeads + ",dp4a=1,xmem=" + xmemSdpa + ")";
+            oclTuningDiag = " | ocl(" + tierTag + ",mm=" + mmMaxGflop + "G,faQ=" + faSplitQ + ",faH=" + faSplitHeads + ",dp4a=1,xmem=" + xmemSdpa + ",qkvFuse=1)";
         } else {
             sdEnv.put("KORA_OPENCL_DISABLE", "1");
             if (!useCpuOnly) {
@@ -5597,6 +5630,12 @@ public class KoraOnDevicePlugin extends Plugin {
         sdLastLogLine = "";
         sdLastExitCode = -1;
         sdLastCrashReason = "";
+        sdStageTeMs = 0L;
+        sdStageDitMs = 0L;
+        sdStageDitSteps = 0;
+        sdStageVaeMs = 0L;
+        sdTimingCycleDone = false;
+        sdLastTimingSummary = "";
         synchronized (sdLogRing) {
             sdLogRing.clear();
         }
@@ -5680,6 +5719,61 @@ public class KoraOnDevicePlugin extends Plugin {
                 sdActiveBackend = "CPU";
             }
 
+            int stageMarkerIdx = line.indexOf("[KORA-STAGE]");
+            if (stageMarkerIdx >= 0) {
+                long teVal = parseKoraStageMetricLong(line, "te_ms=");
+                if (teVal >= 0L) {
+                    if (sdTimingCycleDone) {
+                        sdStageTeMs = 0L;
+                        sdStageDitMs = 0L;
+                        sdStageDitSteps = 0;
+                        sdStageVaeMs = 0L;
+                        sdTimingCycleDone = false;
+                        sdLastTimingSummary = "";
+                    }
+                    sdStageTeMs += teVal;
+                }
+                long ditVal = parseKoraStageMetricLong(line, "dit_ms=");
+                if (ditVal >= 0L) {
+                    if (sdTimingCycleDone) {
+                        sdStageTeMs = 0L;
+                        sdStageDitMs = 0L;
+                        sdStageDitSteps = 0;
+                        sdStageVaeMs = 0L;
+                        sdTimingCycleDone = false;
+                        sdLastTimingSummary = "";
+                    }
+                    sdStageDitMs += ditVal;
+                    long stepsVal = parseKoraStageMetricLong(line, "steps=");
+                    if (stepsVal > 0L) {
+                        sdStageDitSteps += (int) stepsVal;
+                    }
+                }
+                long vaeVal = parseKoraStageMetricLong(line, "vae_ms=");
+                if (vaeVal >= 0L) {
+                    sdStageVaeMs += vaeVal;
+                    sdTimingCycleDone = true;
+                    double teSec = sdStageTeMs / 1000.0;
+                    double ditSec = sdStageDitMs / 1000.0;
+                    double vaeSec = sdStageVaeMs / 1000.0;
+                    int effSteps = Math.max(1, sdStageDitSteps);
+                    double secPerStep = ditSec / effSteps;
+                    String summary = String.format(
+                        Locale.US,
+                        "TE(인코딩) %.1fs · DiT(샘플링) %.1fs (%.1fs/step) · VAE(디코딩) %.1fs",
+                        teSec,
+                        ditSec,
+                        secPerStep,
+                        vaeSec
+                    );
+                    sdLastTimingSummary = summary;
+                    synchronized (sdLogRing) {
+                        if (sdLogRing.size() >= 100) sdLogRing.removeFirst();
+                        sdLogRing.addLast("[KORA-SD-TIME] " + summary);
+                    }
+                }
+            }
+
             if (lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("backend 'gpuopencl' was not found")) {
                 sdCurrentStage = "error";
                 sdOpenClRuntimeFailed = true;
@@ -5710,6 +5804,28 @@ public class KoraOnDevicePlugin extends Plugin {
         synchronized (sdProcessRawLines) {
             if (sdProcessRawLines.size() >= 80) sdProcessRawLines.removeFirst();
             sdProcessRawLines.addLast(line);
+        }
+    }
+
+    private static long parseKoraStageMetricLong(String line, String key) {
+        if (line == null || key == null) return -1L;
+        int idx = line.indexOf(key);
+        if (idx < 0) return -1L;
+        int start = idx + key.length();
+        int end = start;
+        while (end < line.length()) {
+            char c = line.charAt(end);
+            if (c >= '0' && c <= '9') {
+                end++;
+            } else {
+                break;
+            }
+        }
+        if (end <= start) return -1L;
+        try {
+            return Long.parseLong(line.substring(start, end));
+        } catch (NumberFormatException ignored) {
+            return -1L;
         }
     }
 

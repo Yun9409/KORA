@@ -249,7 +249,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [resultImageUrl, setResultImageUrl] = useState<string>('');
   const [resultSeed, setResultSeed] = useState<number | null>(null);
   const [resultModelName, setResultModelName] = useState<string>('');
+  const [resultTimingSummary, setResultTimingSummary] = useState<string>('');
   const abortControllerRef = useRef<AbortController | null>(null);
+  const generatingLockRef = useRef(false);
+  const cancellingLockRef = useRef(false);
 
   const loadGallery = useCallback(async () => {
     try {
@@ -567,8 +570,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   };
 
   const handleGenerate = async () => {
-    if (generating) {
-      abortControllerRef.current?.abort();
+    if (generatingLockRef.current || generating) {
+      if (!cancellingLockRef.current) {
+        cancellingLockRef.current = true;
+        abortControllerRef.current?.abort();
+      }
       return;
     }
     const rawPositive = safePositivePrompt.trim();
@@ -577,7 +583,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       return;
     }
 
+    generatingLockRef.current = true;
+    cancellingLockRef.current = false;
     setGenError(null);
+    setResultTimingSummary('');
     setGenerating(true);
     setGenProgress({
       step: 0,
@@ -654,6 +663,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       setResultImageUrl(res.dataUrl);
       setResultSeed(res.seed);
       setResultModelName(selectedModel?.name || res.model);
+      if (res.timingSummary) {
+        setResultTimingSummary(res.timingSummary);
+      }
 
       const dims = await probeImageDimensions(res.dataUrl);
       await saveGalleryImageToIdb(
@@ -695,6 +707,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
+      generatingLockRef.current = false;
+      cancellingLockRef.current = false;
       setGenerating(false);
       refreshNativeSdState();
     }
@@ -3186,6 +3200,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   </p>
                 </div>
               </button>
+            )}
+
+            {!livePreviewUrl && resultImageUrl && resultTimingSummary && (
+              <div className="rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/70 dark:border-white/[0.08] px-3 py-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-200">
+                ⏱ {resultTimingSummary}
+              </div>
             )}
 
             {!livePreviewUrl && resultImageUrl && (
