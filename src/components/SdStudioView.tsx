@@ -8,6 +8,7 @@ import {
   Dices,
   Eye,
   FolderOpen,
+  GripVertical,
   Image as ImageIcon,
   Images,
   Layers,
@@ -95,6 +96,7 @@ import { SdModelConfigModal } from './SdModelConfigModal';
 import { SdModelPickerSheet } from './SdModelPickerSheet';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { ViewportComboInput } from './ViewportDropdown';
+import { useLongPressReorder } from '../utils/useLongPressReorder';
 
 interface SdStudioViewProps {
   settings: EngineSettings;
@@ -486,6 +488,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     },
     [onUpdateSettings, studio.models]
   );
+
+  const studioLoraDrag = useLongPressReorder(settings.activeLoras || [], updateActiveLoras);
 
   const handleAddLora = (nameOrPath: string, weightVal?: number, explicitPath?: string) => {
     const clean = nameOrPath.trim();
@@ -1420,7 +1424,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               <div className="px-4 pb-4 pt-2 space-y-2.5 border-t border-slate-200/60 dark:border-white/[0.06]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    보관 목록 영구 고정 · ON/OFF 토글 · `-15 ~ +15` 이상 자유 입력
+                    보관 목록 영구 고정 · ON/OFF 토글 · `-15 ~ +15` 이상 자유 입력 · 길게 눌러 순서 변경
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
@@ -1450,71 +1454,77 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
                 {loraPickerOpen && (
                   <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 space-y-2 border border-[#3B9EFF]/35">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <ViewportComboInput
-                        value={newLoraInput}
-                        onChange={(val) => {
-                          setNewLoraInput(val);
-                          setNewLoraFilePath(val);
-                        }}
-                        suggestions={[
-                          ...vaultLoraSuggestions.map((f) => f.path),
-                          ...serverLoras,
-                        ]}
-                        placeholder="LoRA 이름 또는 파일 경로"
-                        ariaLabel="LoRA 이름 또는 파일 경로"
-                        className={`${inputCls} flex-1 min-w-[140px]`}
-                      />
-                      <button
-                        type="button"
-                        disabled={pickingLoraFile}
-                        onClick={() => void handlePickLoraFile()}
-                        className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
-                        title="기기에서 LoRA 파일을 다중 선택해 KORA 비공개 보관함으로 일괄 복사"
-                      >
-                        {pickingLoraFile ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
-                        ) : (
-                          <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                        )}
-                        {pickingLoraFile ? '복사 중…' : '파일 선택 (다중)'}
-                      </button>
-                      <input
-                        type="text"
-                        inputMode="text"
-                        value={newLoraWeightInput}
-                        onChange={(e) => {
-                          const clean = normalizeNumericDraftInput(e.target.value, true);
-                          if (
-                            clean === '' ||
-                            clean === '-' ||
-                            clean === '.' ||
-                            clean === '-.' ||
-                            /^-?\d*\.?\d*$/.test(clean)
-                          ) {
-                            setNewLoraWeightInput(clean);
-                          }
-                        }}
-                        aria-label="새 LoRA 강도"
-                        className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const parsedW = Number(newLoraWeightInput);
-                          handleAddLora(
-                            newLoraInput,
-                            Number.isFinite(parsedW) ? parsedW : 1,
-                            newLoraFilePath || newLoraInput
-                          );
-                          setNewLoraInput('');
-                          setNewLoraFilePath('');
-                          setNewLoraWeightInput('1.0');
-                        }}
-                        className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold"
-                      >
-                        추가
-                      </button>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <ViewportComboInput
+                          value={newLoraInput}
+                          onChange={(val) => {
+                            setNewLoraInput(val);
+                            setNewLoraFilePath(val);
+                          }}
+                          suggestions={[
+                            ...vaultLoraSuggestions.map((f) => f.path),
+                            ...serverLoras,
+                          ]}
+                          placeholder="LoRA 이름 또는 파일 경로"
+                          ariaLabel="LoRA 이름 또는 파일 경로"
+                          className={`${inputCls} flex-1 min-w-0`}
+                        />
+                        <input
+                          type="text"
+                          inputMode="text"
+                          value={newLoraWeightInput}
+                          onChange={(e) => {
+                            const clean = normalizeNumericDraftInput(e.target.value, true);
+                            if (
+                              clean === '' ||
+                              clean === '-' ||
+                              clean === '.' ||
+                              clean === '-.' ||
+                              /^-?\d*\.?\d*$/.test(clean)
+                            ) {
+                              setNewLoraWeightInput(clean);
+                            }
+                          }}
+                          placeholder="1.0"
+                          aria-label="새 LoRA 강도"
+                          className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          disabled={pickingLoraFile}
+                          onClick={() => void handlePickLoraFile()}
+                          className="kora-btn-glass w-full h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
+                          title="기기에서 LoRA 파일을 다중 선택해 KORA 비공개 보관함으로 일괄 복사"
+                        >
+                          {pickingLoraFile ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                          ) : (
+                            <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                          )}
+                          {pickingLoraFile ? '복사 중…' : '파일 선택 (다중)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsedW = Number(newLoraWeightInput);
+                            handleAddLora(
+                              newLoraInput,
+                              Number.isFinite(parsedW) ? parsedW : 1,
+                              newLoraFilePath || newLoraInput
+                            );
+                            setNewLoraInput('');
+                            setNewLoraFilePath('');
+                            setNewLoraWeightInput('1.0');
+                          }}
+                          className="kora-btn-primary w-full h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          추가
+                        </button>
+                      </div>
                     </div>
                     {(serverLoras.length > 0 || vaultLoraSuggestions.length > 0) && (
                       <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
@@ -1551,135 +1561,160 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   <div className="space-y-2">
                     {(settings.activeLoras || []).map((lora, idx) => {
                       const enabled = lora.enabled !== false;
+                      const isDragging = studioLoraDrag.draggingIndex === idx;
+                      const dropPos = studioLoraDrag.getDropIndicatorPosition(idx);
                       return (
-                        <div
-                          key={lora.id}
-                          className={`rounded-xl p-2.5 space-y-2 border transition-colors ${
-                            enabled
-                              ? 'bg-slate-900/[0.04] dark:bg-white/[0.05] border-pink-500/25'
-                              : 'bg-slate-900/[0.02] dark:bg-white/[0.02] border-slate-200/50 dark:border-white/[0.05] opacity-75'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={enabled}
-                              aria-label={`${lora.name} ON/OFF`}
-                              onClick={() => {
-                                const next = [...(settings.activeLoras || [])];
-                                next[idx] = { ...lora, enabled: !enabled };
-                                updateActiveLoras(next);
-                              }}
-                              className={`w-10 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
-                                enabled ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
-                              }`}
-                            >
-                              <div
-                                className={`w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
-                                  enabled ? 'translate-x-4' : 'translate-x-0'
-                                }`}
+                        <div key={lora.id} className="space-y-1">
+                          {dropPos === 'top' && (
+                            <div className="h-1 rounded-full bg-[#3B9EFF] shadow-[0_0_8px_rgba(59,158,255,0.75)]" />
+                          )}
+                          <div
+                            ref={(el) => studioLoraDrag.registerItemRef(idx, el)}
+                            {...studioLoraDrag.getItemDragProps(idx)}
+                            style={
+                              isDragging
+                                ? {
+                                    transform: `translate3d(0, ${studioLoraDrag.dragOffsetY}px, 0)`,
+                                    transition: 'none',
+                                  }
+                                : undefined
+                            }
+                            className={`rounded-xl p-2.5 space-y-2 border transition-colors ${
+                              isDragging
+                                ? 'relative z-30 scale-[1.02] shadow-xl ring-2 ring-[#3B9EFF]/75 border-[#3B9EFF] bg-white dark:bg-[#1B2230] select-none'
+                                : enabled
+                                  ? 'bg-slate-900/[0.04] dark:bg-white/[0.05] border-pink-500/25'
+                                  : 'bg-slate-900/[0.02] dark:bg-white/[0.02] border-slate-200/50 dark:border-white/[0.05] opacity-75'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <GripVertical
+                                className="w-3.5 h-3.5 text-slate-400 shrink-0 touch-none"
+                                aria-hidden="true"
                               />
-                            </button>
-                            <span
-                              className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold shrink-0 ${
-                                enabled
-                                  ? 'bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
-                                  : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
-                              }`}
-                            >
-                              {enabled ? 'ON' : 'OFF'}
-                            </span>
-                            <span
-                              className={`flex-1 min-w-0 text-xs font-mono truncate ${
-                                enabled
-                                  ? 'text-slate-900 dark:text-white'
-                                  : 'text-slate-400 dark:text-slate-500'
-                              }`}
-                              title={lora.filePath || lora.name}
-                            >
-                              {lora.name}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const nextLoras = (settings.activeLoras || []).filter(
-                                  (_, i) => i !== idx
-                                );
-                                updateActiveLoras(nextLoras);
-                                void cleanupUnusedSdVaultFiles(
-                                  [lora.filePath || lora.name],
-                                  studio.models,
-                                  nextLoras
-                                );
-                              }}
-                              className="text-slate-400 hover:text-rose-500 p-1 shrink-0"
-                              aria-label={`${lora.name} 완전 삭제`}
-                              title="목록에서 제거"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={enabled}
+                                aria-label={`${lora.name} ON/OFF`}
+                                onClick={() => {
+                                  const next = [...(settings.activeLoras || [])];
+                                  next[idx] = { ...lora, enabled: !enabled };
+                                  updateActiveLoras(next);
+                                }}
+                                className={`w-10 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+                                  enabled ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
+                                }`}
+                              >
+                                <div
+                                  className={`w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                                    enabled ? 'translate-x-4' : 'translate-x-0'
+                                  }`}
+                                />
+                              </button>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-mono font-bold shrink-0 ${
+                                  enabled
+                                    ? 'bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                                    : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {enabled ? 'ON' : 'OFF'}
+                              </span>
+                              <span
+                                className={`flex-1 min-w-0 text-xs font-mono truncate ${
+                                  enabled
+                                    ? 'text-slate-900 dark:text-white'
+                                    : 'text-slate-400 dark:text-slate-500'
+                                }`}
+                                title={lora.filePath || lora.name}
+                              >
+                                {lora.name}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextLoras = (settings.activeLoras || []).filter(
+                                    (_, i) => i !== idx
+                                  );
+                                  updateActiveLoras(nextLoras);
+                                  void cleanupUnusedSdVaultFiles(
+                                    [lora.filePath || lora.name],
+                                    studio.models,
+                                    nextLoras
+                                  );
+                                }}
+                                className="text-slate-400 hover:text-rose-500 p-1 shrink-0"
+                                aria-label={`${lora.name} 완전 삭제`}
+                                title="목록에서 제거"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
 
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = [...(settings.activeLoras || [])];
-                                next[idx] = {
-                                  ...lora,
-                                  weight: Number((lora.weight - 0.5).toFixed(2)),
-                                };
-                                updateActiveLoras(next);
-                              }}
-                              className="kora-btn-glass w-7 h-7 rounded-lg flex items-center justify-center text-xs"
-                            >
-                              -
-                            </button>
-                            <input
-                              type="range"
-                              min={-15}
-                              max={15}
-                              step={0.1}
-                              value={Math.min(15, Math.max(-15, lora.weight))}
-                              onChange={(e) => {
-                                const next = [...(settings.activeLoras || [])];
-                                next[idx] = { ...lora, weight: Number(e.target.value) };
-                                updateActiveLoras(next);
-                              }}
-                              className="flex-1 accent-pink-500"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = [...(settings.activeLoras || [])];
-                                next[idx] = {
-                                  ...lora,
-                                  weight: Number((lora.weight + 0.5).toFixed(2)),
-                                };
-                                updateActiveLoras(next);
-                              }}
-                              className="kora-btn-glass w-7 h-7 rounded-lg flex items-center justify-center text-xs"
-                            >
-                              +
-                            </button>
-                            <NumericInput
-                              value={lora.weight}
-                              allowFloat
-                              allowNegative
-                              fallbackOnEmpty={1}
-                              onChange={(v) => {
-                                const next = [...(settings.activeLoras || [])];
-                                next[idx] = {
-                                  ...lora,
-                                  weight: v,
-                                };
-                                updateActiveLoras(next);
-                              }}
-                              className="kora-input w-20 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
-                              ariaLabel={`${lora.name} 강도`}
-                            />
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = [...(settings.activeLoras || [])];
+                                  next[idx] = {
+                                    ...lora,
+                                    weight: Number((lora.weight - 0.5).toFixed(2)),
+                                  };
+                                  updateActiveLoras(next);
+                                }}
+                                className="kora-btn-glass w-7 h-7 rounded-lg flex items-center justify-center text-xs"
+                              >
+                                -
+                              </button>
+                              <input
+                                type="range"
+                                min={-15}
+                                max={15}
+                                step={0.1}
+                                value={Math.min(15, Math.max(-15, lora.weight))}
+                                onChange={(e) => {
+                                  const next = [...(settings.activeLoras || [])];
+                                  next[idx] = { ...lora, weight: Number(e.target.value) };
+                                  updateActiveLoras(next);
+                                }}
+                                className="flex-1 accent-pink-500"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = [...(settings.activeLoras || [])];
+                                  next[idx] = {
+                                    ...lora,
+                                    weight: Number((lora.weight + 0.5).toFixed(2)),
+                                  };
+                                  updateActiveLoras(next);
+                                }}
+                                className="kora-btn-glass w-7 h-7 rounded-lg flex items-center justify-center text-xs"
+                              >
+                                +
+                              </button>
+                              <NumericInput
+                                value={lora.weight}
+                                allowFloat
+                                allowNegative
+                                fallbackOnEmpty={1}
+                                onChange={(v) => {
+                                  const next = [...(settings.activeLoras || [])];
+                                  next[idx] = {
+                                    ...lora,
+                                    weight: v,
+                                  };
+                                  updateActiveLoras(next);
+                                }}
+                                className="kora-input w-20 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
+                                ariaLabel={`${lora.name} 강도`}
+                              />
+                            </div>
                           </div>
+                          {dropPos === 'bottom' && (
+                            <div className="h-1 rounded-full bg-[#3B9EFF] shadow-[0_0_8px_rgba(59,158,255,0.75)]" />
+                          )}
                         </div>
                       );
                     })}

@@ -16,6 +16,7 @@ import {
   EyeOff,
   FolderOpen,
   Globe,
+  GripVertical,
   HardDrive,
   Image as ImageIcon,
   Images,
@@ -98,6 +99,7 @@ import {
   syncSdModelsRegistry,
   type SdCandidateFile,
 } from '../utils/sdStudioHelpers';
+import { useLongPressReorder } from '../utils/useLongPressReorder';
 import { clampLtmTurnInterval, DEFAULT_LTM_SETTINGS } from '../utils/ltmEngine';
 import { getStorageDiagnostics } from '../utils/studioPersistenceIdb';
 import {
@@ -608,6 +610,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const sdStudio = useMemo(
     () => resolveSdStudioSettings(settings.sdStudio),
     [settings.sdStudio]
+  );
+  const sdQuickLoraDrag = useLongPressReorder(
+    settings.activeLoras || [],
+    (nextLoras) => {
+      onUpdateSettings({ activeLoras: nextLoras });
+      syncSdModelsRegistry(sdStudio.models, nextLoras);
+    }
   );
   const selectedSdModel = useMemo(() => getSelectedSdModelConfig(settings), [settings]);
   const sdGalleryLatestByModel = useMemo(
@@ -3402,217 +3411,256 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   {/* LORAS Quick Section */}
                   <div className="rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-slate-900/[0.03] dark:bg-white/[0.03] p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                        LoRA ({(settings.activeLoras || []).filter((l) => l.enabled !== false).length})
-                      </span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          LoRA ({(settings.activeLoras || []).filter((l) => l.enabled !== false).length})
+                        </span>
+                        {(settings.activeLoras || []).length > 1 && (
+                          <span className="text-[10px] text-slate-400 truncate">
+                            길게 눌러 순서 변경
+                          </span>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => setSdLoraOpen((v) => !v)}
-                        className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                        className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0"
                       >
                         <Plus className="w-3 h-3 text-[#3B9EFF]" />
                         LoRA 추가
                       </button>
                     </div>
                     {sdLoraOpen && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                        <input
-                          type="text"
-                          value={sdLoraInput}
-                          onChange={(e) => {
-                            setSdLoraInput(e.target.value);
-                            setSdLoraFilePath(e.target.value);
-                          }}
-                          placeholder="LoRA 파일명 또는 경로"
-                          className={`${numInputClass} flex-1 min-w-[130px]`}
-                        />
-                        <button
-                          type="button"
-                          disabled={sdPickingLora}
-                          onClick={async () => {
-                            if (sdPickingLora) return;
-                            setSdPickingLora(true);
-                            try {
-                              const pickedList = await pickSdFilesWithVaultFallback('loras');
-                              if (!pickedList.length) return;
-                              const parsedW = Number(sdLoraWeight);
-                              const defaultWeight = Number.isFinite(parsedW) ? parsedW : 1;
-                              const existing = [...(settings.activeLoras || [])];
-                              const nextLoras = [...existing];
-                              pickedList.forEach((picked, index) => {
-                                const strippedName = stripModelFileExtension(picked.name);
-                                const existingIdx = nextLoras.findIndex(
-                                  (item) =>
-                                    (item.filePath && item.filePath === picked.path) ||
-                                    item.name === strippedName
+                      <div className="space-y-1.5 pt-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={sdLoraInput}
+                            onChange={(e) => {
+                              setSdLoraInput(e.target.value);
+                              setSdLoraFilePath(e.target.value);
+                            }}
+                            placeholder="LoRA 파일명 또는 경로"
+                            className={`${numInputClass} flex-1 min-w-0`}
+                          />
+                          <input
+                            type="text"
+                            inputMode="text"
+                            value={sdLoraWeight}
+                            onChange={(e) => {
+                              const clean = normalizeNumericDraftInput(e.target.value, true);
+                              if (
+                                clean === '' ||
+                                clean === '-' ||
+                                clean === '.' ||
+                                clean === '-.' ||
+                                /^-?\d*\.?\d*$/.test(clean)
+                              ) {
+                                setSdLoraWeight(clean);
+                              }
+                            }}
+                            placeholder="1.0"
+                            aria-label="새 LoRA 강도"
+                            className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            disabled={sdPickingLora}
+                            onClick={async () => {
+                              if (sdPickingLora) return;
+                              setSdPickingLora(true);
+                              try {
+                                const pickedList = await pickSdFilesWithVaultFallback('loras');
+                                if (!pickedList.length) return;
+                                const parsedW = Number(sdLoraWeight);
+                                const defaultWeight = Number.isFinite(parsedW) ? parsedW : 1;
+                                const existing = [...(settings.activeLoras || [])];
+                                const nextLoras = [...existing];
+                                pickedList.forEach((picked, index) => {
+                                  const strippedName = stripModelFileExtension(picked.name);
+                                  const existingIdx = nextLoras.findIndex(
+                                    (item) =>
+                                      (item.filePath && item.filePath === picked.path) ||
+                                      item.name === strippedName
+                                  );
+                                  if (existingIdx >= 0) {
+                                    nextLoras[existingIdx] = {
+                                      ...nextLoras[existingIdx],
+                                      name: strippedName,
+                                      filePath: picked.path,
+                                      enabled: true,
+                                    };
+                                  } else {
+                                    nextLoras.push({
+                                      id: `sd-lora-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 5)}`,
+                                      name: strippedName,
+                                      filePath: picked.path,
+                                      weight: defaultWeight,
+                                      enabled: true,
+                                    });
+                                  }
+                                });
+                                onUpdateSettings({ activeLoras: nextLoras });
+                                syncSdModelsRegistry(sdStudio.models, nextLoras);
+                                setSdLoraInput('');
+                                setSdLoraFilePath('');
+                                setSdLoraWeight('1.0');
+                              } catch (err) {
+                                setImageApiError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'LoRA 파일을 비공개 보관함에 복사하지 못했습니다.'
                                 );
-                                if (existingIdx >= 0) {
-                                  nextLoras[existingIdx] = {
-                                    ...nextLoras[existingIdx],
-                                    name: strippedName,
-                                    filePath: picked.path,
-                                    enabled: true,
-                                  };
-                                } else {
-                                  nextLoras.push({
-                                    id: `sd-lora-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 5)}`,
-                                    name: strippedName,
-                                    filePath: picked.path,
-                                    weight: defaultWeight,
-                                    enabled: true,
-                                  });
-                                }
-                              });
+                              } finally {
+                                setSdPickingLora(false);
+                              }
+                            }}
+                            className="kora-btn-glass w-full h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
+                          >
+                            {sdPickingLora ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                            ) : (
+                              <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                            )}
+                            {sdPickingLora ? '복사 중…' : '파일 선택 (다중)'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clean = sdLoraInput.trim() || sdLoraFilePath.trim();
+                              if (!clean) return;
+                              const parsedW = Number(sdLoraWeight);
+                              const item: ActiveLoraItem = {
+                                id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                                name: stripModelFileExtension(sdLoraInput.trim() || clean),
+                                filePath: sdLoraFilePath.trim() || clean,
+                                weight: Number.isFinite(parsedW) ? parsedW : 1,
+                                enabled: true,
+                              };
+                              const nextLoras = [...(settings.activeLoras || []), item];
                               onUpdateSettings({ activeLoras: nextLoras });
                               syncSdModelsRegistry(sdStudio.models, nextLoras);
                               setSdLoraInput('');
                               setSdLoraFilePath('');
                               setSdLoraWeight('1.0');
-                            } catch (err) {
-                              setImageApiError(
-                                err instanceof Error
-                                  ? err.message
-                                  : 'LoRA 파일을 비공개 보관함에 복사하지 못했습니다.'
-                              );
-                            } finally {
-                              setSdPickingLora(false);
-                            }
-                          }}
-                          className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
-                        >
-                          {sdPickingLora ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
-                          ) : (
-                            <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                          )}
-                          {sdPickingLora ? '복사 중…' : '파일 선택 (다중)'}
-                        </button>
-                        <input
-                          type="text"
-                          inputMode="text"
-                          value={sdLoraWeight}
-                          onChange={(e) => {
-                            const clean = normalizeNumericDraftInput(e.target.value, true);
-                            if (
-                              clean === '' ||
-                              clean === '-' ||
-                              clean === '.' ||
-                              clean === '-.' ||
-                              /^-?\d*\.?\d*$/.test(clean)
-                            ) {
-                              setSdLoraWeight(clean);
-                            }
-                          }}
-                          className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const clean = sdLoraInput.trim() || sdLoraFilePath.trim();
-                            if (!clean) return;
-                            const parsedW = Number(sdLoraWeight);
-                            const item: ActiveLoraItem = {
-                              id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-                              name: stripModelFileExtension(sdLoraInput.trim() || clean),
-                              filePath: sdLoraFilePath.trim() || clean,
-                              weight: Number.isFinite(parsedW) ? parsedW : 1,
-                              enabled: true,
-                            };
-                            const nextLoras = [...(settings.activeLoras || []), item];
-                            onUpdateSettings({ activeLoras: nextLoras });
-                            syncSdModelsRegistry(sdStudio.models, nextLoras);
-                            setSdLoraInput('');
-                            setSdLoraFilePath('');
-                            setSdLoraWeight('1.0');
-                          }}
-                          className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold"
-                        >
-                          추가
-                        </button>
+                            }}
+                            className="kora-btn-primary w-full h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            추가
+                          </button>
+                        </div>
                       </div>
                     )}
                     {(settings.activeLoras || []).length > 0 && (
                       <div className="space-y-1.5">
                         {(settings.activeLoras || []).map((lora, idx) => {
                           const isEnabled = lora.enabled !== false;
+                          const isDragging = sdQuickLoraDrag.draggingIndex === idx;
+                          const dropPos = sdQuickLoraDrag.getDropIndicatorPosition(idx);
                           return (
-                            <div
-                              key={lora.id}
-                              className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors ${
-                                isEnabled
-                                  ? 'bg-[#3B9EFF]/10 dark:bg-[#3B9EFF]/15 border border-[#3B9EFF]/30'
-                                  : 'bg-slate-900/[0.04] dark:bg-white/[0.04] border border-transparent opacity-75'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={isEnabled}
-                                aria-label={`${lora.name} ${isEnabled ? '끄기' : '켜기'}`}
-                                onClick={() => {
-                                  const nextLoras = [...(settings.activeLoras || [])];
-                                  nextLoras[idx] = { ...lora, enabled: !isEnabled };
-                                  onUpdateSettings({ activeLoras: nextLoras });
-                                  syncSdModelsRegistry(sdStudio.models, nextLoras);
-                                }}
-                                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                                  isEnabled ? 'bg-[#3B9EFF]' : 'bg-slate-300 dark:bg-slate-600'
+                            <div key={lora.id} className="space-y-1">
+                              {dropPos === 'top' && (
+                                <div className="h-1 rounded-full bg-[#3B9EFF] shadow-[0_0_8px_rgba(59,158,255,0.75)]" />
+                              )}
+                              <div
+                                ref={(el) => sdQuickLoraDrag.registerItemRef(idx, el)}
+                                {...sdQuickLoraDrag.getItemDragProps(idx)}
+                                style={
+                                  isDragging
+                                    ? {
+                                        transform: `translate3d(0, ${sdQuickLoraDrag.dragOffsetY}px, 0)`,
+                                        transition: 'none',
+                                      }
+                                    : undefined
+                                }
+                                className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 border transition-colors ${
+                                  isDragging
+                                    ? 'relative z-30 scale-[1.02] shadow-xl ring-2 ring-[#3B9EFF]/75 border-[#3B9EFF] bg-white dark:bg-[#1B2230] select-none'
+                                    : isEnabled
+                                      ? 'bg-[#3B9EFF]/10 dark:bg-[#3B9EFF]/15 border-[#3B9EFF]/30'
+                                      : 'bg-slate-900/[0.04] dark:bg-white/[0.04] border-transparent opacity-75'
                                 }`}
                               >
-                                <span
-                                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                                    isEnabled ? 'translate-x-4' : 'translate-x-0.5'
-                                  }`}
+                                <GripVertical
+                                  className="w-3.5 h-3.5 text-slate-400 shrink-0 touch-none"
+                                  aria-hidden="true"
                                 />
-                              </button>
-                              <span className="flex-1 min-w-0 text-xs font-mono truncate text-slate-800 dark:text-slate-100">
-                                {lora.name}
-                              </span>
-                              <span
-                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                                  isEnabled
-                                    ? 'bg-[#3B9EFF]/20 text-[#0B6CD9] dark:text-[#7CC4FF]'
-                                    : 'bg-slate-200/80 dark:bg-white/10 text-slate-500 dark:text-slate-400'
-                                }`}
-                              >
-                                {isEnabled ? 'ON' : 'OFF'}
-                              </span>
-                              <NumericInput
-                                value={lora.weight}
-                                allowFloat
-                                allowNegative
-                                fallbackOnEmpty={1}
-                                onChange={(v) => {
-                                  const nextLoras = [...(settings.activeLoras || [])];
-                                  nextLoras[idx] = {
-                                    ...lora,
-                                    weight: v,
-                                  };
-                                  onUpdateSettings({ activeLoras: nextLoras });
-                                  syncSdModelsRegistry(sdStudio.models, nextLoras);
-                                }}
-                                ariaLabel={`${lora.name} 가중치`}
-                                className="kora-input w-16 h-7 px-1.5 rounded-lg text-[11px] font-mono text-right text-slate-900 dark:text-white"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextLoras = (settings.activeLoras || []).filter(
-                                    (_, i) => i !== idx
-                                  );
-                                  onUpdateSettings({ activeLoras: nextLoras });
-                                  syncSdModelsRegistry(sdStudio.models, nextLoras);
-                                  void cleanupUnusedSdVaultFiles(
-                                    [lora.filePath || lora.name],
-                                    sdStudio.models,
-                                    nextLoras
-                                  );
-                                }}
-                                className="text-slate-400 hover:text-rose-500 p-1"
-                                aria-label={`${lora.name} 제거`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={isEnabled}
+                                  aria-label={`${lora.name} ${isEnabled ? '끄기' : '켜기'}`}
+                                  onClick={() => {
+                                    const nextLoras = [...(settings.activeLoras || [])];
+                                    nextLoras[idx] = { ...lora, enabled: !isEnabled };
+                                    onUpdateSettings({ activeLoras: nextLoras });
+                                    syncSdModelsRegistry(sdStudio.models, nextLoras);
+                                  }}
+                                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                                    isEnabled ? 'bg-[#3B9EFF]' : 'bg-slate-300 dark:bg-slate-600'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                                      isEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                                    }`}
+                                  />
+                                </button>
+                                <span className="flex-1 min-w-0 text-xs font-mono truncate text-slate-800 dark:text-slate-100">
+                                  {lora.name}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                                    isEnabled
+                                      ? 'bg-[#3B9EFF]/20 text-[#0B6CD9] dark:text-[#7CC4FF]'
+                                      : 'bg-slate-200/80 dark:bg-white/10 text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {isEnabled ? 'ON' : 'OFF'}
+                                </span>
+                                <NumericInput
+                                  value={lora.weight}
+                                  allowFloat
+                                  allowNegative
+                                  fallbackOnEmpty={1}
+                                  onChange={(v) => {
+                                    const nextLoras = [...(settings.activeLoras || [])];
+                                    nextLoras[idx] = {
+                                      ...lora,
+                                      weight: v,
+                                    };
+                                    onUpdateSettings({ activeLoras: nextLoras });
+                                    syncSdModelsRegistry(sdStudio.models, nextLoras);
+                                  }}
+                                  ariaLabel={`${lora.name} 가중치`}
+                                  className="kora-input w-16 h-7 px-1.5 rounded-lg text-[11px] font-mono text-right text-slate-900 dark:text-white"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextLoras = (settings.activeLoras || []).filter(
+                                      (_, i) => i !== idx
+                                    );
+                                    onUpdateSettings({ activeLoras: nextLoras });
+                                    syncSdModelsRegistry(sdStudio.models, nextLoras);
+                                    void cleanupUnusedSdVaultFiles(
+                                      [lora.filePath || lora.name],
+                                      sdStudio.models,
+                                      nextLoras
+                                    );
+                                  }}
+                                  className="text-slate-400 hover:text-rose-500 p-1"
+                                  aria-label={`${lora.name} 제거`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              {dropPos === 'bottom' && (
+                                <div className="h-1 rounded-full bg-[#3B9EFF] shadow-[0_0_8px_rgba(59,158,255,0.75)]" />
+                              )}
                             </div>
                           );
                         })}

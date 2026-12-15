@@ -5,6 +5,7 @@ import {
   Cpu,
   FileCode2,
   FolderOpen,
+  GripVertical,
   HardDrive,
   Layers,
   Loader2,
@@ -25,6 +26,7 @@ import type {
   SdTriState,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
+import { useLongPressReorder } from '../utils/useLongPressReorder';
 import { isNativeAndroidApp, KoraOnDevice, type SdVaultCategory, type SdVaultFileEntry } from '../utils/nativeBridge';
 import {
   createSdModelConfig,
@@ -156,6 +158,13 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
       setDraft(null);
     }
   }, [open, model]);
+
+  const pinnedLoraDrag = useLongPressReorder(
+    draft?.pinnedLoras || [],
+    (next) => {
+      setDraft((prev) => (prev ? { ...prev, pinnedLoras: next } : prev));
+    }
+  );
 
   if (!open || !draft) return null;
 
@@ -340,7 +349,8 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   const renderPickButton = (
     fieldKey: string,
     category: SdVaultCategory,
-    onPicked: (path: string, fileName: string) => void
+    onPicked: (path: string, fileName: string) => void,
+    fullWidth = false
   ) => {
     const busy = pickingFieldKey === fieldKey;
     return (
@@ -348,7 +358,9 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
         type="button"
         disabled={Boolean(pickingFieldKey)}
         onClick={() => void handlePickFieldFile(fieldKey, category, onPicked)}
-        className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+        className={`kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap disabled:opacity-50 ${
+          fullWidth ? 'w-full justify-center' : 'shrink-0'
+        }`}
         title="기기 파일 탐색기에서 선택해 KORA 비공개 보관함으로 복사"
       >
         {busy ? (
@@ -849,175 +861,212 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
 
                 {/* Model Pinned LoRAs */}
                 <div className="space-y-2">
-                  <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    모델 고정 LoRA (가중치 범위 제한 없음 · Slider LoRA 지원)
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      모델 고정 LoRA (가중치 범위 제한 없음 · Slider LoRA 지원)
+                    </span>
+                    {(draft.pinnedLoras?.length || 0) > 1 && (
+                      <span className="text-[10px] text-slate-400 shrink-0">
+                        길게 눌러 순서 변경
+                      </span>
+                    )}
+                  </div>
                   {(draft.pinnedLoras || []).map((l, idx) => {
                     const enabled = l.enabled !== false;
+                    const isDragging = pinnedLoraDrag.draggingIndex === idx;
+                    const dropPos = pinnedLoraDrag.getDropIndicatorPosition(idx);
                     return (
-                      <div
-                        key={l.id}
-                        className={`space-y-2 rounded-xl px-2.5 py-2 border transition-colors ${
-                          enabled
-                            ? 'bg-slate-900/[0.04] dark:bg-white/[0.04] border-pink-500/25'
-                            : 'bg-slate-900/[0.02] dark:bg-white/[0.02] border-slate-200/50 dark:border-white/[0.05] opacity-75'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={enabled}
-                            aria-label={`${l.name} ON/OFF`}
-                            onClick={() => {
-                              const next = [...(draft.pinnedLoras || [])];
-                              next[idx] = { ...l, enabled: !enabled };
-                              patchDraft({ pinnedLoras: next });
-                            }}
-                            className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 ${
-                              enabled ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
-                            }`}
-                          >
-                            <div
-                              className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
-                                enabled ? 'translate-x-4' : 'translate-x-0'
-                              }`}
+                      <div key={l.id} className="space-y-1">
+                        {dropPos === 'top' && (
+                          <div className="h-1 rounded-full bg-[#3B9EFF] shadow-[0_0_8px_rgba(59,158,255,0.75)]" />
+                        )}
+                        <div
+                          ref={(el) => pinnedLoraDrag.registerItemRef(idx, el)}
+                          {...pinnedLoraDrag.getItemDragProps(idx)}
+                          style={
+                            isDragging
+                              ? {
+                                  transform: `translate3d(0, ${pinnedLoraDrag.dragOffsetY}px, 0)`,
+                                  transition: 'none',
+                                }
+                              : undefined
+                          }
+                          className={`space-y-2 rounded-xl px-2.5 py-2 border transition-colors ${
+                            isDragging
+                              ? 'relative z-30 scale-[1.02] shadow-xl ring-2 ring-[#3B9EFF]/75 border-[#3B9EFF] bg-white dark:bg-[#1B2230] select-none'
+                              : enabled
+                                ? 'bg-slate-900/[0.04] dark:bg-white/[0.04] border-pink-500/25'
+                                : 'bg-slate-900/[0.02] dark:bg-white/[0.02] border-slate-200/50 dark:border-white/[0.05] opacity-75'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <GripVertical
+                              className="w-3.5 h-3.5 text-slate-400 shrink-0 touch-none"
+                              aria-hidden="true"
                             />
-                          </button>
-                          <span className="flex-1 min-w-0 text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
-                            {l.name}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              patchDraft({
-                                pinnedLoras: (draft.pinnedLoras || []).filter((_, i) => i !== idx),
-                              })
-                            }
-                            className="text-slate-400 hover:text-rose-500 p-1"
-                            aria-label="고정 LoRA 제거"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={enabled}
+                              aria-label={`${l.name} ON/OFF`}
+                              onClick={() => {
+                                const next = [...(draft.pinnedLoras || [])];
+                                next[idx] = { ...l, enabled: !enabled };
+                                patchDraft({ pinnedLoras: next });
+                              }}
+                              className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 ${
+                                enabled ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
+                              }`}
+                            >
+                              <div
+                                className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+                                  enabled ? 'translate-x-4' : 'translate-x-0'
+                                }`}
+                              />
+                            </button>
+                            <span className="flex-1 min-w-0 text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
+                              {l.name}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                patchDraft({
+                                  pinnedLoras: (draft.pinnedLoras || []).filter((_, i) => i !== idx),
+                                })
+                              }
+                              className="text-slate-400 hover:text-rose-500 p-1"
+                              aria-label="고정 LoRA 제거"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="range"
+                              min={-15}
+                              max={15}
+                              step={0.1}
+                              value={Math.min(15, Math.max(-15, l.weight))}
+                              onChange={(e) => {
+                                const next = [...(draft.pinnedLoras || [])];
+                                next[idx] = { ...l, weight: Number(e.target.value) };
+                                patchDraft({ pinnedLoras: next });
+                              }}
+                              className="flex-1 accent-pink-500"
+                            />
+                            <NumericInput
+                              value={l.weight}
+                              allowFloat
+                              allowNegative
+                              fallbackOnEmpty={1}
+                              ariaLabel={`${l.name} 가중치`}
+                              onChange={(v) => {
+                                const next = [...(draft.pinnedLoras || [])];
+                                next[idx] = { ...l, weight: v };
+                                patchDraft({ pinnedLoras: next });
+                              }}
+                              className="kora-input w-20 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
+                            />
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="range"
-                            min={-15}
-                            max={15}
-                            step={0.1}
-                            value={Math.min(15, Math.max(-15, l.weight))}
-                            onChange={(e) => {
-                              const next = [...(draft.pinnedLoras || [])];
-                              next[idx] = { ...l, weight: Number(e.target.value) };
-                              patchDraft({ pinnedLoras: next });
-                            }}
-                            className="flex-1 accent-pink-500"
-                          />
-                          <NumericInput
-                            value={l.weight}
-                            allowFloat
-                            allowNegative
-                            fallbackOnEmpty={1}
-                            ariaLabel={`${l.name} 가중치`}
-                            onChange={(v) => {
-                              const next = [...(draft.pinnedLoras || [])];
-                              next[idx] = { ...l, weight: v };
-                              patchDraft({ pinnedLoras: next });
-                            }}
-                            className="kora-input w-20 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
-                          />
-                        </div>
+                        {dropPos === 'bottom' && (
+                          <div className="h-1 rounded-full bg-[#3B9EFF] shadow-[0_0_8px_rgba(59,158,255,0.75)]" />
+                        )}
                       </div>
                     );
                   })}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={newLoraName}
-                      onChange={(e) => {
-                        setNewLoraName(e.target.value);
-                        setNewLoraFilePath(e.target.value);
-                      }}
-                      placeholder="LoRA 파일명 또는 경로"
-                      className={`${inputCls} flex-1 min-w-[140px]`}
-                    />
-                    <button
-                      type="button"
-                      disabled={Boolean(pickingFieldKey)}
-                      onClick={async () => {
-                        if (pickingFieldKey) return;
-                        setPickErrorMsg(null);
-                        setPickingFieldKey('pinnedLora');
-                        try {
-                          const pickedList = await pickSdFilesWithVaultFallback('loras');
-                          if (pickedList.length === 0) return;
-                          const parsedW = Number(newLoraWeight);
-                          const w = Number.isFinite(parsedW) ? parsedW : 1;
-                          const nextPinned = [...(draft.pinnedLoras || [])];
-                          for (const picked of pickedList) {
-                            const pathTrim = (picked.path || picked.name).trim();
-                            const displayName = stripModelFileExtension(picked.name || pathTrim);
-                            if (!pathTrim && !displayName) continue;
-                            const exists = nextPinned.some(
-                              (item) =>
-                                (item.filePath && item.filePath === pathTrim) ||
-                                item.name === displayName
-                            );
-                            if (exists) continue;
-                            nextPinned.push({
-                              id: `pin-lora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                              name: displayName,
-                              filePath: pathTrim,
-                              weight: w,
-                              enabled: true,
-                            });
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={newLoraName}
+                        onChange={(e) => {
+                          setNewLoraName(e.target.value);
+                          setNewLoraFilePath(e.target.value);
+                        }}
+                        placeholder="LoRA 파일명 또는 경로"
+                        className={`${inputCls} flex-1 min-w-0`}
+                      />
+                      <input
+                        type="text"
+                        inputMode="text"
+                        value={newLoraWeight}
+                        onChange={(e) => {
+                          const clean = normalizeNumericDraftInput(e.target.value, true);
+                          if (clean === '' || clean === '-' || clean === '.' || clean === '-.' || /^-?\d*\.?\d*$/.test(clean)) {
+                            setNewLoraWeight(clean);
                           }
-                          patchDraft({ pinnedLoras: nextPinned });
-                          setNewLoraName('');
-                          setNewLoraFilePath('');
-                          setNewLoraWeight('1.0');
-                        } catch (err) {
-                          setPickErrorMsg(
-                            err instanceof Error
-                              ? err.message
-                              : 'LoRA 파일을 KORA 비공개 보관함으로 복사하지 못했습니다.'
-                          );
-                        } finally {
-                          setPickingFieldKey(null);
-                        }
-                      }}
-                      className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
-                      title="기기 파일 탐색기에서 여러 LoRA를 다중 선택해 KORA 비공개 보관함으로 복사"
-                    >
-                      {pickingFieldKey === 'pinnedLora' ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
-                      ) : (
-                        <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                      )}
-                      {pickingFieldKey === 'pinnedLora' ? '복사 중…' : '파일 선택 (다중)'}
-                    </button>
-                    <input
-                      type="text"
-                      inputMode="text"
-                      value={newLoraWeight}
-                      onChange={(e) => {
-                        const clean = normalizeNumericDraftInput(e.target.value, true);
-                        if (clean === '' || clean === '-' || clean === '.' || clean === '-.' || /^-?\d*\.?\d*$/.test(clean)) {
-                          setNewLoraWeight(clean);
-                        }
-                      }}
-                      placeholder="강도"
-                      className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
-                    />
-                    <button
-                      type="button"
-                      onClick={addPinnedLora}
-                      className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      추가
-                    </button>
+                        }}
+                        placeholder="1.0"
+                        aria-label="고정 LoRA 강도"
+                        className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={Boolean(pickingFieldKey)}
+                        onClick={async () => {
+                          if (pickingFieldKey) return;
+                          setPickErrorMsg(null);
+                          setPickingFieldKey('pinnedLora');
+                          try {
+                            const pickedList = await pickSdFilesWithVaultFallback('loras');
+                            if (pickedList.length === 0) return;
+                            const parsedW = Number(newLoraWeight);
+                            const w = Number.isFinite(parsedW) ? parsedW : 1;
+                            const nextPinned = [...(draft.pinnedLoras || [])];
+                            for (const picked of pickedList) {
+                              const pathTrim = (picked.path || picked.name).trim();
+                              const displayName = stripModelFileExtension(picked.name || pathTrim);
+                              if (!pathTrim && !displayName) continue;
+                              const exists = nextPinned.some(
+                                (item) =>
+                                  (item.filePath && item.filePath === pathTrim) ||
+                                  item.name === displayName
+                              );
+                              if (exists) continue;
+                              nextPinned.push({
+                                id: `pin-lora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                name: displayName,
+                                filePath: pathTrim,
+                                weight: w,
+                                enabled: true,
+                              });
+                            }
+                            patchDraft({ pinnedLoras: nextPinned });
+                            setNewLoraName('');
+                            setNewLoraFilePath('');
+                            setNewLoraWeight('1.0');
+                          } catch (err) {
+                            setPickErrorMsg(
+                              err instanceof Error
+                                ? err.message
+                                : 'LoRA 파일을 KORA 비공개 보관함으로 복사하지 못했습니다.'
+                            );
+                          } finally {
+                            setPickingFieldKey(null);
+                          }
+                        }}
+                        className="kora-btn-glass w-full h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
+                        title="기기 파일 탐색기에서 여러 LoRA를 다중 선택해 KORA 비공개 보관함으로 복사"
+                      >
+                        {pickingFieldKey === 'pinnedLora' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                        ) : (
+                          <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                        )}
+                        {pickingFieldKey === 'pinnedLora' ? '복사 중…' : '파일 선택 (다중)'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={addPinnedLora}
+                        className="kora-btn-primary w-full h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        추가
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1054,35 +1103,44 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       </button>
                     </div>
                   ))}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={newEmbName}
-                      onChange={(e) => setNewEmbName(e.target.value)}
-                      placeholder="임베딩 트리거명"
-                      className={`${inputCls} flex-1 min-w-[110px]`}
-                    />
-                    <input
-                      type="text"
-                      value={newEmbPath}
-                      onChange={(e) => setNewEmbPath(e.target.value)}
-                      placeholder="파일 경로 (선택)"
-                      className={`${inputCls} flex-1 min-w-[120px]`}
-                    />
-                    {renderPickButton('embedding', 'encoders', (path, name) => {
-                      setNewEmbPath(path);
-                      if (!newEmbName.trim()) {
-                        setNewEmbName(stripModelFileExtension(name));
-                      }
-                    })}
-                    <button
-                      type="button"
-                      onClick={addEmbedding}
-                      className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      임베딩 추가
-                    </button>
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        type="text"
+                        value={newEmbName}
+                        onChange={(e) => setNewEmbName(e.target.value)}
+                        placeholder="임베딩 트리거명"
+                        className={`${inputCls} min-w-0`}
+                      />
+                      <input
+                        type="text"
+                        value={newEmbPath}
+                        onChange={(e) => setNewEmbPath(e.target.value)}
+                        placeholder="파일 경로 (선택)"
+                        className={`${inputCls} min-w-0`}
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {renderPickButton(
+                        'embedding',
+                        'encoders',
+                        (path, name) => {
+                          setNewEmbPath(path);
+                          if (!newEmbName.trim()) {
+                            setNewEmbName(stripModelFileExtension(name));
+                          }
+                        },
+                        true
+                      )}
+                      <button
+                        type="button"
+                        onClick={addEmbedding}
+                        className="kora-btn-glass w-full h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        임베딩 추가
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
