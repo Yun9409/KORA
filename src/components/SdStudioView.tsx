@@ -3075,7 +3075,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               </span>
               {livePreviewUrl || generating ? (
                 <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF]">
-                  {livePreviewUrl ? `LIVE · Step ${currentStep} / ${totalSteps}` : `Step ${currentStep} / ${totalSteps}`}
+                  {livePreviewUrl
+                    ? `LIVE · Step ${currentStep} / ${totalSteps}`
+                    : currentStep > 0
+                      ? `Step ${currentStep} / ${totalSteps}`
+                      : `준비 중 · 0 / ${totalSteps}`}
                 </span>
               ) : resultImageUrl ? (
                 <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
@@ -3137,7 +3141,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 <div className="space-y-0.5">
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     {generating
-                      ? `스텝 대기 중 (${currentStep} / ${totalSteps})`
+                      ? currentStep > 0
+                        ? `샘플링 진행 중 (${currentStep} / ${totalSteps})`
+                        : genProgress?.phase || `스텝 대기 중 (0 / ${totalSteps})`
                       : '생성된 이미지가 여기에 표시됩니다'}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">

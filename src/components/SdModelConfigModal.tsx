@@ -841,6 +841,14 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                   <div className="flex flex-wrap gap-1.5">
                     {SD_LORA_APPLY_MODES.map((mode) => {
                       const active = (draft.loraApplyMode || 'default') === mode;
+                      const modeLabel =
+                        mode === 'default'
+                          ? '기본값 (사전 병합 우선)'
+                          : mode === 'immediately'
+                            ? 'immediately (사전 병합)'
+                            : mode === 'at_runtime'
+                              ? 'at_runtime (런타임)'
+                              : mode;
                       return (
                         <button
                           key={mode}
@@ -852,7 +860,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                               : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                           }`}
                         >
-                          {mode === 'default' ? '기본값' : mode}
+                          {modeLabel}
                         </button>
                       );
                     })}
@@ -1203,6 +1211,12 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                   <div className="flex flex-wrap gap-1.5">
                     {SD_RUNTIME_BACKEND_PILLS.map((b) => {
                       const active = (draft.backend || 'default') === b;
+                      const backendLabel =
+                        b === 'default'
+                          ? '자동 (Adreno OpenCL 우선)'
+                          : b === 'opencl'
+                            ? 'opencl (Adreno 권장)'
+                            : b;
                       return (
                         <button
                           key={b}
@@ -1214,7 +1228,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                               : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                           }`}
                         >
-                          {b === 'default' ? '기본값' : b}
+                          {backendLabel}
                         </button>
                       );
                     })}

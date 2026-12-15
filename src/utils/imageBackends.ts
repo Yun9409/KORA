@@ -3100,7 +3100,12 @@ async function ensureEmbeddedLocalSdServer(
   targetBase: string,
   onProgress?: (progress: ImageGenerationProgress) => void,
   onSdModelConverted?: GenerateImageParams['onSdModelConverted'],
-  runtimeOverrides?: { vulkanSafeMode?: boolean; vulkanCompatLevel?: 0 | 1 | 2; forceCpu?: boolean }
+  runtimeOverrides?: {
+    vulkanSafeMode?: boolean;
+    vulkanCompatLevel?: 0 | 1 | 2;
+    forceCpu?: boolean;
+    forceBackend?: 'opencl' | 'vulkan' | 'cpu';
+  }
 ): Promise<{
   token: string;
   backendLabel?: string;
@@ -3214,7 +3219,9 @@ async function ensureEmbeddedLocalSdServer(
     rngType: selectedModel?.rngType || undefined,
     tensorTypeRules: selectedModel?.tensorTypeRules || undefined,
     loraApplyMode: selectedModel?.loraApplyMode || undefined,
-    backend: runtimeOverrides?.forceCpu ? 'cpu' : (selectedModel?.backend || undefined),
+    backend:
+      runtimeOverrides?.forceBackend ||
+      (runtimeOverrides?.forceCpu ? 'cpu' : selectedModel?.backend || undefined),
     vramBudgetMb: selectedModel?.vramBudgetMb,
     autoFit: selectedModel?.autoFit || undefined,
     modelDir: sdStudio.sharedPaths.modelsDir || undefined,
@@ -3265,6 +3272,13 @@ async function ensureEmbeddedLocalSdServer(
 function isVulkanDeviceLostOrOomError(msg: string, sdLogTail?: string): boolean {
   const combined = `${msg || ''}\n${sdLogTail || ''}`;
   return /ErrorDeviceLost|VK_ERROR_DEVICE_LOST|DeviceLostError|device lost on vulkan|vkQueueSubmit|failed to submit|out of device memory|vk::OutOfDeviceMemoryError/i.test(
+    combined
+  );
+}
+
+function isOpenClRuntimeError(msg: string, sdLogTail?: string): boolean {
+  const combined = `${msg || ''}\n${sdLogTail || ''}`;
+  return /CL_OUT_OF_RESOURCES|CL_MEM_OBJECT_ALLOCATION_FAILURE|CL_INVALID_WORK_GROUP_SIZE|ggml_opencl:.*error|OpenCL GPU 실행 오류|OpenCL GPU 백엔드를 사용할 수 없음|backend 'gpuopencl' was not found|GPUOpenCL.*failed/i.test(
     combined
   );
 }
@@ -3452,32 +3466,46 @@ function formatSdCppStagePhase(
   completed: number | null | undefined,
   total: number | null | undefined
 ): string {
+  const hasCount = typeof completed === 'number' && typeof total === 'number' && total > 0;
+  const countSuffix = hasCount ? ` (${completed}/${total})` : '';
   switch (stage) {
     case 'queued':
       return 'SD 작업 대기열 대기 중...';
     case 'waiting':
       return 'SD 실행 잠금 대기 중...';
+    case 'loading':
+      return hasCount
+        ? `SD 모델 텐서 로딩 중${countSuffix}...`
+        : 'SD 모델 가중치 로딩 중...';
     case 'preparing':
-      return 'SD 모델 가중치 준비 중...';
+      return hasCount
+        ? `SD 모델 가중치 준비 중${countSuffix}...`
+        : 'SD 모델 가중치 준비 중...';
+    case 'executing':
+      return 'SD 연산 그래프 실행 준비 중...';
     case 'conditioning':
       return detail === 'negative_prompt'
-        ? '프롬프트 인코딩 중 (부정 프롬프트)...'
+        ? `프롬프트 인코딩 중 (부정 프롬프트)${countSuffix}...`
         : detail === 'image_condition'
-          ? '참조 이미지 조건 인코딩 중...'
-          : '프롬프트 인코딩 중 (텍스트 인코더)...';
+          ? `참조 이미지 조건 인코딩 중${countSuffix}...`
+          : `프롬프트 인코딩 중 (텍스트 인코더)${countSuffix}...`;
     case 'sampling': {
       const stagePrefix = detail === 'high_noise' ? 'High-Noise 샘플링' : 'SD 샘플링';
-      if (typeof completed === 'number' && typeof total === 'number' && total > 0) {
+      if (hasCount) {
         return `${stagePrefix} 중 (${completed}/${total})`;
       }
       return `${stagePrefix} 중...`;
     }
+    case 'tiling':
+      return hasCount
+        ? `VAE 타일 처리 중${countSuffix}...`
+        : 'VAE 타일 처리 중...';
     case 'vae_encode':
-      return 'VAE 이미지 인코딩 중...';
+      return `VAE 이미지 인코딩 중${countSuffix}...`;
     case 'vae_decode':
-      return 'VAE 이미지 디코딩 중...';
+      return `VAE 이미지 디코딩 중${countSuffix}...`;
     case 'upscaling':
-      return '업스케일링 처리 중...';
+      return `업스케일링 처리 중${countSuffix}...`;
     case 'encoding':
       return '최종 PNG 인코딩 중...';
     default:
@@ -3575,6 +3603,10 @@ async function generateViaNativeSdCpp(options: {
 
   let lastPreviewDataUrl: string | undefined;
   let consecutiveHttpErrors = 0;
+  const expectedSamplingSteps = Math.max(1, Math.round(settings.imgSteps || 20));
+  let lastSamplingStep = 0;
+  let lastSamplingTotal = expectedSamplingSteps;
+  let hasEnteredSampling = false;
 
   try {
     while (true) {
@@ -3630,6 +3662,7 @@ async function generateViaNativeSdCpp(options: {
         progress?: {
           stage?: string;
           detail?: string;
+          unit?: string | null;
           completed?: number | null;
           total?: number | null;
           stage_elapsed_ms?: number;
@@ -3692,36 +3725,60 @@ async function generateViaNativeSdCpp(options: {
         throw new Error(`${errMsg}${logTail}`);
       }
 
-      // Report live progress + preview + native telemetry
+      // Report live progress + preview + native telemetry.
+      // IMPORTANT: Only treat completed/total as sampling steps when stage === 'sampling' and unit is steps (never tensors/tiles).
       const prog = job?.progress;
       const stage = prog?.stage || nativeStatus?.stage || 'queued';
       const detail = prog?.detail || '';
-      const completed = typeof prog?.completed === 'number' ? prog.completed : undefined;
-      const total =
-        typeof prog?.total === 'number' && prog.total > 0
-          ? prog.total
-          : stage === 'sampling'
-            ? Math.max(1, Math.round(settings.imgSteps || 20))
-            : undefined;
+      const rawUnit = typeof prog?.unit === 'string' ? prog.unit.trim().toLowerCase() : '';
+      const rawCompleted = typeof prog?.completed === 'number' ? prog.completed : undefined;
+      const rawTotal =
+        typeof prog?.total === 'number' && prog.total > 0 ? prog.total : undefined;
 
-      let percent: number | undefined;
-      if (completed !== undefined && total !== undefined && total > 0) {
-        percent = Math.min(100, Math.max(0, Math.round((completed / total) * 100)));
+      const isSamplingStepEvent =
+        stage === 'sampling' && (!rawUnit || rawUnit === 'steps' || rawUnit === 'step');
+
+      if (isSamplingStepEvent) {
+        hasEnteredSampling = true;
+        if (rawCompleted !== undefined && rawCompleted >= 0) {
+          lastSamplingStep = rawCompleted;
+        }
+        if (rawTotal !== undefined && rawTotal > 0) {
+          lastSamplingTotal = rawTotal;
+        }
+      } else if (stage === 'sampling' && typeof job?.preview?.step === 'number' && job.preview.step > 0) {
+        hasEnteredSampling = true;
+        lastSamplingStep = Math.max(lastSamplingStep, job.preview.step);
+        if (typeof job?.preview?.total_steps === 'number' && job.preview.total_steps > 0) {
+          lastSamplingTotal = job.preview.total_steps;
+        }
       }
+
+      const isPostSamplingStage =
+        hasEnteredSampling &&
+        (stage === 'tiling' || stage === 'vae_decode' || stage === 'upscaling' || stage === 'encoding');
+      if (isPostSamplingStage && lastSamplingStep < lastSamplingTotal) {
+        lastSamplingStep = lastSamplingTotal;
+      }
+
+      const percent = isPostSamplingStage
+        ? 100
+        : hasEnteredSampling && lastSamplingTotal > 0
+          ? Math.min(100, Math.max(0, Math.round((lastSamplingStep / lastSamplingTotal) * 100)))
+          : 0;
 
       let secPerStep: number | undefined;
       let etaSeconds: number | undefined;
       if (
-        stage === 'sampling' &&
-        completed !== undefined &&
-        completed > 0 &&
-        total !== undefined &&
-        total >= completed &&
+        isSamplingStepEvent &&
+        rawCompleted !== undefined &&
+        rawCompleted > 0 &&
+        lastSamplingTotal >= rawCompleted &&
         typeof prog?.stage_elapsed_ms === 'number' &&
         prog.stage_elapsed_ms > 0
       ) {
-        secPerStep = prog.stage_elapsed_ms / 1000 / completed;
-        etaSeconds = Math.max(0, Math.round((total - completed) * secPerStep));
+        secPerStep = prog.stage_elapsed_ms / 1000 / rawCompleted;
+        etaSeconds = Math.max(0, Math.round((lastSamplingTotal - rawCompleted) * secPerStep));
       }
 
       if (showPreview && job?.preview?.b64_json && job.preview.b64_json.trim().length > 64) {
@@ -3729,12 +3786,12 @@ async function generateViaNativeSdCpp(options: {
       }
 
       params.onProgress?.({
-        step: completed,
-        totalSteps: total,
+        step: lastSamplingStep,
+        totalSteps: lastSamplingTotal,
         percent,
         secPerStep,
         etaSeconds,
-        phase: formatSdCppStagePhase(stage, detail, completed, total),
+        phase: formatSdCppStagePhase(stage, detail, rawCompleted, rawTotal),
         accelerator: nativeStatus?.backend || initialBackendLabel,
         previewDataUrl: showPreview ? lastPreviewDataUrl : undefined,
         lastLog: nativeStatus?.lastLog,
@@ -3841,6 +3898,7 @@ async function generateViaLaylaSd(
   const runSdGenerationOnce = async (runtimeOverrides?: {
     vulkanSafeMode?: boolean;
     vulkanCompatLevel?: 0 | 1 | 2;
+    forceBackend?: 'opencl' | 'vulkan' | 'cpu';
   }): Promise<GenerateImageResult> => {
     let backendLabel: string | undefined;
     if (isNativeLoopbackSd) {
@@ -3922,16 +3980,46 @@ async function generateViaLaylaSd(
         throw firstErr;
       }
       const st = await KoraOnDevice.getSdServerStatus().catch(() => null);
+      const userBackend = (selectedModel?.backend || 'default').toLowerCase();
+      if (userBackend !== 'cpu' && isOpenClRuntimeError(firstMsg, st?.logTail)) {
+        params.onProgress?.({
+          phase: 'OpenCL GPU 오류 감지 — Vulkan GPU 백엔드로 안전 폴백 재시도 중...',
+        });
+        await KoraOnDevice.stopSdServer().catch(() => {});
+        try {
+          return await runSdGenerationOnce({ forceBackend: 'vulkan', vulkanCompatLevel: 0 });
+        } catch (vkFallbackErr) {
+          if (vkFallbackErr instanceof Error && vkFallbackErr.name === 'AbortError') throw vkFallbackErr;
+          const vkMsg = vkFallbackErr instanceof Error ? vkFallbackErr.message : String(vkFallbackErr);
+          const stVk = await KoraOnDevice.getSdServerStatus().catch(() => null);
+          if (!isVulkanDeviceLostOrOomError(vkMsg, stVk?.logTail) || params.signal?.aborted) {
+            throw vkFallbackErr;
+          }
+          params.onProgress?.({
+            phase: 'Vulkan 기본 모드 실패 — Vulkan 안전 모드(1단계)로 재시도 중...',
+          });
+          await KoraOnDevice.stopSdServer().catch(() => {});
+          return await runSdGenerationOnce({
+            forceBackend: 'vulkan',
+            vulkanSafeMode: true,
+            vulkanCompatLevel: 1,
+          });
+        }
+      }
       if (!isVulkanDeviceLostOrOomError(firstMsg, st?.logTail)) {
         throw firstErr;
       }
-      if (selectedModel?.backend?.toLowerCase() !== 'cpu') {
+      if (userBackend !== 'cpu') {
         params.onProgress?.({
           phase: 'Vulkan GPU 오류(ErrorDeviceLost) 감지 — Vulkan 안전 모드(1단계: mmap 해제·F16/MMVQ 차단)로 재시도 중...',
         });
         await KoraOnDevice.stopSdServer().catch(() => {});
         try {
-          return await runSdGenerationOnce({ vulkanSafeMode: true, vulkanCompatLevel: 1 });
+          return await runSdGenerationOnce({
+            forceBackend: 'vulkan',
+            vulkanSafeMode: true,
+            vulkanCompatLevel: 1,
+          });
         } catch (lvl1Err) {
           if (lvl1Err instanceof Error && lvl1Err.name === 'AbortError') throw lvl1Err;
           const lvl1Msg = lvl1Err instanceof Error ? lvl1Err.message : String(lvl1Err);
@@ -3943,7 +4031,11 @@ async function generateViaLaylaSd(
             phase: 'Vulkan 1단계 안전 모드 실패 — Vulkan 호환 극대화 모드(2단계: 단일 노드·호스트 메모리)로 재시도 중...',
           });
           await KoraOnDevice.stopSdServer().catch(() => {});
-          return await runSdGenerationOnce({ vulkanSafeMode: true, vulkanCompatLevel: 2 });
+          return await runSdGenerationOnce({
+            forceBackend: 'vulkan',
+            vulkanSafeMode: true,
+            vulkanCompatLevel: 2,
+          });
         }
       }
       throw firstErr;
@@ -3977,7 +4069,7 @@ async function generateViaLaylaSd(
       }
       if (isVulkanDeviceLostOrOomError(msg, sdSt?.logTail) && selectedModel?.backend?.toLowerCase() !== 'cpu') {
         diagParts.push(
-          `💡 이 기기의 Vulkan GPU 드라이버 호환성 문제로 보입니다. [모델 설정 → 런타임 백엔드]를 'cpu'로 수동 변경해 테스트해 보세요.`
+          `💡 Vulkan GPU 드라이버 호환성 문제로 보입니다. [모델 설정 → 실행 환경 · 장치]에서 Backend를 'opencl'(스냅드래곤 Adreno 권장) 또는 'cpu'로 변경해 보세요.`
         );
       }
       if (diagParts.length > 0) {

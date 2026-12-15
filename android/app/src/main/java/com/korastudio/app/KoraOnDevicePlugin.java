@@ -248,9 +248,11 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String sdLoadedModel = "";
     private volatile String sdLoadedSignature = "";
     private volatile String sdActiveBackend = "";
+    private volatile String sdBackendKind = "";
     private volatile String sdBackendOffloadSuffix = "";
     private volatile boolean sdVulkanSafeActive = false;
     private volatile int sdVulkanCompatLevel = 0;
+    private volatile boolean sdOpenClRuntimeFailed = false;
     private volatile String sdLoadedComponentsSummary = "";
     private volatile String sdCurrentStage = "idle";
     private volatile String sdLastLogLine = "";
@@ -1634,6 +1636,7 @@ public class KoraOnDevicePlugin extends Plugin {
         String[] candidates = new String[] {
             "/vendor/lib64/libOpenCL.so",
             "/system/vendor/lib64/libOpenCL.so",
+            "/system/lib64/libOpenCL.so",
             "/vendor/lib64/libOpenCL-pixel.so",
             "/vendor/lib64/egl/libGLES_mali.so",
             "/vendor/lib64/libPVROCL.so"
@@ -1649,6 +1652,48 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private boolean hasVendorOpenClLibrary() {
         return findVendorOpenClPath() != null;
+    }
+
+    private boolean isAdrenoOpenClPreferred() {
+        if (!hasVendorOpenClLibrary()) return false;
+        String[] adrenoDrivers = new String[] {
+            "/vendor/lib64/libgsl.so",
+            "/system/vendor/lib64/libgsl.so",
+            "/vendor/lib64/libCB.so",
+            "/system/vendor/lib64/libCB.so",
+            "/vendor/lib64/egl/libGLESv2_adreno.so",
+            "/system/vendor/lib64/egl/libGLESv2_adreno.so"
+        };
+        for (String p : adrenoDrivers) {
+            if (new File(p).exists()) {
+                return true;
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if (Build.HARDWARE != null) sb.append(Build.HARDWARE).append(' ');
+        if (Build.BOARD != null) sb.append(Build.BOARD).append(' ');
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (Build.SOC_MANUFACTURER != null) sb.append(Build.SOC_MANUFACTURER).append(' ');
+            if (Build.SOC_MODEL != null) sb.append(Build.SOC_MODEL).append(' ');
+        }
+        String soc = sb.toString().toLowerCase(Locale.ROOT);
+        return soc.contains("qcom")
+            || soc.contains("qualcomm")
+            || soc.contains("adreno")
+            || soc.contains("sm8")
+            || soc.contains("sm7")
+            || soc.contains("sdm")
+            || soc.contains("qcs");
+    }
+
+    private boolean isSnapdragon8EliteAdreno830() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Build.SOC_MODEL != null) {
+            String model = Build.SOC_MODEL.trim().toUpperCase(Locale.ROOT);
+            if (model.contains("SM8750") || model.contains("SM8850")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private File ensureOpenClIcdDir(boolean enableVendor) {
@@ -3831,6 +3876,57 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private static boolean validateConvertedGgufFile(File ggufFile, long minBytes) {
+        if (ggufFile == null || !ggufFile.isFile() || !ggufFile.canRead()) return false;
+        long floor = Math.max(1024L * 1024L, minBytes);
+        if (ggufFile.length() < floor || ggufFile.length() < 24L) return false;
+        byte[] hdr = new byte[24];
+        try (RandomAccessFile raf = new RandomAccessFile(ggufFile, "r")) {
+            raf.readFully(hdr);
+        } catch (Exception e) {
+            return false;
+        }
+        // GGUF magic: 'G' 'G' 'U' 'F'
+        if (hdr[0] != 0x47 || hdr[1] != 0x47 || hdr[2] != 0x55 || hdr[3] != 0x46) {
+            return false;
+        }
+        int version = (hdr[4] & 0xFF)
+            | ((hdr[5] & 0xFF) << 8)
+            | ((hdr[6] & 0xFF) << 16)
+            | ((hdr[7] & 0xFF) << 24);
+        if (version < 2 || version > 3) {
+            return false;
+        }
+        long tensorCount = 0L;
+        long kvCount = 0L;
+        for (int i = 0; i < 8; i++) {
+            tensorCount |= ((long) (hdr[8 + i] & 0xFF)) << (i * 8);
+            kvCount |= ((long) (hdr[16 + i] & 0xFF)) << (i * 8);
+        }
+        return tensorCount > 0L && tensorCount < 1_000_000L && kvCount >= 0L && kvCount < 1_000_000L;
+    }
+
+    private static String buildDefaultSdConvertTensorRules(String normalizedWeightType) {
+        if (!isQuantizedGgufWeightType(normalizedWeightType)) {
+            return "";
+        }
+        // Preserve sensitive latent input/output patch embedders, timestep embeddings, and DiT modulation/adapter layers
+        // in F32/F16 (MOSS-Image 128-ch video_embedder/final_linear_video, FLUX.2 prelude/modulation, Anima llm_adapter/final_layer)
+        return "(^|\\.)time_embedding\\.=f32,"
+            + "(^|\\.)video_embedder\\.=f16,"
+            + "(^|\\.)final_linear_video\\.=f16,"
+            + "(^|\\.)shared_block_modulation\\.=f16,"
+            + "(^|\\.)video_head_modulation\\.=f16,"
+            + "(^|\\.)text_embedder\\.proj\\.=f16,"
+            + "(^|\\.)emb_in\\.=f16,"
+            + "(^|\\.)ref_time_in\\.=f16,"
+            + "(^|\\.)stream_modulation\\.=f16,"
+            + "(^|\\.)adaLN_modulation\\.=f16,"
+            + "(^|\\.)llm_adapter\\.=f16,"
+            + "(^|\\.)t_embedder\\.=f16,"
+            + "(^|\\.)final_layer\\.=f16";
+    }
+
     private SdConvertOutcome convertSdModelInternal(
         File sdCliBin,
         File inputFile,
@@ -3843,8 +3939,13 @@ public class KoraOnDevicePlugin extends Plugin {
         if (!isSupportedSdConvertWeightType(normalizedWeightType)) {
             throw new IllegalArgumentException("GGUF 변환에 지원되지 않는 양자화 포맷입니다: " + normalizedWeightType);
         }
-        if (!overwrite && outputFile.isFile() && outputFile.length() > (1024L * 1024L)) {
-            return new SdConvertOutcome(outputFile, true, "기존 변환 GGUF 파일 재사용: " + outputFile.getAbsolutePath());
+        final long minValidBytes = Math.max(1024L * 1024L, Math.min(16L * 1024L * 1024L, inputFile.length() / 16L));
+        if (!overwrite && outputFile.isFile()) {
+            if (validateConvertedGgufFile(outputFile, minValidBytes)) {
+                return new SdConvertOutcome(outputFile, true, "기존 변환 GGUF 파일 재사용: " + outputFile.getAbsolutePath());
+            }
+            //noinspection ResultOfMethodCallIgnored
+            outputFile.delete();
         }
         if (sdCliBin == null || !sdCliBin.exists() || !sdCliBin.canExecute()) {
             throw new IllegalStateException("내장 GGUF 변환 바이너리(libsd_cli.so)가 현재 APK에 포함되어 있지 않습니다.");
@@ -3866,6 +3967,11 @@ public class KoraOnDevicePlugin extends Plugin {
             tmpOut.delete();
         }
 
+        final int convThreads = Math.max(1, Math.min(4, threads));
+        final String effTensorRules = (tensorTypeRules != null && !tensorTypeRules.trim().isEmpty())
+            ? tensorTypeRules.trim()
+            : buildDefaultSdConvertTensorRules(normalizedWeightType);
+
         List<String> cmd = new ArrayList<>();
         cmd.add(sdCliBin.getAbsolutePath());
         cmd.add("-M");
@@ -3877,10 +3983,10 @@ public class KoraOnDevicePlugin extends Plugin {
         cmd.add("-o");
         cmd.add(tmpOut.getAbsolutePath());
         cmd.add("-t");
-        cmd.add(String.valueOf(Math.max(1, threads)));
-        if (tensorTypeRules != null && !tensorTypeRules.trim().isEmpty()) {
+        cmd.add(String.valueOf(convThreads));
+        if (!effTensorRules.isEmpty()) {
             cmd.add("--tensor-type-rules");
-            cmd.add(tensorTypeRules.trim());
+            cmd.add(effTensorRules);
         }
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
@@ -3943,10 +4049,10 @@ public class KoraOnDevicePlugin extends Plugin {
         String logTail = tailSb.toString();
 
         int exit = proc.exitValue();
-        if (exit != 0 || !tmpOut.isFile() || tmpOut.length() <= 0L) {
+        if (exit != 0 || !validateConvertedGgufFile(tmpOut, minValidBytes)) {
             //noinspection ResultOfMethodCallIgnored
             tmpOut.delete();
-            throw new IllegalStateException("sd-cli GGUF 변환 실패 (exit " + exit + "): " + (logTail.isEmpty() ? "(출력 없음)" : logTail));
+            throw new IllegalStateException("sd-cli GGUF 변환 실패 또는 손상된 출력 감지 (exit " + exit + "): " + (logTail.isEmpty() ? "(출력 없음)" : logTail));
         }
 
         if (outputFile.exists() && !outputFile.delete()) {
@@ -4156,11 +4262,17 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private String diagnoseSdCrashFromExitAndLogs(int exitCode, String logTail) {
         String lower = logTail != null ? logTail.toLowerCase(Locale.ROOT) : "";
+        if (lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("ggml_opencl: error") || lower.contains("opencl error")) {
+            return "OpenCL GPU 실행 오류(메모리 부족 또는 커널 비호환)";
+        }
+        if (lower.contains("backend 'gpuopencl' was not found") || lower.contains("unknown backend 'gpuopencl'")) {
+            return "OpenCL GPU 백엔드를 사용할 수 없음";
+        }
         if (lower.contains("errordevicelost") || lower.contains("vk_error_device_lost") || lower.contains("devicelosterror") || lower.contains("device lost on vulkan")) {
             return "Vulkan GPU 장치 손실(ErrorDeviceLost / 드라이버 타임아웃)";
         }
         if (lower.contains("outofdevicememory") || lower.contains("out of device memory") || lower.contains("failed to allocate")) {
-            return "Vulkan GPU 메모리 부족(OutOfDeviceMemory)";
+            return "GPU 메모리 부족(OutOfDeviceMemory)";
         }
         if (exitCode == 137) {
             return "프로세스 강제 종료 (exit 137 · Android OOM Kill 또는 SIGKILL)";
@@ -4181,6 +4293,33 @@ public class KoraOnDevicePlugin extends Plugin {
             return "sd-server 프로세스 비정상 종료 (exit " + exitCode + ")";
         }
         return "sd-server 프로세스 종료";
+    }
+
+    private List<String> resolveSdExecutionModes(String requestedBackend) {
+        String req = safeTrimStr(requestedBackend).toLowerCase(Locale.ROOT);
+        List<String> modes = new ArrayList<>();
+        if ("cpu".equals(req)) {
+            modes.add("cpu");
+            return modes;
+        }
+        if ("vulkan".equals(req)) {
+            modes.add("vulkan");
+            return modes;
+        }
+        if ("opencl".equals(req)) {
+            if (hasVendorOpenClLibrary()) {
+                modes.add("opencl");
+            }
+            modes.add("vulkan");
+            modes.add("cpu");
+            return modes;
+        }
+        // Default / auto / sdcpp: prefer Adreno OpenCL first when available, then safe fallback to Vulkan -> CPU
+        if (isAdrenoOpenClPreferred() && !sdOpenClRuntimeFailed) {
+            modes.add("opencl");
+        }
+        modes.add("vulkan");
+        return modes;
     }
 
     @PluginMethod
@@ -4381,18 +4520,22 @@ public class KoraOnDevicePlugin extends Plugin {
                     String convertedModelField = "";
                     boolean modelConverted = false;
 
-                    // If a pre-converted GGUF already exists for the requested quantized weightType, reuse it immediately
+                    // If a valid pre-converted GGUF already exists for the requested quantized weightType, reuse it immediately
                     if (isQuantizedGgufWeightType(normWeightType)) {
                         if (!effDiff.isEmpty() && isConvertibleSourceModelPath(effDiff)) {
-                            File existingGguf = buildConvertedGgufTargetFile(new File(effDiff), normWeightType, sdVaultRoot);
-                            if (existingGguf.isFile() && existingGguf.length() > (1024L * 1024L)) {
+                            File srcDiffFile = new File(effDiff);
+                            File existingGguf = buildConvertedGgufTargetFile(srcDiffFile, normWeightType, sdVaultRoot);
+                            long minBytes = Math.max(1024L * 1024L, Math.min(16L * 1024L * 1024L, srcDiffFile.length() / 16L));
+                            if (validateConvertedGgufFile(existingGguf, minBytes)) {
                                 effDiff = canonicalPathOrAbs(existingGguf);
                                 convertedModelPath = effDiff;
                                 convertedModelField = "ditModelPath";
                             }
                         } else if (!effCkpt.isEmpty() && isConvertibleSourceModelPath(effCkpt)) {
-                            File existingGguf = buildConvertedGgufTargetFile(new File(effCkpt), normWeightType, sdVaultRoot);
-                            if (existingGguf.isFile() && existingGguf.length() > (1024L * 1024L)) {
+                            File srcCkptFile = new File(effCkpt);
+                            File existingGguf = buildConvertedGgufTargetFile(srcCkptFile, normWeightType, sdVaultRoot);
+                            long minBytes = Math.max(1024L * 1024L, Math.min(16L * 1024L * 1024L, srcCkptFile.length() / 16L));
+                            if (validateConvertedGgufFile(existingGguf, minBytes)) {
                                 effCkpt = canonicalPathOrAbs(existingGguf);
                                 convertedModelPath = effCkpt;
                                 convertedModelField = "checkpointPath";
@@ -4488,17 +4631,33 @@ public class KoraOnDevicePlugin extends Plugin {
                         );
                     }
 
-                    boolean forceCpu = "cpu".equalsIgnoreCase(requestedBackend);
-                    String launchErr = launchSdServer(
-                        sdBin, port, effDisplayName, effModelDir, effLoraDir,
-                        effCkpt, effDiff, resHighNoise, resUncond,
-                        resVae, resTae, resClipL, resClipG, resT5,
-                        resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
-                        effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
-                        effThreads, vramBudgetMb, autoFit, flashAttn, mmapMode, offloadParamsToCpu,
-                        keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
-                        diffusionFlashAttn, vaeTiling, extraArgs, forceCpu, vulkanSafeMode, vulkanCompatLevel
-                    );
+                    List<String> modeOrder = resolveSdExecutionModes(requestedBackend);
+                    String launchErr = null;
+                    for (int mi = 0; mi < modeOrder.size(); mi++) {
+                        String candidateMode = modeOrder.get(mi);
+                        int modeThreads = requestedThreads > 0
+                            ? effThreads
+                            : ("opencl".equals(candidateMode)
+                                ? Math.max(4, Math.min(8, availCores))
+                                : effThreads);
+                        launchErr = launchSdServer(
+                            sdBin, port, effDisplayName, effModelDir, effLoraDir,
+                            effCkpt, effDiff, resHighNoise, resUncond,
+                            resVae, resTae, resClipL, resClipG, resT5,
+                            resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
+                            effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
+                            modeThreads, vramBudgetMb, autoFit, flashAttn, mmapMode, offloadParamsToCpu,
+                            keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
+                            diffusionFlashAttn, vaeTiling, extraArgs, candidateMode, vulkanSafeMode, vulkanCompatLevel
+                        );
+                        if (launchErr == null) {
+                            break;
+                        }
+                        if ("opencl".equals(candidateMode)) {
+                            sdOpenClRuntimeFailed = true;
+                        }
+                        stopSdInternal();
+                    }
 
                     if (launchErr != null) {
                         call.reject(launchErr);
@@ -4565,15 +4724,19 @@ public class KoraOnDevicePlugin extends Plugin {
         String diffusionFlashAttn,
         String vaeTiling,
         String extraArgs,
-        boolean useCpuOnly,
+        String backendMode,
         boolean vulkanSafeMode,
         int vulkanCompatLevel
     ) throws Exception {
-        final int effCompat = useCpuOnly ? 0 : Math.max(vulkanSafeMode ? 1 : 0, Math.min(2, vulkanCompatLevel));
-        final boolean isSafeOrCompat = !useCpuOnly && effCompat > 0;
+        final String normMode = safeTrimStr(backendMode).toLowerCase(Locale.ROOT);
+        final boolean useCpuOnly = "cpu".equals(normMode);
+        final boolean useOpenCl = "opencl".equals(normMode);
+        final int effCompat = (useCpuOnly || useOpenCl) ? 0 : Math.max(vulkanSafeMode ? 1 : 0, Math.min(2, vulkanCompatLevel));
+        final boolean isSafeOrCompat = !useCpuOnly && !useOpenCl && effCompat > 0;
         sdPort = port;
         sdLoadedModel = displayName;
         sdLoadedSignature = "";
+        sdBackendKind = useCpuOnly ? "cpu" : (useOpenCl ? "opencl" : "vulkan");
         sdCurrentStage = "loading";
         sdLastLogLine = "";
         sdLastExitCode = -1;
@@ -4695,16 +4858,20 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("--tensor-type-rules");
             cmd.add(tensorTypeRules);
         }
-        String normLoraApplyMode = normalizeSdLoraApplyModeArg(loraApplyMode);
-        if (!normLoraApplyMode.isEmpty()) {
-            cmd.add("--lora-apply-mode");
-            cmd.add(normLoraApplyMode);
-        }
         cmd.add("--threads");
         cmd.add(String.valueOf(Math.max(1, threads)));
 
         final boolean hasTextEncoder = !llmPath.isEmpty() || !t5xxlPath.isEmpty() || !clipLPath.isEmpty() || !clipGPath.isEmpty();
         final boolean isHeavyDit = !diffusionModelPath.isEmpty() || !llmPath.isEmpty() || !t5xxlPath.isEmpty();
+        long ditWeightBytes = 0L;
+        for (String dp : new String[] { checkpointPath, diffusionModelPath, highNoisePath, uncondPath }) {
+            if (dp != null && !dp.isEmpty()) {
+                File df = new File(dp);
+                if (df.isFile()) {
+                    ditWeightBytes += df.length();
+                }
+            }
+        }
         long totalWeightBytes = 0L;
         long maxComponentWeightBytes = 0L;
         for (String wp : new String[] {
@@ -4724,6 +4891,13 @@ public class KoraOnDevicePlugin extends Plugin {
         double availGiB = memStats.availBytes / (1024.0 * 1024.0 * 1024.0);
         double totalGiB = memStats.totalBytes / (1024.0 * 1024.0 * 1024.0);
         final boolean isMobileRamLimited = totalWeightBytes > 1_500_000_000L || (totalGiB > 0.0 && totalGiB <= 16.5);
+        final long primaryDitBytes = ditWeightBytes > 0L ? ditWeightBytes : maxComponentWeightBytes;
+        // Keep DiT weights resident in RAM/GPU when Q4/Q8 DiT fits with ~1.9 GB working-set floor;
+        // stream TE & VAE from disk so 5 GB Qwen 3.5 9B text encoder evicts after prompt conditioning without per-step DiT disk I/O
+        final boolean ditFitsResident = !isSafeOrCompat
+            && primaryDitBytes > 0L
+            && primaryDitBytes < 4_800_000_000L
+            && (memStats.availBytes <= 0L || memStats.availBytes >= (primaryDitBytes + 1_900_000_000L));
 
         List<String> compParts = new ArrayList<>();
         if (!checkpointPath.isEmpty()) compParts.add("model=" + new File(checkpointPath).getName());
@@ -4742,9 +4916,10 @@ public class KoraOnDevicePlugin extends Plugin {
         cmd.add("0");
         cmd.add("--batched-cfg");
         cmd.add("off");
-        // Disable --mmap by default on ALL Vulkan modes (including Level 0) to prevent Adreno/Mali external_memory_host faults on FUSE storage; keep on CPU unless explicitly disabled
+        // Enable --mmap on OpenCL and CPU so CPU text encoders (e.g. Qwen 3.5 9B) use reclaimable OS page cache;
+        // disable --mmap by default ONLY on Vulkan to prevent VK_EXT_external_memory_host faults on FUSE storage
         boolean useMmap = "on".equalsIgnoreCase(mmapMode)
-            || (useCpuOnly && !"off".equalsIgnoreCase(mmapMode));
+            || ((useCpuOnly || useOpenCl) && !"off".equalsIgnoreCase(mmapMode));
         if (useMmap) {
             cmd.add("--mmap");
         }
@@ -4753,36 +4928,86 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         final boolean useParamsEviction = !"off".equalsIgnoreCase(offloadParamsToCpu);
-        final String paramsBackendArg = (isMobileRamLimited || isHeavyDit || isSafeOrCompat)
-            ? "all=disk"
-            : "te=disk,vae=disk";
+        final String paramsBackendArg = ditFitsResident ? "te=disk,vae=disk" : "all=disk";
         if (useParamsEviction) {
             cmd.add("--params-backend");
             cmd.add(paramsBackendArg);
         }
 
-        final double safeHeadroomGiB = availGiB > 1.5 ? Math.max(1.5, availGiB - 1.5) : 0.0;
-        final boolean skipMaxRamForDiskEviction = useParamsEviction && "all=disk".equals(paramsBackendArg);
-        if (!skipMaxRamForDiskEviction && availGiB > 1.5) {
-            double baseRamGiB = Math.max(2.0, Math.min(8.0, availGiB - 1.5));
-            double minComponentRamGiB = maxComponentWeightBytes > 0L
-                ? Math.ceil(((maxComponentWeightBytes / (1024.0 * 1024.0 * 1024.0)) + 0.5) * 10.0) / 10.0
-                : 2.0;
-            double ramGiB = Math.max(baseRamGiB, minComponentRamGiB);
-            cmd.add("--max-ram");
-            cmd.add(String.format(Locale.US, "%.1f", ramGiB));
+        // Pre-merge LoRA weights ("merge" / immediately) whenever DiT stays resident so quantized DiTs never suffer
+        // forward-graph LoRA bloat or Vulkan/GPU ErrorDeviceLost; leave "auto" only when DiT streams per step from disk.
+        // Do NOT pass artificial --max-ram caps so residency_capacity.cpp uses live /proc/meminfo MemAvailable without rejecting 9B encoders.
+        String normLoraApplyMode = normalizeSdLoraApplyModeArg(loraApplyMode);
+        if (normLoraApplyMode.isEmpty()) {
+            normLoraApplyMode = (!useParamsEviction || !"all=disk".equals(paramsBackendArg)) ? "merge" : "auto";
         }
+        cmd.add("--lora-apply-mode");
+        cmd.add(normLoraApplyMode);
+
+        final double safeHeadroomGiB = availGiB > 1.5 ? Math.max(1.5, availGiB - 1.5) : 0.0;
 
         if (useCpuOnly) {
             cmd.add("--backend");
             cmd.add("cpu");
             sdBackendOffloadSuffix = "";
             sdActiveBackend = "CPU";
+        } else if (useOpenCl) {
+            List<String> backendOverrides = new ArrayList<>();
+            List<String> suffixParts = new ArrayList<>();
+            backendOverrides.add("diffusion=GPUOpenCL");
+            if (!"off".equalsIgnoreCase(keepClipOnCpu)) {
+                backendOverrides.add("te=CPU");
+                suffixParts.add("TE:CPU");
+            }
+            if (!"off".equalsIgnoreCase(keepVaeOnCpu)) {
+                backendOverrides.add("vae=CPU");
+                suffixParts.add("VAE:CPU");
+            }
+            if (!controlNetPath.isEmpty() && !"off".equalsIgnoreCase(keepControlNetOnCpu)) {
+                backendOverrides.add("controlnet=CPU");
+                suffixParts.add("CN:CPU");
+            }
+            cmd.add("--backend");
+            cmd.add(String.join(",", backendOverrides));
+
+            if (!useParamsEviction) {
+                if ("off".equalsIgnoreCase(autoFit)) {
+                    cmd.add("--auto-fit");
+                    cmd.add("off");
+                } else if ("on".equalsIgnoreCase(autoFit)) {
+                    cmd.add("--auto-fit");
+                    cmd.add("on");
+                }
+            }
+
+            if (vramBudgetMb > 0) {
+                double userVramGiB = Math.max(1.0, Math.min(12.0, vramBudgetMb / 1024.0));
+                cmd.add("--max-vram");
+                cmd.add(String.format(Locale.US, "%.2f", userVramGiB));
+            } else if (useParamsEviction && "all=disk".equals(paramsBackendArg)) {
+                double streamVramGiB = (totalGiB >= 11.0 && availGiB >= 5.0) ? 4.0 : 2.75;
+                cmd.add("--max-vram");
+                cmd.add(String.format(Locale.US, "%.2f", streamVramGiB));
+            }
+
+            if ("on".equalsIgnoreCase(flashAttn)) {
+                cmd.add("--attn-type");
+                cmd.add("flash");
+            } else if ("off".equalsIgnoreCase(flashAttn) && !"on".equalsIgnoreCase(diffusionFlashAttn)) {
+                cmd.add("--attn-type");
+                cmd.add("off");
+            } else {
+                cmd.add("--attn-type");
+                cmd.add("off,diffusion=flash");
+            }
+
+            sdBackendOffloadSuffix = suffixParts.isEmpty() ? "" : (" · " + String.join(" · ", suffixParts));
+            sdActiveBackend = "OpenCL (Adreno GPU)" + sdBackendOffloadSuffix;
         } else {
             boolean offloadTeToCpu = "on".equalsIgnoreCase(keepClipOnCpu)
                 || (!"off".equalsIgnoreCase(keepClipOnCpu) && (hasTextEncoder || isHeavyDit || isSafeOrCompat || isMobileRamLimited));
             boolean offloadVaeToCpu = "on".equalsIgnoreCase(keepVaeOnCpu)
-                || (isSafeOrCompat && !"off".equalsIgnoreCase(keepVaeOnCpu));
+                || (!"off".equalsIgnoreCase(keepVaeOnCpu) && (isHeavyDit || isSafeOrCompat));
             boolean offloadCnToCpu = !controlNetPath.isEmpty()
                 && ("on".equalsIgnoreCase(keepControlNetOnCpu)
                     || (isSafeOrCompat && !"off".equalsIgnoreCase(keepControlNetOnCpu)));
@@ -4825,8 +5050,12 @@ public class KoraOnDevicePlugin extends Plugin {
                     ? Math.min(Math.min(availGiB * 0.25, totalGiB * 0.22), safeHeadroomGiB)
                     : (effCompat == 1
                         ? Math.min(Math.min(availGiB * 0.35, totalGiB * 0.30), safeHeadroomGiB)
-                        : Math.min(Math.min(availGiB * 0.50, totalGiB * 0.40), safeHeadroomGiB));
-                double maxCap = effCompat >= 2 ? 2.5 : (effCompat == 1 ? 3.5 : 5.0);
+                        : Math.min(Math.min(availGiB * 0.55, totalGiB * 0.45), safeHeadroomGiB));
+                if (effCompat == 0 && ditFitsResident && primaryDitBytes > 0L) {
+                    double neededResidentGiB = (primaryDitBytes / (1024.0 * 1024.0 * 1024.0)) + 1.0;
+                    budgetGiB = Math.max(budgetGiB, Math.min(safeHeadroomGiB, neededResidentGiB));
+                }
+                double maxCap = effCompat >= 2 ? 2.5 : (effCompat == 1 ? 3.5 : 6.0);
                 double minCap = effCompat >= 1 ? 1.5 : 2.0;
                 budgetGiB = Math.max(minCap, Math.min(budgetGiB, maxCap));
                 cmd.add("--max-vram");
@@ -4866,9 +5095,47 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
-        configureNativeAcceleratorEnv(pb, useCpuOnly ? "cpu" : "vulkan", 1, isSafeOrCompat);
-        if (!useCpuOnly) {
-            Map<String, String> sdEnv = pb.environment();
+        configureNativeAcceleratorEnv(pb, useCpuOnly ? "cpu" : (useOpenCl ? "opencl" : "vulkan"), 1, isSafeOrCompat);
+        Map<String, String> sdEnv = pb.environment();
+        for (String oclKey : new String[] {
+            "GGML_OPENCL_KERNEL_CACHE_DIR",
+            "GGML_OPENCL_MM_MAX_GFLOP",
+            "GGML_OPENCL_FA_SPLIT_HEADS",
+            "GGML_OPENCL_FA_SPLIT_Q",
+            "GGML_OPENCL_YIELD_EVERY",
+            "GGML_OPENCL_YIELD_US",
+            "GGML_OPENCL_Q4_0_DENSE_DP4A",
+            "GGML_OPENCL_XMEM_SDPA"
+        }) {
+            sdEnv.remove(oclKey);
+        }
+        if (useOpenCl) {
+            File oclCacheDir = new File(getContext().getCacheDir(), "opencl_kernels");
+            if (!oclCacheDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                oclCacheDir.mkdirs();
+            }
+            sdEnv.put("GGML_OPENCL_KERNEL_CACHE_DIR", oclCacheDir.getAbsolutePath());
+            sdEnv.put("GGML_OPENCL_YIELD_EVERY", "1");
+            sdEnv.put("GGML_OPENCL_YIELD_US", "1000");
+            sdEnv.put("GGML_OPENCL_FA_SPLIT_HEADS", "4");
+
+            String modelHintLower = (displayName + " " + diffusionModelPath + " " + checkpointPath).toLowerCase(Locale.ROOT);
+            boolean isZImage = modelHintLower.contains("z-image")
+                || modelHintLower.contains("z_image")
+                || modelHintLower.contains("zimage");
+            if (isSnapdragon8EliteAdreno830()) {
+                sdEnv.put("GGML_OPENCL_MM_MAX_GFLOP", "15");
+                sdEnv.put("GGML_OPENCL_FA_SPLIT_Q", "1024");
+                sdEnv.put("GGML_OPENCL_Q4_0_DENSE_DP4A", "1");
+                sdEnv.put("GGML_OPENCL_XMEM_SDPA", isZImage ? "0" : "1");
+            } else {
+                sdEnv.put("GGML_OPENCL_MM_MAX_GFLOP", "5");
+                sdEnv.put("GGML_OPENCL_FA_SPLIT_Q", "256");
+                sdEnv.put("GGML_OPENCL_Q4_0_DENSE_DP4A", "0");
+                sdEnv.put("GGML_OPENCL_XMEM_SDPA", "0");
+            }
+        } else if (!useCpuOnly) {
             for (String vkKey : new String[] {
                 "GGML_VK_REUSE_BUFFERS",
                 "GGML_VK_DISABLE_FUSION",
@@ -5022,6 +5289,7 @@ public class KoraOnDevicePlugin extends Plugin {
         sdLoadedModel = "";
         sdLoadedSignature = "";
         sdActiveBackend = "";
+        sdBackendKind = "";
         sdBackendOffloadSuffix = "";
         sdVulkanSafeActive = false;
         sdVulkanCompatLevel = 0;
@@ -5063,9 +5331,28 @@ public class KoraOnDevicePlugin extends Plugin {
             String lower = line.toLowerCase(Locale.ROOT);
 
             int vkIdx = lower.indexOf("vulkan0:");
+            int oclIdx = lower.indexOf("gpuopencl:");
             boolean isErrorOrFailureLine = lower.contains("error") || lower.contains("failed")
                 || lower.contains("device lost") || lower.contains("execution") || lower.contains("[e]");
-            if (vkIdx >= 0 && !isErrorOrFailureLine) {
+            if ("opencl".equals(sdBackendKind) && !isErrorOrFailureLine) {
+                if (oclIdx >= 0) {
+                    String rest = line.substring(oclIdx + 10).trim();
+                    int pipe = rest.indexOf('|');
+                    if (pipe > 0) rest = rest.substring(0, pipe).trim();
+                    if (rest.length() > 38) rest = rest.substring(0, 38).trim();
+                    String baseLabel = rest.isEmpty() ? "OpenCL (Adreno GPU)" : ("OpenCL (" + rest + ")");
+                    sdActiveBackend = baseLabel + sdBackendOffloadSuffix;
+                } else if (lower.contains("adreno") && lower.contains("opencl")) {
+                    int adrIdx = lower.indexOf("adreno");
+                    String rest = line.substring(adrIdx).trim();
+                    int endComma = rest.indexOf(',');
+                    if (endComma > 0) rest = rest.substring(0, endComma).trim();
+                    if (rest.length() > 36) rest = rest.substring(0, 36).trim();
+                    if (!rest.isEmpty()) {
+                        sdActiveBackend = "OpenCL (" + rest + ")" + sdBackendOffloadSuffix;
+                    }
+                }
+            } else if ("vulkan".equals(sdBackendKind) && vkIdx >= 0 && !isErrorOrFailureLine) {
                 String rest = line.substring(vkIdx + 8).trim();
                 int pipe = rest.indexOf('|');
                 if (pipe > 0) rest = rest.substring(0, pipe).trim();
@@ -5079,7 +5366,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     ? (sdVulkanCompatLevel >= 2 ? "Vulkan0 (호환 극대화)" : (sdVulkanSafeActive ? "Vulkan0 (안전 모드)" : "Vulkan0"))
                     : ("Vulkan0 (" + rest + modePart + ")");
                 sdActiveBackend = baseLabel + sdBackendOffloadSuffix;
-            } else if ((lower.contains("using vulkan") || lower.contains("ggml_vulkan: found")) && sdActiveBackend.isEmpty()) {
+            } else if ("vulkan".equals(sdBackendKind) && (lower.contains("using vulkan") || lower.contains("ggml_vulkan: found")) && sdActiveBackend.isEmpty()) {
                 String modeLabel = sdVulkanCompatLevel >= 2
                     ? "Vulkan0 (호환 극대화)"
                     : (sdVulkanSafeActive ? "Vulkan0 (안전 모드)" : "Vulkan0");
@@ -5088,21 +5375,25 @@ public class KoraOnDevicePlugin extends Plugin {
                 sdActiveBackend = "CPU";
             }
 
-            if (lower.contains("errordevicelost") || lower.contains("vk_error_device_lost") || lower.contains("devicelosterror") || lower.contains("device lost on vulkan")) {
+            if (lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("backend 'gpuopencl' was not found")) {
+                sdCurrentStage = "error";
+                sdOpenClRuntimeFailed = true;
+                sdLastCrashReason = "OpenCL GPU 실행 오류(메모리 부족 또는 커널 비호환)";
+            } else if (lower.contains("errordevicelost") || lower.contains("vk_error_device_lost") || lower.contains("devicelosterror") || lower.contains("device lost on vulkan")) {
                 sdCurrentStage = "error";
                 sdLastCrashReason = "Vulkan GPU 장치 손실(ErrorDeviceLost / 드라이버 타임아웃)";
             } else if (lower.contains("outofdevicememory") || lower.contains("out of device memory")) {
                 sdCurrentStage = "error";
-                sdLastCrashReason = "Vulkan GPU 메모리 부족(OutOfDeviceMemory)";
+                sdLastCrashReason = "GPU 메모리 부족(OutOfDeviceMemory)";
             } else if (lower.contains("[kora-crash]")) {
                 sdCurrentStage = "error";
                 sdLastCrashReason = line;
-            } else if (lower.contains("generating image:") || lower.contains("sampling")) {
+            } else if (lower.contains("sampling completed") || lower.contains("decode_first_stage") || lower.contains("vae decode") || lower.contains("decoding latent")) {
+                sdCurrentStage = "vae_decode";
+            } else if (lower.contains("generating image:")) {
                 sdCurrentStage = "sampling";
             } else if (lower.contains("get_learned_condition") || lower.contains("conditioning") || lower.contains("prompt encoding")) {
                 sdCurrentStage = "conditioning";
-            } else if (lower.contains("decode_first_stage") || lower.contains("vae decode") || lower.contains("decoding latent")) {
-                sdCurrentStage = "vae_decode";
             } else if (lower.contains("loading ") || lower.contains("new_sd_ctx")) {
                 sdCurrentStage = "loading";
             }

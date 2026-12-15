@@ -3406,6 +3406,50 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       placeholder="직접 모델명/경로 입력 (비워두면 서버 활성 모델 사용)"
                       className={numInputClass}
                     />
+                    {selectedSdModel && selectedSdModel.kind !== 'api' && (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                        <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                          가속 백엔드
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {(
+                            [
+                              ['default', '자동 (OpenCL 우선)'],
+                              ['opencl', 'OpenCL'],
+                              ['vulkan', 'Vulkan'],
+                              ['cpu', 'CPU'],
+                            ] as const
+                          ).map(([bKey, bLabel]) => {
+                            const isBackendActive = (selectedSdModel.backend || 'default') === bKey;
+                            return (
+                              <button
+                                key={bKey}
+                                type="button"
+                                onClick={() => {
+                                  const nextModels = sdStudio.models.map((m) =>
+                                    m.id === selectedSdModel.id ? { ...m, backend: bKey } : m
+                                  );
+                                  onUpdateSettings({
+                                    sdStudio: {
+                                      ...sdStudio,
+                                      models: nextModels,
+                                    },
+                                  });
+                                  syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+                                }}
+                                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors ${
+                                  isBackendActive
+                                    ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                                    : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {bLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* LORAS Quick Section */}
