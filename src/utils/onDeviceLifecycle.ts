@@ -856,6 +856,7 @@ function dispatchEngineMemoryTrim(): void {
  */
 export async function unloadAllLocalLlm(options?: {
   excludeAiCore?: boolean;
+  excludeSd?: boolean;
 }): Promise<void> {
   cancelLocalLlmIdleUnload();
   if (auxIdleUnloadTimer !== null) {
@@ -877,6 +878,7 @@ export async function unloadAllLocalLlm(options?: {
     try {
       await KoraOnDevice.unloadAllLocalEngines({
         excludeAiCore: Boolean(options?.excludeAiCore),
+        excludeSd: Boolean(options?.excludeSd),
       });
       return;
     } catch {
@@ -2021,7 +2023,7 @@ export async function runWithImageBackendLifecycle<T>(
       acquiredImageSlot = true;
       activityId = pushLocalActivity('image', options?.activityLabel || '로컬 이미지 (SD) 생성 중…');
       options?.onStatus?.('로컬 이미지 (SD) 실행 전 로컬 LLM 메모리 해제 중...');
-      await unloadAllLocalLlm();
+      await unloadAllLocalLlm({ excludeSd: true });
       if (options?.signal?.aborted) {
         const err = new Error('이미지 생성이 취소되었습니다.');
         err.name = 'AbortError';

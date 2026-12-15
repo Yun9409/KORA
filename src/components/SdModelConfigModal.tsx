@@ -42,9 +42,9 @@ import {
   stripModelFileExtension,
 } from '../utils/sdStudioHelpers';
 import {
+  normalizeNumericDraftInput,
   NumericInput,
   OptionalNumericInput,
-  stripLeadingZerosNumericDraft,
 } from './NumericInput';
 import { ViewportSelect } from './ViewportDropdown';
 
@@ -751,6 +751,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                           <NumericInput
                             value={l.weight}
                             allowFloat
+                            allowNegative
                             fallbackOnEmpty={1}
                             ariaLabel={`${l.name} 가중치`}
                             onChange={(v) => {
@@ -832,10 +833,10 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     </button>
                     <input
                       type="text"
-                      inputMode="decimal"
+                      inputMode="text"
                       value={newLoraWeight}
                       onChange={(e) => {
-                        const clean = stripLeadingZerosNumericDraft(e.target.value);
+                        const clean = normalizeNumericDraftInput(e.target.value, true);
                         if (clean === '' || clean === '-' || clean === '.' || clean === '-.' || /^-?\d*\.?\d*$/.test(clean)) {
                           setNewLoraWeight(clean);
                         }

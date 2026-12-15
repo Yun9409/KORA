@@ -360,6 +360,118 @@ jobs:
             echo "ERROR: libllama_server.so unexpectedly depends on libc++_shared.so or libOpenCL.so"
             exit 1
           fi
+          sudo rm -rf /tmp/native-build/llamacpp /tmp/ocl-sdk || true
+          df -h /
+
+      - name: Cross-compile ARM64 stable-diffusion.cpp (sd-server) with Vulkan GPU + CPU (static 16KB-aligned)
+        run: |
+          mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
+          echo "Latest stable-diffusion.cpp HEAD: $(git -C /tmp/native-build/sdcpp log -1 --oneline)"
+          {
+            echo "SDCPP_SHA=$(git -C /tmp/native-build/sdcpp rev-parse HEAD)"
+            echo "SDCPP_SHORT=$(git -C /tmp/native-build/sdcpp rev-parse --short HEAD)"
+            echo "SDCPP_DATE=$(git -C /tmp/native-build/sdcpp log -1 --format=%cI)"
+          } >> /tmp/kora-versions.env || true
+
+          if [ ! -f /tmp/host-toolchain.cmake ]; then
+            printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_C_COMPILER /usr/bin/cc)\nset(CMAKE_CXX_COMPILER /usr/bin/c++)\n' > /tmp/host-toolchain.cmake
+          fi
+
+          GLSLC_BIN=$(which glslc || find "$ANDROID_NDK_HOME" -name glslc 2>/dev/null | head -n 1 || true)
+          VK_NDK_LIB="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/28/libvulkan.so"
+          VK_INC_DIR="/tmp/vk-sdk/include"
+          SPIRV_DIR="/tmp/vk-sdk/share/cmake/SPIRV-Headers"
+          echo "sd.cpp Host glslc: ${GLSLC_BIN:-NOT_FOUND} | NDK Vulkan lib: $VK_NDK_LIB"
+
+          configure_sdcpp() {
+            local vk_flag="$1"
+            rm -rf /tmp/native-build/sdcpp/build
+            if [ "$vk_flag" = "ON" ]; then
+              cmake -S /tmp/native-build/sdcpp -B /tmp/native-build/sdcpp/build -G Ninja \
+                -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+                -DANDROID_ABI=arm64-v8a \
+                -DANDROID_PLATFORM=android-28 \
+                -DANDROID_STL=c++_static \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+                -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+                -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
+                -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+                -DBUILD_SHARED_LIBS=OFF \
+                -DSD_BUILD_SHARED_LIBS=OFF \
+                -DSD_BUILD_SHARED_GGML_LIB=OFF \
+                -DGGML_STATIC=ON \
+                -DGGML_OPENMP=OFF \
+                -DGGML_NATIVE=OFF \
+                -DSD_OPENSSL=OFF \
+                -DSD_WEBP=OFF \
+                -DSD_WEBM=OFF \
+                -DSD_BUILD_EXAMPLES=ON \
+                -DSD_SERVER_BUILD_FRONTEND=OFF \
+                -DSD_VULKAN=ON \
+                -DGGML_VULKAN=ON \
+                -DGGML_VULKAN_COOPMAT=OFF \
+                -DGGML_VULKAN_COOPMAT2=OFF \
+                -DVulkan_GLSLC_EXECUTABLE="$GLSLC_BIN" \
+                -DVulkan_LIBRARY="$VK_NDK_LIB" \
+                -DVulkan_INCLUDE_DIR="$VK_INC_DIR" \
+                -DSPIRV-Headers_DIR="$SPIRV_DIR" \
+                -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-toolchain.cmake
+            else
+              cmake -S /tmp/native-build/sdcpp -B /tmp/native-build/sdcpp/build -G Ninja \
+                -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+                -DANDROID_ABI=arm64-v8a \
+                -DANDROID_PLATFORM=android-28 \
+                -DANDROID_STL=c++_static \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+                -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+                -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
+                -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+                -DBUILD_SHARED_LIBS=OFF \
+                -DSD_BUILD_SHARED_LIBS=OFF \
+                -DSD_BUILD_SHARED_GGML_LIB=OFF \
+                -DGGML_STATIC=ON \
+                -DGGML_OPENMP=OFF \
+                -DGGML_NATIVE=OFF \
+                -DSD_OPENSSL=OFF \
+                -DSD_WEBP=OFF \
+                -DSD_WEBM=OFF \
+                -DSD_BUILD_EXAMPLES=ON \
+                -DSD_SERVER_BUILD_FRONTEND=OFF \
+                -DSD_VULKAN=OFF \
+                -DGGML_VULKAN=OFF
+            fi
+          }
+
+          if [ -n "$GLSLC_BIN" ] && [ -f "$VK_NDK_LIB" ] && configure_sdcpp ON && cmake --build /tmp/native-build/sdcpp/build --target sd-server -j"$(nproc)"; then
+            echo "Static 16KB Vulkan GPU + CPU sd-server build SUCCEEDED!"
+          else
+            echo "WARNING: Vulkan sd-server configure/build failed; retrying CPU-only static build..."
+            configure_sdcpp OFF
+            cmake --build /tmp/native-build/sdcpp/build --target sd-server -j"$(nproc)"
+          fi
+
+          SD_BIN=$(find /tmp/native-build/sdcpp/build/bin -maxdepth 2 -type f -name "sd-server" | head -n 1 || true)
+          if [ -z "$SD_BIN" ] || [ ! -f "$SD_BIN" ]; then
+            echo "ERROR: sd-server binary not found after build"
+            exit 1
+          fi
+          cp "$SD_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so
+
+          STRIP_BIN=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-strip | head -n 1)
+          if [ -n "$STRIP_BIN" ]; then
+            "$STRIP_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so || true
+          fi
+          echo "=== Verifying stable-diffusion.cpp static ELF dynamic links & 16KB page alignment ==="
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep NEEDED || true
+          readelf -l android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep -E "LOAD|GNU_RELRO" || true
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/libsd_server.so
+          if readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep -qE "libc\+\+_shared\.so|libOpenCL\.so"; then
+            echo "ERROR: libsd_server.so unexpectedly depends on libc++_shared.so or libOpenCL.so"
+            exit 1
+          fi
           sudo rm -rf /tmp/native-build /tmp/vk-sdk /tmp/ocl-sdk || true
           df -h /
 
@@ -599,8 +711,9 @@ jobs:
 
       - name: Verify embedded ARM64 native LLM & RisuAI inside APK
         run: |
-          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -E "libllama_server\.so|libggml.*\.so|assets/kora_ime_bridge(64)?\.exe|litert|assets/public/risu/index\.html"
+          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -E "libllama_server\.so|libsd_server\.so|libggml.*\.so|assets/kora_ime_bridge(64)?\.exe|litert|assets/public/risu/index\.html"
           test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libllama_server.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libsd_server.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "assets/kora_ime_bridge64.exe") -ge 1
           test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "assets/kora_ime_bridge.exe") -ge 1
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)

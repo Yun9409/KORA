@@ -84,9 +84,9 @@ import {
 } from '../utils/sdStudioHelpers';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import {
+  normalizeNumericDraftInput,
   NumericInput,
   OptionalNumericInput,
-  stripLeadingZerosNumericDraft,
 } from './NumericInput';
 import { PromptPrefixPresetBar } from './PromptPrefixPresetBar';
 import { SdModelConfigModal } from './SdModelConfigModal';
@@ -187,6 +187,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [serverUpscalers, setServerUpscalers] = useState<string[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [vaultFiles, setVaultFiles] = useState<SdVaultFileEntry[]>([]);
+  const [nativeSdState, setNativeSdState] = useState<{
+    hasBinary: boolean;
+    running: boolean;
+  } | null>(null);
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
 
   // Modals / Pickers
@@ -261,7 +265,20 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     [galleryItems]
   );
 
-  // Discover KORA private vault files
+  // Discover KORA private vault files + native sd-server state
+  const refreshNativeSdState = useCallback(() => {
+    if (!isNativeAndroidApp()) return;
+    KoraOnDevice.getEngineStatus({ light: false })
+      .then((st) => {
+        if (!st) return;
+        setNativeSdState({
+          hasBinary: Boolean(st.hasSdBinary),
+          running: Boolean(st.sdRunning),
+        });
+      })
+      .catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
     let active = true;
@@ -271,10 +288,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         setVaultFiles(Array.isArray(res.files) ? res.files : []);
       })
       .catch(() => undefined);
+    refreshNativeSdState();
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshNativeSdState]);
 
   const refreshServerCatalog = useCallback(async () => {
     setLoadingCatalog(true);
@@ -300,6 +318,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     if (res.models && res.models.length > 0) {
       setServerModels(res.models);
     }
+    refreshNativeSdState();
   };
 
   const safeSdModelName = settings.sdModelName || '';
@@ -625,6 +644,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         abortControllerRef.current = null;
       }
       setGenerating(false);
+      refreshNativeSdState();
     }
   };
 
@@ -677,16 +697,22 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
                   selectedModel?.kind === 'api' && selectedModel.apiEndpoint
                     ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
-                    : serverModels.length > 0
+                    : nativeSdState?.running || serverModels.length > 0
                       ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                      : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                      : nativeSdState?.hasBinary
+                        ? 'bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                        : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
                 }`}
               >
                 {selectedModel?.kind === 'api' && selectedModel.apiEndpoint
                   ? '원격 API'
-                  : serverModels.length > 0
-                    ? '연결됨'
-                    : '로컬 대기'}
+                  : nativeSdState?.running
+                    ? '내장 SD 실행 중'
+                    : serverModels.length > 0
+                      ? '연결됨'
+                      : nativeSdState?.hasBinary
+                        ? '내장 SD 준비'
+                        : '로컬 대기'}
               </span>
             </div>
           </div>
@@ -1425,10 +1451,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       </button>
                       <input
                         type="text"
-                        inputMode="decimal"
+                        inputMode="text"
                         value={newLoraWeightInput}
                         onChange={(e) => {
-                          const clean = stripLeadingZerosNumericDraft(e.target.value);
+                          const clean = normalizeNumericDraftInput(e.target.value, true);
                           if (
                             clean === '' ||
                             clean === '-' ||
@@ -1610,6 +1636,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             <NumericInput
                               value={lora.weight}
                               allowFloat
+                              allowNegative
                               fallbackOnEmpty={1}
                               onChange={(v) => {
                                 const next = [...(settings.activeLoras || [])];
@@ -2921,7 +2948,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           </button>
 
           {genError && (
-            <div className="rounded-2xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300">
+            <div className="rounded-2xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300 whitespace-pre-wrap break-words">
               {genError}
             </div>
           )}

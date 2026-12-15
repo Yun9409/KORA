@@ -87,6 +87,14 @@ export interface OnDeviceEngineStatus {
   aiCoreModelName?: string;
   aiCoreTokenLimit?: number;
   localApiToken?: string;
+  hasSdBinary?: boolean;
+  sdBinaryPath?: string;
+  sdRunning?: boolean;
+  sdLoadedModel?: string;
+  sdBaseUrl?: string;
+  sdActiveBackend?: string;
+  sdLogTail?: string;
+  localSdApiToken?: string;
   freeStorageGB: number;
   totalStorageGB: number;
   freeRamGB: number;
@@ -419,6 +427,71 @@ export function getLocalLlmAuthPort(): number {
   return cachedLocalLlmPort;
 }
 
+let cachedLocalSdAuthToken = '';
+let cachedLocalSdPort = 8081;
+export function setLocalSdAuthToken(token?: string, port?: number): void {
+  const clean = (token || '').trim();
+  if (clean) cachedLocalSdAuthToken = clean;
+  if (typeof port === 'number' && Number.isFinite(port) && port > 0) {
+    cachedLocalSdPort = Math.trunc(port);
+  }
+}
+export function getLocalSdAuthToken(): string {
+  return cachedLocalSdAuthToken;
+}
+export function getLocalSdAuthPort(): number {
+  return cachedLocalSdPort;
+}
+
+export interface StartSdServerParams {
+  port?: number;
+  modelName?: string;
+  checkpointPath?: string;
+  diffusionModelPath?: string;
+  highNoiseDiffusionModelPath?: string;
+  uncondDiffusionModelPath?: string;
+  vaePath?: string;
+  taePath?: string;
+  clipLPath?: string;
+  clipGPath?: string;
+  t5xxlPath?: string;
+  llmPath?: string;
+  llmVisionPath?: string;
+  clipVisionPath?: string;
+  tokenizerPath?: string;
+  controlNetPath?: string;
+  weightType?: string;
+  prediction?: string;
+  vaeFormat?: string;
+  rngType?: string;
+  tensorTypeRules?: string;
+  loraApplyMode?: string;
+  backend?: string;
+  modelDir?: string;
+  loraModelDir?: string;
+  extraArgs?: string;
+  cpuThreads?: number;
+  flashAttn?: string;
+  mmap?: string;
+  offloadParamsToCpu?: string;
+  keepClipOnCpu?: string;
+  keepControlNetOnCpu?: string;
+  keepVaeOnCpu?: string;
+  diffusionFlashAttn?: string;
+  vaeTiling?: string;
+}
+
+export interface StartSdServerResult {
+  ok: boolean;
+  reused?: boolean;
+  baseUrl: string;
+  port: number;
+  localApiToken?: string;
+  backend?: string;
+  modelName?: string;
+  loraModelDir?: string;
+}
+
 export interface RisuOtaStatus {
   hasOtaOverride: boolean;
   sha: string;
@@ -559,8 +632,11 @@ export interface KoraOnDevicePlugin {
   }>;
   startLlamaServer(options: StartLlamaParams): Promise<StartLlamaResult>;
   stopLlamaServer(): Promise<{ ok: boolean }>;
+  startSdServer(options: StartSdServerParams): Promise<StartSdServerResult>;
+  stopSdServer(): Promise<{ ok: boolean }>;
   unloadAllLocalEngines(options?: {
     excludeAiCore?: boolean;
+    excludeSd?: boolean;
   }): Promise<
     DeviceHardwareMetrics & {
       ok: boolean;

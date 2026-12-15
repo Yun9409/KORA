@@ -135,7 +135,7 @@ import { CollapsibleBlock } from './CollapsibleBlock';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import { PromptPrefixPresetBar } from './PromptPrefixPresetBar';
 import { LocalModelsView } from './LocalModelsView';
-import { NumericInput, stripLeadingZerosNumericDraft } from './NumericInput';
+import { normalizeNumericDraftInput, NumericInput } from './NumericInput';
 import { PromptTagAutocompleteDropdown, useTagInputFocus } from './TagAutocompletePanel';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { SdModelPickerSheet } from './SdModelPickerSheet';
@@ -3261,10 +3261,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     로컬 이미지 (SD)
                   </label>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
-                    {/^https?:\/\/(127\.0\.0\.1|localhost):8081(\/|$)/i.test(
+                    {/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(
                       (settings.sdBaseUrl || 'http://127.0.0.1:8081').trim()
                     )
-                      ? '로컬 연결 준비'
+                      ? engineStatus?.sdRunning
+                        ? '내장 SD 실행 중'
+                        : engineStatus?.hasSdBinary
+                          ? '내장 SD 준비됨'
+                          : '로컬 연결 대기'
                       : '사용자 주소 연결'}
                   </span>
                 </div>
@@ -3485,10 +3489,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         </button>
                         <input
                           type="text"
-                          inputMode="decimal"
+                          inputMode="text"
                           value={sdLoraWeight}
                           onChange={(e) => {
-                            const clean = stripLeadingZerosNumericDraft(e.target.value);
+                            const clean = normalizeNumericDraftInput(e.target.value, true);
                             if (
                               clean === '' ||
                               clean === '-' ||
@@ -3576,6 +3580,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                               <NumericInput
                                 value={lora.weight}
                                 allowFloat
+                                allowNegative
                                 fallbackOnEmpty={1}
                                 onChange={(v) => {
                                   const nextLoras = [...(settings.activeLoras || [])];

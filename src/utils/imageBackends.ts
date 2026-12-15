@@ -14,7 +14,9 @@ import {
   getEffectiveActiveSdLoras,
   getSelectedSdModelConfig,
   isSdVaultModelPath,
+  normalizeModelMatchKey,
   resolveSdStudioSettings,
+  resolveSharedSdFilePath,
 } from './sdStudioHelpers';
 import {
   applyComfyWorkflowOverridesToGraph,
@@ -44,7 +46,12 @@ import {
   sanitizeBearerToken,
   sendLocalLlmChat,
 } from './localBackends';
-import { isNativeAndroidApp } from './nativeBridge';
+import {
+  getLocalSdAuthToken,
+  isNativeAndroidApp,
+  KoraOnDevice,
+  setLocalSdAuthToken,
+} from './nativeBridge';
 import { runWithLocalLlmLifecycle } from './onDeviceLifecycle';
 
 export interface ImageGenerationProgress {
@@ -190,8 +197,11 @@ export function mapSamplerForBackend(rawSampler: string, backend: ImageBackendMo
       s.nai?.toLowerCase() === normalizedAlias.toLowerCase()
   );
   if (!found) return clean;
-  if (backend === 'forge' || backend === 'sd') {
+  if (backend === 'forge') {
     return found.forge || clean;
+  }
+  if (backend === 'sd') {
+    return found.value || clean;
   }
   if (backend === 'comfyui') return found.comfy || clean;
   if (backend === 'novelai') return found.nai || 'k_euler_ancestral';
@@ -208,8 +218,11 @@ export function mapSchedulerForBackend(rawScheduler: string, backend: ImageBacke
       s.nai?.toLowerCase() === clean.toLowerCase()
   );
   if (!found) return clean;
-  if (backend === 'forge' || backend === 'sd') {
+  if (backend === 'forge') {
     return found.forge || 'Automatic';
+  }
+  if (backend === 'sd') {
+    return found.value || clean;
   }
   if (backend === 'comfyui') return found.comfy || 'normal';
   if (backend === 'novelai') return found.nai || 'karras';
@@ -913,7 +926,8 @@ async function generateViaSdApi(
   params: GenerateImageParams,
   backendTag: ImageBackendMode,
   token?: string,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  options?: { isSdCppServer?: boolean }
 ): Promise<GenerateImageResult> {
   const clean = normalizeUrl(baseOrFullUrl) || 'http://127.0.0.1:7860';
   const isImg2Img = Boolean(params.initImageDataUrl);
@@ -930,6 +944,11 @@ async function generateViaSdApi(
   const sdStudio = backendTag === 'sd' ? resolveSdStudioSettings(settings.sdStudio) : null;
   const showPreview = backendTag === 'sd' ? (sdStudio?.showDiffusionProcess ?? true) : true;
 
+  const isSdCpp =
+    backendTag === 'sd'
+      ? (options?.isSdCppServer ?? (await detectIsSdCppServer(rootUrl, token, extraHeaders)))
+      : false;
+
   const basePrompt =
     backendTag === 'sd' && settings.imgPromptPrefix?.trim()
       ? combineImagePrompt(settings.imgPromptPrefix.trim(), params.prompt)
@@ -937,7 +956,7 @@ async function generateViaSdApi(
   const effectiveLoras =
     backendTag === 'sd' ? getEffectiveActiveSdLoras(settings) : settings.activeLoras;
   const promptWithLoras =
-    params.promptOnly && backendTag !== 'sd'
+    (params.promptOnly && backendTag !== 'sd') || isSdCpp
       ? basePrompt
       : appendActiveLorasToPrompt(basePrompt, effectiveLoras);
   const samplerName = mapSamplerForBackend(settings.imgSampler, backendTag);
@@ -1013,6 +1032,22 @@ async function generateViaSdApi(
     }
     if (sdExt.sdcppExt) {
       payload.sdcpp = sdExt.sdcppExt;
+    }
+    if (isSdCpp) {
+      if (typeof cleanOverrides.CLIP_stop_at_last_layers === 'number') {
+        payload.clip_skip = cleanOverrides.CLIP_stop_at_last_layers;
+      }
+      const activeStructuredLoras = (effectiveLoras || []).filter(
+        (l) => l.enabled !== false && Number.isFinite(l.weight) && l.weight !== 0
+      );
+      if (activeStructuredLoras.length > 0) {
+        payload.lora = await buildSdCppLoraPayloadList(
+          rootUrl,
+          activeStructuredLoras,
+          token,
+          extraHeaders
+        );
+      }
     }
     for (const [k, v] of Object.entries(payload)) {
       if (v === null || v === undefined || v === 'default') {
@@ -2816,6 +2851,203 @@ export function isDirectImageGenTriggerCommand(input: string): boolean {
   return DIRECT_GEN_CMD_EXACT_RE.test(trimmed) || DIRECT_GEN_CMD_ALT_RE.test(trimmed);
 }
 
+const sdCppCapCache = new Map<string, boolean>();
+
+function resolveSdToken(settings: EngineSettings, targetUrl: string): string {
+  const configured = getEffectiveImageToken(settings, 'sd');
+  if (configured) return configured;
+  if (isNativeAndroidApp() && isLoopbackHttpUrl(targetUrl)) {
+    return getLocalSdAuthToken();
+  }
+  return '';
+}
+
+async function detectIsSdCppServer(
+  rootUrl: string,
+  token?: string,
+  extraHeaders: Record<string, string> = {}
+): Promise<boolean> {
+  const cleanRoot = normalizeUrl(rootUrl).replace(/\/sdapi\/v1.*$/i, '');
+  if (!cleanRoot) return false;
+  if (sdCppCapCache.has(cleanRoot)) {
+    return sdCppCapCache.get(cleanRoot) === true;
+  }
+  try {
+    await resolveRemoteOrJsonCall({
+      targetUrl: `${cleanRoot}/sdcpp/v1/capabilities`,
+      method: 'GET',
+      token,
+      extraHeaders,
+      timeoutMs: 1800,
+    });
+    sdCppCapCache.set(cleanRoot, true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function buildSdCppLoraPayloadList(
+  rootUrl: string,
+  activeLoras: ActiveLoraItem[],
+  token?: string,
+  extraHeaders: Record<string, string> = {}
+): Promise<Array<{ path: string; multiplier: number }>> {
+  let serverEntries: Array<{ name?: string; path?: string }> = [];
+  try {
+    const res = await resolveRemoteOrJsonCall({
+      targetUrl: `${rootUrl}/sdapi/v1/loras`,
+      method: 'GET',
+      token,
+      extraHeaders,
+      timeoutMs: 3000,
+    });
+    if (Array.isArray(res.data)) {
+      serverEntries = res.data as Array<{ name?: string; path?: string }>;
+    }
+  } catch {
+    // Fall back to relative filenames when /sdapi/v1/loras is unavailable
+  }
+
+  return activeLoras.map((l) => {
+    const rawSource = (l.filePath || l.name || '').trim();
+    const baseName = rawSource.split(/[\\/]/).pop() || rawSource;
+    const wantedKey = normalizeModelMatchKey(l.filePath || l.name);
+    const matched = serverEntries.find((entry) => {
+      const entryPath = (entry.path || '').trim();
+      const entryName = (entry.name || '').trim();
+      if (!entryPath && !entryName) return false;
+      if (entryPath && (entryPath === baseName || entryPath === rawSource)) return true;
+      return (
+        normalizeModelMatchKey(entryPath) === wantedKey ||
+        normalizeModelMatchKey(entryName) === wantedKey
+      );
+    });
+    const fallbackPath = /\.(safetensors|ckpt|pt|gguf)$/i.test(baseName)
+      ? baseName
+      : l.name.trim();
+    return {
+      path: (matched?.path || fallbackPath).trim(),
+      multiplier: Number(l.weight),
+    };
+  });
+}
+
+async function ensureEmbeddedLocalSdServer(
+  settings: EngineSettings,
+  targetBase: string,
+  onProgress?: (progress: ImageGenerationProgress) => void
+): Promise<{ token: string; isSdCppServer: boolean }> {
+  const rootBase = normalizeUrl(targetBase).replace(/\/sdapi\/v1.*$/i, '');
+  let port = 8081;
+  try {
+    const u = new URL(rootBase);
+    const parsedPort = Number(u.port);
+    if (Number.isFinite(parsedPort) && parsedPort > 0) port = Math.trunc(parsedPort);
+  } catch {
+    port = 8081;
+  }
+
+  let token = resolveSdToken(settings, rootBase);
+  const selectedModel = getSelectedSdModelConfig(settings);
+  const sdStudio = resolveSdStudioSettings(settings.sdStudio);
+
+  const rawCkpt =
+    selectedModel?.checkpointPath ||
+    (selectedModel?.kind !== 'dit' && !selectedModel?.diffusionModelPath
+      ? settings.sdModelName
+      : '');
+  const rawDiff =
+    selectedModel?.diffusionModelPath ||
+    (selectedModel?.kind === 'dit' && !selectedModel?.checkpointPath
+      ? settings.sdModelName
+      : '');
+
+  const checkpointPath = resolveSharedSdFilePath(rawCkpt, 'model', sdStudio.sharedPaths);
+  const diffusionModelPath = resolveSharedSdFilePath(rawDiff, 'model', sdStudio.sharedPaths);
+  const highNoiseDiffusionModelPath = resolveSharedSdFilePath(
+    selectedModel?.highNoiseDiffusionModelPath,
+    'model',
+    sdStudio.sharedPaths
+  );
+  const uncondDiffusionModelPath = resolveSharedSdFilePath(
+    selectedModel?.uncondDiffusionModelPath,
+    'model',
+    sdStudio.sharedPaths
+  );
+  const vaePath = resolveSharedSdFilePath(selectedModel?.vaePath, 'vae', sdStudio.sharedPaths);
+  const taePath = resolveSharedSdFilePath(selectedModel?.taePath, 'vae', sdStudio.sharedPaths);
+
+  onProgress?.({
+    phase: `로컬 SD 엔진 (${selectedModel?.name || settings.sdModelName || `포트 ${port}`}) 준비 중...`,
+  });
+
+  try {
+    const startRes = await KoraOnDevice.startSdServer({
+      port,
+      modelName: selectedModel?.name || settings.sdModelName || '',
+      checkpointPath: checkpointPath || undefined,
+      diffusionModelPath: diffusionModelPath || undefined,
+      highNoiseDiffusionModelPath: highNoiseDiffusionModelPath || undefined,
+      uncondDiffusionModelPath: uncondDiffusionModelPath || undefined,
+      vaePath: vaePath || undefined,
+      taePath: taePath || undefined,
+      clipLPath: selectedModel?.clipLPath || undefined,
+      clipGPath: selectedModel?.clipGPath || undefined,
+      t5xxlPath: selectedModel?.t5xxlPath || undefined,
+      llmPath: selectedModel?.llmPath || undefined,
+      llmVisionPath: selectedModel?.llmVisionPath || undefined,
+      clipVisionPath: selectedModel?.clipVisionPath || undefined,
+      tokenizerPath: selectedModel?.tokenizerPath || undefined,
+      controlNetPath: selectedModel?.controlNetPath || undefined,
+      weightType: selectedModel?.weightType || undefined,
+      prediction: selectedModel?.prediction || undefined,
+      vaeFormat: selectedModel?.vaeFormat || undefined,
+      rngType: selectedModel?.rngType || undefined,
+      tensorTypeRules: selectedModel?.tensorTypeRules || undefined,
+      loraApplyMode: selectedModel?.loraApplyMode || undefined,
+      backend: selectedModel?.backend || undefined,
+      modelDir: sdStudio.sharedPaths.modelsDir || undefined,
+      loraModelDir: sdStudio.sharedPaths.lorasDir || undefined,
+      extraArgs: selectedModel?.extraLoadArgs || undefined,
+      cpuThreads: selectedModel?.cpuThreads,
+      flashAttn: selectedModel?.flashAttn || undefined,
+      mmap: selectedModel?.mmap || undefined,
+      offloadParamsToCpu: selectedModel?.offloadParamsToCpu || undefined,
+      keepClipOnCpu: selectedModel?.keepClipOnCpu || undefined,
+      keepControlNetOnCpu: selectedModel?.keepControlNetOnCpu || undefined,
+      keepVaeOnCpu: selectedModel?.keepVaeOnCpu || undefined,
+      diffusionFlashAttn: selectedModel?.diffusionFlashAttn || undefined,
+      vaeTiling: selectedModel?.vaeTilingDefault || undefined,
+    });
+    if (startRes?.localApiToken) {
+      setLocalSdAuthToken(startRes.localApiToken, startRes.port || port);
+      if (!getEffectiveImageToken(settings, 'sd')) {
+        token = startRes.localApiToken;
+      }
+    }
+    sdCppCapCache.set(rootBase, true);
+    return { token, isSdCppServer: true };
+  } catch (startErr) {
+    const startMsg = startErr instanceof Error ? startErr.message : String(startErr);
+    // If native binary is not yet in an older APK, check whether an external loopback server is already listening
+    try {
+      await resolveRemoteOrJsonCall({
+        targetUrl: `${rootBase}/sdapi/v1/options`,
+        method: 'GET',
+        token,
+        timeoutMs: 1500,
+      });
+      const isSdCpp = await detectIsSdCppServer(rootBase, token);
+      return { token, isSdCppServer: isSdCpp };
+    } catch {
+      throw new Error(
+        `로컬 SD 서버(${rootBase}, 포트 ${port}) 실행 실패: ${startMsg}`
+      );
+    }
+  }
+}
+
 /**
  * 8. 로컬 이미지 (SD) (`http://127.0.0.1:8081` SDAPI `/sdapi/v1/txt2img` & `/sdapi/v1/img2img`)
  * Supports custom API model configurations (`kind === 'api'`) with body template JSON overrides.
@@ -2893,10 +3125,30 @@ async function generateViaLaylaSd(
 
   const targetBase = normalizeUrl(settings.sdBaseUrl || 'http://127.0.0.1:8081') || 'http://127.0.0.1:8081';
   const rootBase = targetBase.replace(/\/sdapi\/v1.*$/i, '');
-  const token = getEffectiveImageToken(settings, 'sd');
+  const actionPath = params.initImageDataUrl ? 'img2img' : 'txt2img';
+  const actionUrl = /\/sdapi\/v1\/(txt2img|img2img)$/i.test(targetBase)
+    ? targetBase
+    : `${rootBase}/sdapi/v1/${actionPath}`;
+  let token = resolveSdToken(settings, targetBase);
+  let isSdCppServer: boolean | undefined;
   const sdStudio = resolveSdStudioSettings(settings.sdStudio);
+
+  if (isNativeAndroidApp() && isLoopbackHttpUrl(targetBase)) {
+    const ensured = await ensureEmbeddedLocalSdServer(settings, targetBase, params.onProgress);
+    token = ensured.token;
+    isSdCppServer = ensured.isSdCppServer;
+  }
+
   try {
-    let result = await generateViaSdApi(targetBase, settings, params, 'sd', token);
+    let result = await generateViaSdApi(
+      targetBase,
+      settings,
+      params,
+      'sd',
+      token,
+      undefined,
+      isSdCppServer !== undefined ? { isSdCppServer } : undefined
+    );
     if (sdStudio.autoUpscale && !params.signal?.aborted) {
       try {
         params.onProgress?.({
@@ -2936,12 +3188,15 @@ async function generateViaLaylaSd(
     if (err instanceof Error && err.name === 'AbortError') throw err;
     const msg = err instanceof Error ? err.message : String(err);
     if (/409/.test(msg)) {
-      throw new Error('SD 엔진이 현재 다른 이미지를 생성 중입니다. 잠시 후 다시 시도해 주세요.');
+      throw new Error(`SD 엔진(${actionUrl})이 현재 다른 이미지를 생성 중입니다 (HTTP 409). 잠시 후 다시 시도해 주세요.`);
     }
     if (/failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)) {
       throw new Error(
-        `로컬 SD 서버(${targetBase})에 연결할 수 없습니다. SD 엔진 실행 상태와 엔드포인트 주소를 확인하거나 원격 API 모델을 선택해 주세요.`
+        `로컬 SD 서버(${actionUrl})에 연결할 수 없습니다.\n원인: ${msg}`
       );
+    }
+    if (!msg.includes(rootBase)) {
+      throw new Error(`SD 생성 오류 (${actionUrl}): ${msg}`);
     }
     throw err;
   }
@@ -2958,7 +3213,7 @@ export async function fetchSdBackendCatalog(settings: EngineSettings): Promise<{
     /\/sdapi\/v1.*$/i,
     ''
   );
-  const token = getEffectiveImageToken(settings, 'sd');
+  const token = resolveSdToken(settings, base);
   const [modelsRes, lorasRes, upscalersRes, samplersRes, schedulersRes] = await Promise.all([
     resolveRemoteOrJsonCall({
       targetUrl: `${base}/sdapi/v1/sd-models`,
@@ -3137,53 +3392,83 @@ export async function testImageBackendConnection(
         /\/sdapi\/v1.*$/i,
         ''
       );
-      const token = getEffectiveImageToken(settings, 'sd');
-      const [modelsRes, samplersRes, schedulersRes] = await Promise.all([
-        resolveRemoteOrJsonCall({
-          targetUrl: `${base}/sdapi/v1/sd-models`,
-          method: 'GET',
-          token,
-          extraHeaders,
-          timeoutMs: 10000,
-        }),
-        resolveRemoteOrJsonCall({
-          targetUrl: `${base}/sdapi/v1/samplers`,
-          method: 'GET',
-          token,
-          extraHeaders,
-          timeoutMs: 8000,
-        }).catch(() => null),
-        resolveRemoteOrJsonCall({
-          targetUrl: `${base}/sdapi/v1/schedulers`,
-          method: 'GET',
-          token,
-          extraHeaders,
-          timeoutMs: 8000,
-        }).catch(() => null),
-      ]);
-      const models = Array.isArray(modelsRes.data)
-        ? (modelsRes.data as Array<{ title?: string; model_name?: string }>)
-            .map((m) => m.title || m.model_name || '')
-            .filter(Boolean)
-        : [];
-      const samplers = Array.isArray(samplersRes?.data)
-        ? (samplersRes?.data as Array<{ name?: string }>)
-            .map((s) => s.name || '')
-            .filter(Boolean)
-        : [];
-      const schedulers = Array.isArray(schedulersRes?.data)
-        ? (schedulersRes?.data as Array<{ name?: string; label?: string }>)
-            .map((s) => s.name || s.label || '')
-            .filter(Boolean)
-        : [];
-      return {
-        ok: true,
-        latencyMs: Math.round(performance.now() - start),
-        message: `로컬 이미지 (SD) 연결 성공 · 모델 ${models.length}개 · 샘플러 ${samplers.length}개`,
-        models,
-        samplers,
-        schedulers,
-      };
+      const token = resolveSdToken(settings, base);
+      try {
+        const [modelsRes, samplersRes, schedulersRes] = await Promise.all([
+          resolveRemoteOrJsonCall({
+            targetUrl: `${base}/sdapi/v1/sd-models`,
+            method: 'GET',
+            token,
+            extraHeaders,
+            timeoutMs: 10000,
+          }),
+          resolveRemoteOrJsonCall({
+            targetUrl: `${base}/sdapi/v1/samplers`,
+            method: 'GET',
+            token,
+            extraHeaders,
+            timeoutMs: 8000,
+          }).catch(() => null),
+          resolveRemoteOrJsonCall({
+            targetUrl: `${base}/sdapi/v1/schedulers`,
+            method: 'GET',
+            token,
+            extraHeaders,
+            timeoutMs: 8000,
+          }).catch(() => null),
+        ]);
+        const models = Array.isArray(modelsRes.data)
+          ? (modelsRes.data as Array<{ title?: string; model_name?: string }>)
+              .map((m) => m.title || m.model_name || '')
+              .filter(Boolean)
+          : [];
+        const samplers = Array.isArray(samplersRes?.data)
+          ? (samplersRes?.data as Array<{ name?: string }>)
+              .map((s) => s.name || '')
+              .filter(Boolean)
+          : [];
+        const schedulers = Array.isArray(schedulersRes?.data)
+          ? (schedulersRes?.data as Array<{ name?: string; label?: string }>)
+              .map((s) => s.name || s.label || '')
+              .filter(Boolean)
+          : [];
+        return {
+          ok: true,
+          latencyMs: Math.round(performance.now() - start),
+          message: `로컬 이미지 (SD) 연결 성공 (${base}) · 모델 ${models.length}개 · 샘플러 ${samplers.length}개`,
+          models,
+          samplers,
+          schedulers,
+        };
+      } catch (sdProbeErr) {
+        const errMsg = sdProbeErr instanceof Error ? sdProbeErr.message : String(sdProbeErr);
+        if (isNativeAndroidApp() && isLoopbackHttpUrl(base)) {
+          try {
+            const st = await KoraOnDevice.getEngineStatus({ light: false });
+            if (st.hasSdBinary && !st.sdRunning) {
+              return {
+                ok: true,
+                latencyMs: Math.round(performance.now() - start),
+                message: `내장 로컬 SD 엔진 준비됨 (이미지 생성 시 자동 시작 · ${base})`,
+              };
+            }
+            if (st.hasSdBinary === false) {
+              return {
+                ok: false,
+                latencyMs: Math.round(performance.now() - start),
+                message: `연결 실패 (${base}): ${errMsg} — 내장 sd-server 바이너리(libsd_server.so)가 없는 APK입니다. 최신 APK를 설치해 주세요.`,
+              };
+            }
+          } catch {
+            // Fall through to detailed connection error
+          }
+        }
+        return {
+          ok: false,
+          latencyMs: Math.round(performance.now() - start),
+          message: `연결 실패 (${base}/sdapi/v1/sd-models): ${errMsg}`,
+        };
+      }
     }
 
     if (backend === 'openrouter') {

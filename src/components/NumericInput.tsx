@@ -4,6 +4,22 @@ export function stripLeadingZerosNumericDraft(raw: string): string {
   return raw.replace(/^(-?)0+(\d)/, '$1$2');
 }
 
+export function normalizeNumericDraftInput(raw: string, allowNegative = true): string {
+  let normalized = raw
+    .replace(/[−–—－]/g, '-')
+    .replace(/．/g, '.')
+    .replace(/^\+/, '');
+  if (allowNegative) {
+    // Allow tapping '-' after an existing number (e.g. "1-" -> "-1", "-1-" -> "1") on mobile keyboards
+    if (/^\d*\.?\d*-$/.test(normalized) && normalized !== '-') {
+      normalized = `-${normalized.slice(0, -1)}`;
+    } else if (/^-\d*\.?\d*-$/.test(normalized)) {
+      normalized = normalized.slice(1, -1);
+    }
+  }
+  return stripLeadingZerosNumericDraft(normalized);
+}
+
 interface NumericInputProps {
   value: number;
   onChange: (next: number) => void;
@@ -11,6 +27,7 @@ interface NumericInputProps {
   max?: number;
   roundMultiple?: number;
   allowMinusOne?: boolean;
+  allowNegative?: boolean;
   allowFloat?: boolean;
   fallbackOnEmpty?: number;
   placeholder?: string;
@@ -31,6 +48,7 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   max,
   roundMultiple,
   allowMinusOne = false,
+  allowNegative = false,
   allowFloat = false,
   fallbackOnEmpty = 0,
   placeholder,
@@ -38,6 +56,7 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   ariaLabel,
   disabled = false,
 }) => {
+  const canBeNegative = Boolean(allowNegative || allowMinusOne || (min !== undefined && min < 0));
   const [draft, setDraft] = useState<string>(() => String(value));
   const [focused, setFocused] = useState(false);
 
@@ -89,30 +108,37 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const raw = stripLeadingZerosNumericDraft(e.target.value);
-    if (
-      raw === '' ||
-      raw === '-' ||
-      (allowFloat && (raw === '.' || raw === '-.' || /^-?\d*\.\d*$/.test(raw))) ||
-      /^-?\d+$/.test(raw)
-    ) {
+    const raw = normalizeNumericDraftInput(e.target.value, canBeNegative);
+    if (!canBeNegative && raw.includes('-')) {
+      return;
+    }
+    const isValidDraft = canBeNegative
+      ? raw === '' ||
+        raw === '-' ||
+        (allowFloat && (raw === '.' || raw === '-.' || /^-?\d*\.?\d*$/.test(raw))) ||
+        /^-?\d+$/.test(raw)
+      : raw === '' ||
+        (allowFloat && (raw === '.' || /^\d*\.?\d*$/.test(raw))) ||
+        /^\d+$/.test(raw);
+    if (isValidDraft) {
       setDraft(raw);
       draftRef.current = raw;
       if (raw !== '' && raw !== '-' && raw !== '.' && raw !== '-.') {
         const parsed = Number(raw);
         if (Number.isFinite(parsed)) {
-          if (allowMinusOne && parsed === -1) {
+          const cleanParsed = Object.is(parsed, -0) ? 0 : parsed;
+          if (allowMinusOne && cleanParsed === -1) {
             onChange(-1);
           } else if (
-            (min === undefined || parsed >= min) &&
-            (max === undefined || parsed <= max)
+            (min === undefined || cleanParsed >= min) &&
+            (max === undefined || cleanParsed <= max)
           ) {
             const normalized = allowFloat
-              ? parsed
+              ? cleanParsed
               : roundMultiple && roundMultiple > 1
-                ? Math.round(parsed / roundMultiple) * roundMultiple
-                : Math.trunc(parsed);
-            onChange(normalized);
+                ? Math.round(cleanParsed / roundMultiple) * roundMultiple
+                : Math.trunc(cleanParsed);
+            onChange(Object.is(normalized, -0) ? 0 : normalized);
           }
         }
       }
@@ -148,7 +174,7 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   return (
     <input
       type="text"
-      inputMode={allowFloat ? 'decimal' : 'numeric'}
+      inputMode={canBeNegative ? 'text' : allowFloat ? 'decimal' : 'numeric'}
       value={draft}
       disabled={disabled}
       placeholder={placeholder}
@@ -169,6 +195,7 @@ interface OptionalNumericInputProps {
   onChange: (next: number | undefined) => void;
   min?: number;
   max?: number;
+  allowNegative?: boolean;
   allowFloat?: boolean;
   placeholder?: string;
   className?: string;
@@ -185,12 +212,14 @@ export const OptionalNumericInput: React.FC<OptionalNumericInputProps> = ({
   onChange,
   min,
   max,
+  allowNegative = false,
   allowFloat = false,
   placeholder,
   className = '',
   ariaLabel,
   disabled = false,
 }) => {
+  const canBeNegative = Boolean(allowNegative || (min !== undefined && min < 0));
   const formatVal = (v: number | undefined) =>
     typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
 
@@ -245,13 +274,19 @@ export const OptionalNumericInput: React.FC<OptionalNumericInputProps> = ({
   }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const raw = stripLeadingZerosNumericDraft(e.target.value);
-    if (
-      raw === '' ||
-      raw === '-' ||
-      (allowFloat && (raw === '.' || raw === '-.' || /^-?\d*\.\d*$/.test(raw))) ||
-      /^-?\d+$/.test(raw)
-    ) {
+    const raw = normalizeNumericDraftInput(e.target.value, canBeNegative);
+    if (!canBeNegative && raw.includes('-')) {
+      return;
+    }
+    const isValidDraft = canBeNegative
+      ? raw === '' ||
+        raw === '-' ||
+        (allowFloat && (raw === '.' || raw === '-.' || /^-?\d*\.?\d*$/.test(raw))) ||
+        /^-?\d+$/.test(raw)
+      : raw === '' ||
+        (allowFloat && (raw === '.' || /^\d*\.?\d*$/.test(raw))) ||
+        /^\d+$/.test(raw);
+    if (isValidDraft) {
       setDraft(raw);
       draftRef.current = raw;
       if (raw === '') {
@@ -260,12 +295,13 @@ export const OptionalNumericInput: React.FC<OptionalNumericInputProps> = ({
       }
       if (raw !== '-' && raw !== '.' && raw !== '-.') {
         const parsed = Number(raw);
+        const cleanParsed = Object.is(parsed, -0) ? 0 : parsed;
         if (
-          Number.isFinite(parsed) &&
-          (min === undefined || parsed >= min) &&
-          (max === undefined || parsed <= max)
+          Number.isFinite(cleanParsed) &&
+          (min === undefined || cleanParsed >= min) &&
+          (max === undefined || cleanParsed <= max)
         ) {
-          onChange(allowFloat ? parsed : Math.trunc(parsed));
+          onChange(allowFloat ? cleanParsed : Math.trunc(cleanParsed));
         }
       }
     }
@@ -298,7 +334,7 @@ export const OptionalNumericInput: React.FC<OptionalNumericInputProps> = ({
   return (
     <input
       type="text"
-      inputMode={allowFloat ? 'decimal' : 'numeric'}
+      inputMode={canBeNegative ? 'text' : allowFloat ? 'decimal' : 'numeric'}
       value={draft}
       disabled={disabled}
       placeholder={placeholder}

@@ -242,12 +242,29 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean llamaSupportsApiKeyFlag = false;
     private volatile String localLlmApiToken = "";
 
+    // Embedded stable-diffusion.cpp (sd-server) process state
+    private volatile Process sdProcess = null;
+    private volatile int sdPort = 8081;
+    private volatile String sdLoadedModel = "";
+    private volatile String sdLoadedSignature = "";
+    private volatile String sdActiveBackend = "";
+    private final Deque<String> sdLogRing = new ArrayDeque<>();
+    private volatile String localSdApiToken = "";
+
     private synchronized String getOrCreateLocalLlmApiToken() {
         if (localLlmApiToken == null || localLlmApiToken.isEmpty()) {
             localLlmApiToken = UUID.randomUUID().toString().replace("-", "")
                 + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         }
         return localLlmApiToken;
+    }
+
+    private synchronized String getOrCreateLocalSdApiToken() {
+        if (localSdApiToken == null || localSdApiToken.isEmpty()) {
+            localSdApiToken = UUID.randomUUID().toString().replace("-", "")
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        }
+        return localSdApiToken;
     }
 
     private static String resolveSafeLocalCorsOrigin(String rawOrigin) {
@@ -1481,23 +1498,37 @@ public class KoraOnDevicePlugin extends Plugin {
         Runnable resolveStatus = () -> {
             try {
                 boolean llamaAlive = llamaProcess != null && llamaProcess.isAlive();
+                boolean sdAlive = sdProcess != null && sdProcess.isAlive();
                 boolean liteRtReady = liteRtEngine != null;
 
                 JSObject ret = new JSObject();
                 if (!light) {
                     File llamaBin = getNativeBinary("libllama_server.so");
+                    File sdBin = getNativeBinary("libsd_server.so");
                     ret.put("hasLlamaBinary", llamaBin.exists() && llamaBin.canExecute());
                     ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
+                    ret.put("hasSdBinary", sdBin.exists() && sdBin.canExecute());
+                    ret.put("sdBinaryPath", sdBin.getAbsolutePath());
                     ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
                     ret.put("hasAllFilesAccess", hasAllFilesAccess());
                     ret.put("llamaLogTail", getLlamaLogTail());
+                    ret.put("sdLogTail", getSdLogTail());
                 } else {
+                    File sdBinLight = getNativeBinary("libsd_server.so");
                     ret.put("hasLlamaBinary", llamaAlive);
                     ret.put("llamaBinaryPath", "");
+                    ret.put("hasSdBinary", sdAlive || (sdBinLight.exists() && sdBinLight.canExecute()));
+                    ret.put("sdBinaryPath", "");
                     ret.put("nativeLibDir", "");
                     ret.put("hasAllFilesAccess", true);
                     ret.put("llamaLogTail", "");
+                    ret.put("sdLogTail", "");
                 }
+                ret.put("sdRunning", sdAlive);
+                ret.put("sdLoadedModel", sdAlive ? sdLoadedModel : "");
+                ret.put("sdBaseUrl", "http://127.0.0.1:" + sdPort);
+                ret.put("sdActiveBackend", sdAlive ? sdActiveBackend : "");
+                ret.put("localSdApiToken", getOrCreateLocalSdApiToken());
                 ret.put("hasLiteRtEngine", true);
                 ret.put("llamaRunning", llamaAlive);
                 ret.put("llamaLoadedModel", llamaAlive ? llamaLoadedModel : "");
@@ -3427,10 +3458,12 @@ public class KoraOnDevicePlugin extends Plugin {
     @PluginMethod
     public void unloadAllLocalEngines(PluginCall call) {
         final boolean excludeAiCore = safeBool(call, "excludeAiCore", false);
+        final boolean excludeSd = safeBool(call, "excludeSd", false);
         IO_EXECUTOR.execute(() -> {
             List<String> unloaded = ensureAllLocalEnginesUnloadedInternal(
                 "plugin.unloadAllLocalEngines",
                 excludeAiCore,
+                excludeSd,
                 null
             );
             MemoryStats after = readRealMemoryStats();
@@ -3445,11 +3478,11 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(String reason) {
-        return ensureAllLocalEnginesUnloadedInternal(reason, false, null);
+        return ensureAllLocalEnginesUnloadedInternal(reason, false, false, null);
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(String reason, Context ctxOverride) {
-        return ensureAllLocalEnginesUnloadedInternal(reason, false, ctxOverride);
+        return ensureAllLocalEnginesUnloadedInternal(reason, false, false, ctxOverride);
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(
@@ -3457,11 +3490,24 @@ public class KoraOnDevicePlugin extends Plugin {
         boolean excludeAiCore,
         Context ctxOverride
     ) {
+        return ensureAllLocalEnginesUnloadedInternal(reason, excludeAiCore, false, ctxOverride);
+    }
+
+    private List<String> ensureAllLocalEnginesUnloadedInternal(
+        String reason,
+        boolean excludeAiCore,
+        boolean excludeSd,
+        Context ctxOverride
+    ) {
         List<String> unloaded = new ArrayList<>();
         synchronized (engineSwitchLock) {
             String prevLlamaName = llamaLoadedModel;
             if (stopLlamaInternal()) {
                 unloaded.add(prevLlamaName.isEmpty() ? "llama.cpp" : prevLlamaName);
+            }
+            String prevSdName = sdLoadedModel;
+            if (!excludeSd && stopSdInternal()) {
+                unloaded.add(prevSdName.isEmpty() ? "stable-diffusion.cpp" : prevSdName);
             }
             String prevLiteRtName = liteRtLoadedModel;
             if (unloadLiteRtInternal()) {
@@ -3504,7 +3550,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 long deadline = System.currentTimeMillis() + 650L;
                 while (System.currentTimeMillis() < deadline) {
                     Process p = llamaProcess;
-                    if (p == null || !p.isAlive()) {
+                    Process sdp = sdProcess;
+                    boolean llamaGone = (p == null || !p.isAlive());
+                    boolean sdGone = excludeSd || (sdp == null || !sdp.isAlive());
+                    if (llamaGone && sdGone) {
                         try {
                             Thread.sleep(220L);
                         } catch (InterruptedException ignored) {
@@ -3522,6 +3571,603 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
         return unloaded;
+    }
+
+    private static String safeTrimStr(String s) {
+        return s != null ? s.trim() : "";
+    }
+
+    private String resolveSdInputPath(String rawPath, File sdVaultRoot, String subDir, String modelDir) {
+        String trimmed = safeTrimStr(rawPath);
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.startsWith("content://")) {
+            Uri uri = Uri.parse(trimmed);
+            String direct = resolveRealPathFromUri(getContext(), uri, queryDisplayName(getContext(), uri));
+            if (direct != null && !direct.trim().isEmpty()) {
+                trimmed = direct.trim();
+            }
+        }
+        File directFile = new File(trimmed);
+        if (directFile.isFile() && directFile.canRead()) {
+            return directFile.getAbsolutePath();
+        }
+        if (trimmed.startsWith("/")) {
+            return null;
+        }
+        if (sdVaultRoot != null) {
+            File inSub = new File(new File(sdVaultRoot, subDir), trimmed);
+            if (inSub.isFile() && inSub.canRead()) {
+                return inSub.getAbsolutePath();
+            }
+            File inRoot = new File(sdVaultRoot, trimmed);
+            if (inRoot.isFile() && inRoot.canRead()) {
+                return inRoot.getAbsolutePath();
+            }
+        }
+        if (modelDir != null && !modelDir.isEmpty()) {
+            File inDirSub = new File(new File(modelDir, subDir), trimmed);
+            if (inDirSub.isFile() && inDirSub.canRead()) {
+                return inDirSub.getAbsolutePath();
+            }
+            File inDir = new File(modelDir, trimmed);
+            if (inDir.isFile() && inDir.canRead()) {
+                return inDir.getAbsolutePath();
+            }
+        }
+        return trimmed;
+    }
+
+    @PluginMethod
+    public void startSdServer(PluginCall call) {
+        final File sdBin = getNativeBinary("libsd_server.so");
+        if (!sdBin.exists() || !sdBin.canExecute()) {
+            call.reject("내장 SD 엔진 바이너리(libsd_server.so)가 현재 APK에 포함되어 있지 않습니다. 경로: " + sdBin.getAbsolutePath());
+            return;
+        }
+
+        final int port = Math.max(1024, Math.min(65535, safeInt(call, "port", 8081)));
+        final String modelName = safeTrimStr(call.getString("modelName", ""));
+        final String checkpointPath = safeTrimStr(call.getString("checkpointPath", ""));
+        final String diffusionModelPath = safeTrimStr(call.getString("diffusionModelPath", ""));
+        final String highNoiseDiffusionModelPath = safeTrimStr(call.getString("highNoiseDiffusionModelPath", ""));
+        final String uncondDiffusionModelPath = safeTrimStr(call.getString("uncondDiffusionModelPath", ""));
+        final String vaePath = safeTrimStr(call.getString("vaePath", ""));
+        final String taePath = safeTrimStr(call.getString("taePath", ""));
+        final String clipLPath = safeTrimStr(call.getString("clipLPath", ""));
+        final String clipGPath = safeTrimStr(call.getString("clipGPath", ""));
+        final String t5xxlPath = safeTrimStr(call.getString("t5xxlPath", ""));
+        final String llmPath = safeTrimStr(call.getString("llmPath", ""));
+        final String llmVisionPath = safeTrimStr(call.getString("llmVisionPath", ""));
+        final String clipVisionPath = safeTrimStr(call.getString("clipVisionPath", ""));
+        final String tokenizerPath = safeTrimStr(call.getString("tokenizerPath", ""));
+        final String controlNetPath = safeTrimStr(call.getString("controlNetPath", ""));
+        final String weightType = safeTrimStr(call.getString("weightType", ""));
+        final String prediction = safeTrimStr(call.getString("prediction", ""));
+        final String vaeFormat = safeTrimStr(call.getString("vaeFormat", ""));
+        final String rngType = safeTrimStr(call.getString("rngType", ""));
+        final String tensorTypeRules = safeTrimStr(call.getString("tensorTypeRules", ""));
+        final String loraApplyMode = safeTrimStr(call.getString("loraApplyMode", ""));
+        final String requestedBackend = safeTrimStr(call.getString("backend", ""));
+        final String customModelDir = safeTrimStr(call.getString("modelDir", ""));
+        final String customLoraDir = safeTrimStr(call.getString("loraModelDir", ""));
+        final String extraArgs = safeTrimStr(call.getString("extraArgs", ""));
+        final int requestedThreads = safeInt(call, "cpuThreads", 0);
+        final String flashAttn = safeTrimStr(call.getString("flashAttn", "default"));
+        final String mmapMode = safeTrimStr(call.getString("mmap", "default"));
+        final String offloadParamsToCpu = safeTrimStr(call.getString("offloadParamsToCpu", "default"));
+        final String keepClipOnCpu = safeTrimStr(call.getString("keepClipOnCpu", "default"));
+        final String keepControlNetOnCpu = safeTrimStr(call.getString("keepControlNetOnCpu", "default"));
+        final String keepVaeOnCpu = safeTrimStr(call.getString("keepVaeOnCpu", "default"));
+        final String diffusionFlashAttn = safeTrimStr(call.getString("diffusionFlashAttn", "default"));
+        final String vaeTiling = safeTrimStr(call.getString("vaeTiling", "default"));
+
+        IO_EXECUTOR.execute(() -> {
+            synchronized (engineSwitchLock) {
+                try {
+                    Context ctx = getContext();
+                    File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
+                    if (sdVaultRoot != null) {
+                        ensureNoMediaFile(sdVaultRoot, false);
+                        File lorasSub = new File(sdVaultRoot, "loras");
+                        if (!lorasSub.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            lorasSub.mkdirs();
+                        }
+                        ensureNoMediaFile(lorasSub, false);
+                    }
+
+                    String effModelDir = !customModelDir.isEmpty()
+                        ? customModelDir
+                        : (sdVaultRoot != null ? sdVaultRoot.getAbsolutePath() : "");
+                    String effLoraDir = !customLoraDir.isEmpty()
+                        ? customLoraDir
+                        : (sdVaultRoot != null ? new File(sdVaultRoot, "loras").getAbsolutePath() : "");
+
+                    String resCkpt = resolveSdInputPath(checkpointPath, sdVaultRoot, "checkpoints", effModelDir);
+                    if (resCkpt == null) {
+                        call.reject("선택한 Checkpoint 파일을 찾을 수 없습니다: " + checkpointPath);
+                        return;
+                    }
+                    String resDiff = resolveSdInputPath(diffusionModelPath, sdVaultRoot, "checkpoints", effModelDir);
+                    if (resDiff == null) {
+                        call.reject("선택한 Diffusion(DiT) 모델 파일을 찾을 수 없습니다: " + diffusionModelPath);
+                        return;
+                    }
+                    String resHighNoise = resolveSdInputPath(highNoiseDiffusionModelPath, sdVaultRoot, "checkpoints", effModelDir);
+                    if (resHighNoise == null) {
+                        call.reject("High-noise Diffusion 모델 파일을 찾을 수 없습니다: " + highNoiseDiffusionModelPath);
+                        return;
+                    }
+                    String resUncond = resolveSdInputPath(uncondDiffusionModelPath, sdVaultRoot, "checkpoints", effModelDir);
+                    if (resUncond == null) {
+                        call.reject("Unconditional Diffusion 모델 파일을 찾을 수 없습니다: " + uncondDiffusionModelPath);
+                        return;
+                    }
+                    String resVae = resolveSdInputPath(vaePath, sdVaultRoot, "vae", effModelDir);
+                    if (resVae == null) {
+                        call.reject("선택한 VAE 파일을 찾을 수 없습니다: " + vaePath);
+                        return;
+                    }
+                    String resTae = resolveSdInputPath(taePath, sdVaultRoot, "vae", effModelDir);
+                    if (resTae == null) {
+                        call.reject("선택한 TAE 파일을 찾을 수 없습니다: " + taePath);
+                        return;
+                    }
+                    String resClipL = resolveSdInputPath(clipLPath, sdVaultRoot, "encoders", effModelDir);
+                    if (resClipL == null) {
+                        call.reject("CLIP-L 인코더 파일을 찾을 수 없습니다: " + clipLPath);
+                        return;
+                    }
+                    String resClipG = resolveSdInputPath(clipGPath, sdVaultRoot, "encoders", effModelDir);
+                    if (resClipG == null) {
+                        call.reject("CLIP-G 인코더 파일을 찾을 수 없습니다: " + clipGPath);
+                        return;
+                    }
+                    String resT5 = resolveSdInputPath(t5xxlPath, sdVaultRoot, "encoders", effModelDir);
+                    if (resT5 == null) {
+                        call.reject("T5-XXL 인코더 파일을 찾을 수 없습니다: " + t5xxlPath);
+                        return;
+                    }
+                    String resLlm = resolveSdInputPath(llmPath, sdVaultRoot, "encoders", effModelDir);
+                    if (resLlm == null) {
+                        call.reject("LLM 텍스트 인코더 파일을 찾을 수 없습니다: " + llmPath);
+                        return;
+                    }
+                    String resLlmVision = resolveSdInputPath(llmVisionPath, sdVaultRoot, "encoders", effModelDir);
+                    if (resLlmVision == null) {
+                        call.reject("LLM 비전 인코더 파일을 찾을 수 없습니다: " + llmVisionPath);
+                        return;
+                    }
+                    String resClipVision = resolveSdInputPath(clipVisionPath, sdVaultRoot, "encoders", effModelDir);
+                    if (resClipVision == null) {
+                        call.reject("CLIP 비전 인코더 파일을 찾을 수 없습니다: " + clipVisionPath);
+                        return;
+                    }
+                    String resTokenizer = resolveSdInputPath(tokenizerPath, sdVaultRoot, "encoders", effModelDir);
+                    if (resTokenizer == null) {
+                        call.reject("Tokenizer 파일을 찾을 수 없습니다: " + tokenizerPath);
+                        return;
+                    }
+                    String resControlNet = resolveSdInputPath(controlNetPath, sdVaultRoot, "checkpoints", effModelDir);
+                    if (resControlNet == null) {
+                        call.reject("ControlNet 파일을 찾을 수 없습니다: " + controlNetPath);
+                        return;
+                    }
+
+                    if (resCkpt.isEmpty() && resDiff.isEmpty() && effModelDir.isEmpty()) {
+                        call.reject("실행할 로컬 SD 모델(Checkpoint 또는 DiT 파일)이 선택되지 않았습니다. [모델 선택] 또는 [모델 설정]에서 모델 파일을 지정해 주세요.");
+                        return;
+                    }
+
+                    String effDisplayName = !modelName.isEmpty()
+                        ? modelName
+                        : (!resDiff.isEmpty() ? new File(resDiff).getName() : (!resCkpt.isEmpty() ? new File(resCkpt).getName() : "sd-server"));
+
+                    String reqSignature = String.join("|",
+                        String.valueOf(port),
+                        resCkpt, resDiff, resHighNoise, resUncond,
+                        resVae, resTae, resClipL, resClipG, resT5,
+                        resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
+                        weightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
+                        requestedBackend, effModelDir, effLoraDir, extraArgs,
+                        String.valueOf(requestedThreads), flashAttn, mmapMode,
+                        offloadParamsToCpu, keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
+                        diffusionFlashAttn, vaeTiling
+                    );
+
+                    if (sdProcess != null && sdProcess.isAlive() && reqSignature.equals(sdLoadedSignature)) {
+                        if (checkLocalSdHttpOk("http://127.0.0.1:" + port + "/sdapi/v1/options")) {
+                            JSObject reusedRet = new JSObject();
+                            reusedRet.put("ok", true);
+                            reusedRet.put("reused", true);
+                            reusedRet.put("baseUrl", "http://127.0.0.1:" + port);
+                            reusedRet.put("port", port);
+                            reusedRet.put("localApiToken", getOrCreateLocalSdApiToken());
+                            reusedRet.put("backend", sdActiveBackend);
+                            reusedRet.put("modelName", sdLoadedModel);
+                            reusedRet.put("loraModelDir", effLoraDir);
+                            call.resolve(reusedRet);
+                            return;
+                        }
+                    }
+
+                    ensureAllLocalEnginesUnloadedInternal("startSdServer", false, false, null);
+
+                    int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
+                    int effThreads = requestedThreads > 0
+                        ? Math.max(1, Math.min(availCores, requestedThreads))
+                        : detectPerformanceCoreCount();
+
+                    boolean forceCpu = "cpu".equalsIgnoreCase(requestedBackend);
+                    String firstErr = launchSdAttempt(
+                        sdBin, port, effDisplayName, effModelDir, effLoraDir,
+                        resCkpt, resDiff, resHighNoise, resUncond,
+                        resVae, resTae, resClipL, resClipG, resT5,
+                        resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
+                        weightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
+                        effThreads, flashAttn, mmapMode, offloadParamsToCpu,
+                        keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
+                        diffusionFlashAttn, vaeTiling, extraArgs, forceCpu, false
+                    );
+
+                    if (firstErr != null && !forceCpu) {
+                        stopSdInternal();
+                        System.gc();
+                        String cpuRetryErr = launchSdAttempt(
+                            sdBin, port, effDisplayName, effModelDir, effLoraDir,
+                            resCkpt, resDiff, resHighNoise, resUncond,
+                            resVae, resTae, resClipL, resClipG, resT5,
+                            resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
+                            weightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
+                            effThreads, flashAttn, mmapMode, offloadParamsToCpu,
+                            keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
+                            diffusionFlashAttn, vaeTiling, extraArgs, true, true
+                        );
+                        if (cpuRetryErr == null) {
+                            firstErr = null;
+                            sdActiveBackend = "CPU (안전 폴백)";
+                        } else {
+                            firstErr = firstErr + " | CPU 폴백 실패: " + cpuRetryErr;
+                        }
+                    }
+
+                    if (firstErr != null) {
+                        call.reject(firstErr);
+                        return;
+                    }
+
+                    sdLoadedSignature = reqSignature;
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("reused", false);
+                    ret.put("baseUrl", "http://127.0.0.1:" + port);
+                    ret.put("port", port);
+                    ret.put("localApiToken", getOrCreateLocalSdApiToken());
+                    ret.put("backend", sdActiveBackend);
+                    ret.put("modelName", sdLoadedModel);
+                    ret.put("loraModelDir", effLoraDir);
+                    call.resolve(ret);
+                } catch (Exception e) {
+                    stopSdInternal();
+                    call.reject("내장 SD 서버 시작 실패: " + (e.getMessage() != null ? e.getMessage() : e.toString()));
+                }
+            }
+        });
+    }
+
+    private String launchSdAttempt(
+        File sdBin,
+        int port,
+        String displayName,
+        String modelDir,
+        String loraDir,
+        String checkpointPath,
+        String diffusionModelPath,
+        String highNoisePath,
+        String uncondPath,
+        String vaePath,
+        String taePath,
+        String clipLPath,
+        String clipGPath,
+        String t5xxlPath,
+        String llmPath,
+        String llmVisionPath,
+        String clipVisionPath,
+        String tokenizerPath,
+        String controlNetPath,
+        String weightType,
+        String prediction,
+        String vaeFormat,
+        String rngType,
+        String tensorTypeRules,
+        String loraApplyMode,
+        int threads,
+        String flashAttn,
+        String mmapMode,
+        String offloadParamsToCpu,
+        String keepClipOnCpu,
+        String keepControlNetOnCpu,
+        String keepVaeOnCpu,
+        String diffusionFlashAttn,
+        String vaeTiling,
+        String extraArgs,
+        boolean useCpuOnly,
+        boolean forceSafeMobileOffload
+    ) throws Exception {
+        sdPort = port;
+        sdLoadedModel = displayName;
+        sdLoadedSignature = "";
+        sdActiveBackend = useCpuOnly ? "CPU" : "Vulkan GPU";
+        synchronized (sdLogRing) {
+            sdLogRing.clear();
+        }
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(sdBin.getAbsolutePath());
+        cmd.add("--listen-ip");
+        cmd.add("127.0.0.1");
+        cmd.add("--listen-port");
+        cmd.add(String.valueOf(port));
+        cmd.add("--cors-origins");
+        cmd.add("https://localhost,http://localhost,capacitor://localhost,http://127.0.0.1,http://127.0.0.1:" + port);
+        cmd.add("--api-key");
+        cmd.add(getOrCreateLocalSdApiToken());
+
+        if (!modelDir.isEmpty() && new File(modelDir).isDirectory()) {
+            cmd.add("--model-dir");
+            cmd.add(modelDir);
+        }
+        if (!loraDir.isEmpty() && new File(loraDir).isDirectory()) {
+            cmd.add("--lora-model-dir");
+            cmd.add(loraDir);
+        }
+        if (!checkpointPath.isEmpty()) {
+            cmd.add("--model");
+            cmd.add(checkpointPath);
+        }
+        if (!diffusionModelPath.isEmpty()) {
+            cmd.add("--diffusion-model");
+            cmd.add(diffusionModelPath);
+        }
+        if (!highNoisePath.isEmpty()) {
+            cmd.add("--high-noise-diffusion-model");
+            cmd.add(highNoisePath);
+        }
+        if (!uncondPath.isEmpty()) {
+            cmd.add("--uncond-diffusion-model");
+            cmd.add(uncondPath);
+        }
+        if (!vaePath.isEmpty()) {
+            cmd.add("--vae");
+            cmd.add(vaePath);
+        }
+        if (!taePath.isEmpty()) {
+            cmd.add("--tae");
+            cmd.add(taePath);
+        }
+        if (!clipLPath.isEmpty()) {
+            cmd.add("--clip_l");
+            cmd.add(clipLPath);
+        }
+        if (!clipGPath.isEmpty()) {
+            cmd.add("--clip_g");
+            cmd.add(clipGPath);
+        }
+        if (!t5xxlPath.isEmpty()) {
+            cmd.add("--t5xxl");
+            cmd.add(t5xxlPath);
+        }
+        if (!llmPath.isEmpty()) {
+            cmd.add("--llm");
+            cmd.add(llmPath);
+        }
+        if (!llmVisionPath.isEmpty()) {
+            cmd.add("--llm_vision");
+            cmd.add(llmVisionPath);
+        }
+        if (!clipVisionPath.isEmpty()) {
+            cmd.add("--clip_vision");
+            cmd.add(clipVisionPath);
+        }
+        if (!tokenizerPath.isEmpty()) {
+            cmd.add("--tokenizer");
+            cmd.add(tokenizerPath);
+        }
+        if (!controlNetPath.isEmpty()) {
+            cmd.add("--control-net");
+            cmd.add(controlNetPath);
+        }
+        if (!weightType.isEmpty() && !"default".equalsIgnoreCase(weightType)) {
+            cmd.add("--type");
+            cmd.add(weightType);
+        }
+        if (!prediction.isEmpty() && !"default".equalsIgnoreCase(prediction)) {
+            cmd.add("--prediction");
+            cmd.add(prediction);
+        }
+        if (!vaeFormat.isEmpty() && !"default".equalsIgnoreCase(vaeFormat) && !"auto".equalsIgnoreCase(vaeFormat)) {
+            cmd.add("--vae-format");
+            cmd.add(vaeFormat);
+        }
+        if (!rngType.isEmpty() && !"default".equalsIgnoreCase(rngType)) {
+            cmd.add("--rng");
+            cmd.add(rngType);
+        }
+        if (!tensorTypeRules.isEmpty()) {
+            cmd.add("--tensor-type-rules");
+            cmd.add(tensorTypeRules);
+        }
+        if (!loraApplyMode.isEmpty() && !"default".equalsIgnoreCase(loraApplyMode)) {
+            cmd.add("--lora-apply-mode");
+            cmd.add(loraApplyMode);
+        }
+        cmd.add("--threads");
+        cmd.add(String.valueOf(Math.max(1, threads)));
+
+        if ("on".equalsIgnoreCase(flashAttn)) cmd.add("--fa");
+        if ("on".equalsIgnoreCase(diffusionFlashAttn)) cmd.add("--diffusion-fa");
+        if ("on".equalsIgnoreCase(mmapMode) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(mmapMode))) {
+            cmd.add("--mmap");
+        }
+        if ("on".equalsIgnoreCase(offloadParamsToCpu) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(offloadParamsToCpu))) {
+            cmd.add("--offload-to-cpu");
+        }
+        if ("on".equalsIgnoreCase(keepClipOnCpu) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(keepClipOnCpu))) {
+            cmd.add("--clip-on-cpu");
+        }
+        if ("on".equalsIgnoreCase(keepControlNetOnCpu)) {
+            cmd.add("--control-net-cpu");
+        }
+        if ("on".equalsIgnoreCase(keepVaeOnCpu) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(keepVaeOnCpu))) {
+            cmd.add("--vae-on-cpu");
+        }
+        if ("on".equalsIgnoreCase(vaeTiling) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(vaeTiling))) {
+            cmd.add("--vae-tiling");
+        }
+        if (!extraArgs.isEmpty() && !extraArgs.startsWith("{")) {
+            String[] tokens = extraArgs.split("\\s+");
+            for (String tok : tokens) {
+                if (!tok.isEmpty()) cmd.add(tok);
+            }
+        }
+
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        configureNativeAcceleratorEnv(pb, useCpuOnly ? "cpu" : "vulkan", 1, false);
+        pb.redirectErrorStream(true);
+        pb.directory(getContext().getCacheDir());
+        Process proc = pb.start();
+        sdProcess = proc;
+
+        final CountDownLatch logDoneLatch = new CountDownLatch(1);
+        IO_EXECUTOR.execute(() -> {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (!line.isEmpty()) {
+                        pushSdLog(line);
+                    }
+                }
+            } catch (Exception ignored) {
+                // stream closed on shutdown
+            } finally {
+                logDoneLatch.countDown();
+            }
+        });
+
+        long deadline = System.currentTimeMillis() + 120_000L;
+        while (System.currentTimeMillis() < deadline) {
+            if (!proc.isAlive()) {
+                try {
+                    logDoneLatch.await(1500L, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                String tail = getSdLogTail();
+                sdLoadedModel = "";
+                sdLoadedSignature = "";
+                sdActiveBackend = "";
+                return "내장 sd-server 종료 (exit " + proc.exitValue() + ", 포트 " + port + "): "
+                    + (tail.isEmpty() ? "(출력 로그 없음)" : tail);
+            }
+            if (checkLocalSdHttpOk("http://127.0.0.1:" + port + "/sdapi/v1/options")) {
+                return null;
+            }
+            Thread.sleep(80);
+        }
+
+        String timeoutTail = getSdLogTail();
+        stopSdInternal();
+        return "내장 sd-server 시작 시간 초과 (120초, 포트 " + port + "): " + timeoutTail;
+    }
+
+    @PluginMethod
+    public void stopSdServer(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            synchronized (engineSwitchLock) {
+                stopSdInternal();
+                System.gc();
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
+    }
+
+    private boolean stopSdInternal() {
+        Process p = sdProcess;
+        boolean wasRunning = p != null && p.isAlive();
+        sdProcess = null;
+        sdLoadedModel = "";
+        sdLoadedSignature = "";
+        sdActiveBackend = "";
+        synchronized (sdLogRing) {
+            sdLogRing.clear();
+        }
+        if (p != null) {
+            try {
+                try { p.getOutputStream().close(); } catch (Throwable ignored) {}
+                try { p.getInputStream().close(); } catch (Throwable ignored) {}
+                try { p.getErrorStream().close(); } catch (Throwable ignored) {}
+                p.destroy();
+                boolean exited = p.waitFor(1500L, TimeUnit.MILLISECONDS);
+                if (!exited && p.isAlive()) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        p.destroyForcibly();
+                    } else {
+                        p.destroy();
+                    }
+                    p.waitFor(2000L, TimeUnit.MILLISECONDS);
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+        return wasRunning;
+    }
+
+    private void pushSdLog(String line) {
+        if (line != null && !line.isEmpty()) {
+            String lower = line.toLowerCase(Locale.ROOT);
+            if (lower.contains("vulkan")) {
+                sdActiveBackend = "Vulkan GPU";
+            } else if (lower.contains("cpu") && sdActiveBackend.isEmpty()) {
+                sdActiveBackend = "CPU";
+            }
+        }
+        synchronized (sdLogRing) {
+            if (sdLogRing.size() >= 30) sdLogRing.removeFirst();
+            sdLogRing.addLast(line);
+        }
+    }
+
+    private String getSdLogTail() {
+        synchronized (sdLogRing) {
+            StringBuilder sb = new StringBuilder();
+            for (String s : sdLogRing) {
+                if (sb.length() > 0) sb.append(" | ");
+                sb.append(s);
+            }
+            String full = sb.toString();
+            return full.length() > 900 ? full.substring(full.length() - 900) : full;
+        }
+    }
+
+    private boolean checkLocalSdHttpOk(String urlStr) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setConnectTimeout(1000);
+            conn.setReadTimeout(1000);
+            conn.setRequestProperty("Authorization", "Bearer " + getOrCreateLocalSdApiToken());
+            conn.setRequestProperty("Connection", "close");
+            return conn.getResponseCode() == 200;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private boolean stopLlamaInternal() {
