@@ -250,6 +250,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String sdActiveBackend = "";
     private volatile String sdBackendOffloadSuffix = "";
     private volatile boolean sdVulkanSafeActive = false;
+    private volatile int sdVulkanCompatLevel = 0;
     private volatile String sdLoadedComponentsSummary = "";
     private volatile String sdCurrentStage = "idle";
     private volatile String sdLastLogLine = "";
@@ -4155,7 +4156,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private String diagnoseSdCrashFromExitAndLogs(int exitCode, String logTail) {
         String lower = logTail != null ? logTail.toLowerCase(Locale.ROOT) : "";
-        if (lower.contains("errordevicelost") || lower.contains("vk_error_device_lost") || lower.contains("devicelosterror")) {
+        if (lower.contains("errordevicelost") || lower.contains("vk_error_device_lost") || lower.contains("devicelosterror") || lower.contains("device lost on vulkan")) {
             return "Vulkan GPU 장치 손실(ErrorDeviceLost / 드라이버 타임아웃)";
         }
         if (lower.contains("outofdevicememory") || lower.contains("out of device memory") || lower.contains("failed to allocate")) {
@@ -4262,6 +4263,7 @@ public class KoraOnDevicePlugin extends Plugin {
         final String diffusionFlashAttn = safeTrimStr(call.getString("diffusionFlashAttn", "default"));
         final String vaeTiling = safeTrimStr(call.getString("vaeTiling", "default"));
         final boolean vulkanSafeMode = safeBool(call, "vulkanSafeMode", false);
+        final int vulkanCompatLevel = Math.max(0, Math.min(2, safeInt(call, "vulkanCompatLevel", vulkanSafeMode ? 1 : 0)));
 
         IO_EXECUTOR.execute(() -> {
             synchronized (engineSwitchLock) {
@@ -4415,7 +4417,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         requestedBackend, String.valueOf(vramBudgetMb), autoFit, effModelDir, effLoraDir, extraArgs,
                         String.valueOf(requestedThreads), flashAttn, mmapMode,
                         offloadParamsToCpu, keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
-                        diffusionFlashAttn, vaeTiling, String.valueOf(vulkanSafeMode)
+                        diffusionFlashAttn, vaeTiling, String.valueOf(vulkanSafeMode), String.valueOf(vulkanCompatLevel)
                     );
 
                     if (sdProcess != null && sdProcess.isAlive() && reqSignature.equals(sdLoadedSignature)) {
@@ -4482,7 +4484,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             requestedBackend, String.valueOf(vramBudgetMb), autoFit, effModelDir, effLoraDir, extraArgs,
                             String.valueOf(requestedThreads), flashAttn, mmapMode,
                             offloadParamsToCpu, keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
-                            diffusionFlashAttn, vaeTiling, String.valueOf(vulkanSafeMode)
+                            diffusionFlashAttn, vaeTiling, String.valueOf(vulkanSafeMode), String.valueOf(vulkanCompatLevel)
                         );
                     }
 
@@ -4495,7 +4497,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
                         effThreads, vramBudgetMb, autoFit, flashAttn, mmapMode, offloadParamsToCpu,
                         keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
-                        diffusionFlashAttn, vaeTiling, extraArgs, forceCpu, vulkanSafeMode
+                        diffusionFlashAttn, vaeTiling, extraArgs, forceCpu, vulkanSafeMode, vulkanCompatLevel
                     );
 
                     if (launchErr != null) {
@@ -4564,8 +4566,11 @@ public class KoraOnDevicePlugin extends Plugin {
         String vaeTiling,
         String extraArgs,
         boolean useCpuOnly,
-        boolean vulkanSafeMode
+        boolean vulkanSafeMode,
+        int vulkanCompatLevel
     ) throws Exception {
+        final int effCompat = useCpuOnly ? 0 : Math.max(vulkanSafeMode ? 1 : 0, Math.min(2, vulkanCompatLevel));
+        final boolean isSafeOrCompat = !useCpuOnly && effCompat > 0;
         sdPort = port;
         sdLoadedModel = displayName;
         sdLoadedSignature = "";
@@ -4573,7 +4578,8 @@ public class KoraOnDevicePlugin extends Plugin {
         sdLastLogLine = "";
         sdLastExitCode = -1;
         sdLastCrashReason = "";
-        sdVulkanSafeActive = !useCpuOnly && vulkanSafeMode;
+        sdVulkanCompatLevel = effCompat;
+        sdVulkanSafeActive = isSafeOrCompat;
         synchronized (sdLogRing) {
             sdLogRing.clear();
         }
@@ -4731,7 +4737,10 @@ public class KoraOnDevicePlugin extends Plugin {
         cmd.add("0");
         cmd.add("--batched-cfg");
         cmd.add("off");
-        if (!"off".equalsIgnoreCase(mmapMode)) {
+        // In Vulkan compat levels >= 1, disable --mmap by default to prevent Adreno/Mali external_memory_host + offload-to-cpu DeviceLost
+        boolean useMmap = !"off".equalsIgnoreCase(mmapMode)
+            && (useCpuOnly || effCompat == 0 || "on".equalsIgnoreCase(mmapMode));
+        if (useMmap) {
             cmd.add("--mmap");
         }
         if (!"off".equalsIgnoreCase(vaeTiling)) {
@@ -4745,12 +4754,12 @@ public class KoraOnDevicePlugin extends Plugin {
             sdActiveBackend = "CPU";
         } else {
             boolean offloadTeToCpu = "on".equalsIgnoreCase(keepClipOnCpu)
-                || (!"off".equalsIgnoreCase(keepClipOnCpu) && (hasTextEncoder || isHeavyDit || vulkanSafeMode || isMobileRamLimited));
+                || (!"off".equalsIgnoreCase(keepClipOnCpu) && (hasTextEncoder || isHeavyDit || isSafeOrCompat || isMobileRamLimited));
             boolean offloadVaeToCpu = "on".equalsIgnoreCase(keepVaeOnCpu)
-                || (vulkanSafeMode && !"off".equalsIgnoreCase(keepVaeOnCpu));
+                || (isSafeOrCompat && !"off".equalsIgnoreCase(keepVaeOnCpu));
             boolean offloadCnToCpu = !controlNetPath.isEmpty()
                 && ("on".equalsIgnoreCase(keepControlNetOnCpu)
-                    || (vulkanSafeMode && !"off".equalsIgnoreCase(keepControlNetOnCpu)));
+                    || (isSafeOrCompat && !"off".equalsIgnoreCase(keepControlNetOnCpu)));
 
             List<String> backendOverrides = new ArrayList<>();
             List<String> suffixParts = new ArrayList<>();
@@ -4787,10 +4796,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 cmd.add("--max-vram");
                 cmd.add(String.format(Locale.US, "%.1f", userVramGiB));
             } else if (availGiB > 1.5 && totalGiB > 2.0) {
-                double budgetGiB = vulkanSafeMode
-                    ? Math.min(availGiB * 0.40, totalGiB * 0.35)
-                    : Math.min(availGiB * 0.55, totalGiB * 0.45);
-                budgetGiB = Math.max(vulkanSafeMode ? 1.5 : 2.0, Math.min(budgetGiB, vulkanSafeMode ? 4.0 : 6.0));
+                double budgetGiB = effCompat >= 2
+                    ? Math.min(availGiB * 0.25, totalGiB * 0.22)
+                    : (effCompat == 1
+                        ? Math.min(availGiB * 0.40, totalGiB * 0.35)
+                        : Math.min(availGiB * 0.55, totalGiB * 0.45));
+                double maxCap = effCompat >= 2 ? 2.5 : (effCompat == 1 ? 4.0 : 6.0);
+                double minCap = effCompat >= 1 ? 1.5 : 2.0;
+                budgetGiB = Math.max(minCap, Math.min(budgetGiB, maxCap));
                 cmd.add("--max-vram");
                 cmd.add(String.format(Locale.US, "%.1f", budgetGiB));
             }
@@ -4801,7 +4814,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 cmd.add(String.format(Locale.US, "%.1f", ramGiB));
             }
 
-            if (vulkanSafeMode) {
+            if (isSafeOrCompat) {
                 cmd.add("--attn-type");
                 cmd.add("off");
             } else if ("on".equalsIgnoreCase(flashAttn)) {
@@ -4820,7 +4833,10 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("off");
 
             sdBackendOffloadSuffix = suffixParts.isEmpty() ? "" : (" · " + String.join(" · ", suffixParts));
-            sdActiveBackend = (vulkanSafeMode ? "Vulkan0 (안전 모드)" : "Vulkan0") + sdBackendOffloadSuffix;
+            String modeLabel = effCompat >= 2
+                ? "Vulkan0 (호환 극대화)"
+                : (effCompat == 1 ? "Vulkan0 (안전 모드)" : "Vulkan0");
+            sdActiveBackend = modeLabel + sdBackendOffloadSuffix;
         }
 
         if (!extraArgs.isEmpty() && !extraArgs.startsWith("{")) {
@@ -4831,26 +4847,70 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
-        configureNativeAcceleratorEnv(pb, useCpuOnly ? "cpu" : "vulkan", 1, vulkanSafeMode);
+        configureNativeAcceleratorEnv(pb, useCpuOnly ? "cpu" : "vulkan", 1, isSafeOrCompat);
         if (!useCpuOnly) {
             Map<String, String> sdEnv = pb.environment();
-            sdEnv.remove("GGML_VK_REUSE_BUFFERS");
-            sdEnv.remove("GGML_VK_DISABLE_FUSION");
-            sdEnv.remove("GGML_VK_DISABLE_ASYNC");
-            sdEnv.remove("GGML_VK_SERIALIZE_SUBMISSIONS");
-            sdEnv.remove("GGML_VK_DISABLE_INTEGER_DOT_PRODUCT");
-            sdEnv.remove("GGML_VK_DISABLE_F16");
+            for (String vkKey : new String[] {
+                "GGML_VK_REUSE_BUFFERS",
+                "GGML_VK_DISABLE_FUSION",
+                "GGML_VK_DISABLE_ASYNC",
+                "GGML_VK_SERIALIZE_SUBMISSIONS", // NEVER set: causes dangling diag_cgraph deref SIGSEGV on DeviceLost
+                "GGML_VK_DISABLE_INTEGER_DOT_PRODUCT",
+                "GGML_VK_DISABLE_F16",
+                "GGML_VK_DISABLE_BFLOAT16",
+                "GGML_VK_DISABLE_DOT2",
+                "GGML_VK_DISABLE_STREAM_K",
+                "GGML_VK_DISABLE_MMVQ",
+                "GGML_VK_DISABLE_NARROW_MUL_MAT",
+                "GGML_VK_DISABLE_MULTI_ADD",
+                "GGML_VK_DISABLE_DESCRIPTOR_REUSE",
+                "GGML_VK_DISABLE_GRAPH_OPTIMIZE",
+                "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM",
+                "GGML_VK_PREFER_HOST_MEMORY",
+                "GGML_VK_ALLOW_SYSMEM_FALLBACK",
+                "GGML_VK_SUBALLOCATION_BLOCK_SIZE",
+                "GGML_VK_FORCE_MAX_ALLOCATION_SIZE",
+                "GGML_VK_FORCE_MAX_BUFFER_SIZE",
+                "GGML_VK_MAX_NODES_PER_SUBMIT"
+            }) {
+                sdEnv.remove(vkKey);
+            }
 
+            // Level 0+ baseline mobile Vulkan stability flags
             sdEnv.put("GGML_VK_DISABLE_COOPMAT", "1");
             sdEnv.put("GGML_VK_DISABLE_COOPMAT2", "1");
-            // Prevent Adreno/Mali GPU watchdog TDR ErrorDeviceLost by splitting large DiT graphs into small submits
-            sdEnv.put("GGML_VK_MAX_NODES_PER_SUBMIT", vulkanSafeMode ? "8" : "16");
-            if (vulkanSafeMode) {
+            sdEnv.put("GGML_VK_DISABLE_BFLOAT16", "1");
+            sdEnv.put("GGML_VK_DISABLE_DOT2", "1");
+            sdEnv.put("GGML_VK_DISABLE_STREAM_K", "1");
+            sdEnv.put("GGML_VK_SUBALLOCATION_BLOCK_SIZE", "134217728"); // 128 MB
+            sdEnv.put("GGML_VK_FORCE_MAX_ALLOCATION_SIZE", "536870912"); // 512 MB
+            sdEnv.put("GGML_VK_MAX_NODES_PER_SUBMIT", "16");
+
+            // Level 1+: Safe mode (disables F16, int-dot, MMVQ, fusion, async, descriptor reuse, graph opt)
+            if (effCompat >= 1) {
+                sdEnv.put("GGML_VK_DISABLE_F16", "1");
+                sdEnv.put("GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "1");
                 sdEnv.put("GGML_VK_DISABLE_FUSION", "1");
                 sdEnv.put("GGML_VK_DISABLE_ASYNC", "1");
-                sdEnv.put("GGML_VK_SERIALIZE_SUBMISSIONS", "1");
-                sdEnv.put("GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "1");
-                sdEnv.put("GGML_VK_DISABLE_F16", "1");
+                sdEnv.put("GGML_VK_DISABLE_MMVQ", "1");
+                sdEnv.put("GGML_VK_DISABLE_NARROW_MUL_MAT", "1");
+                sdEnv.put("GGML_VK_DISABLE_MULTI_ADD", "1");
+                sdEnv.put("GGML_VK_DISABLE_DESCRIPTOR_REUSE", "1");
+                sdEnv.put("GGML_VK_DISABLE_GRAPH_OPTIMIZE", "1");
+                sdEnv.put("GGML_VK_SUBALLOCATION_BLOCK_SIZE", "67108864"); // 64 MB
+                sdEnv.put("GGML_VK_FORCE_MAX_ALLOCATION_SIZE", "268435456"); // 256 MB
+                sdEnv.put("GGML_VK_MAX_NODES_PER_SUBMIT", "4");
+            }
+
+            // Level 2+: Max compat (single-node submit, host-memory fallback, small 32MB/128MB bounds)
+            if (effCompat >= 2) {
+                sdEnv.put("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM", "1");
+                sdEnv.put("GGML_VK_PREFER_HOST_MEMORY", "1");
+                sdEnv.put("GGML_VK_ALLOW_SYSMEM_FALLBACK", "1");
+                sdEnv.put("GGML_VK_SUBALLOCATION_BLOCK_SIZE", "33554432"); // 32 MB
+                sdEnv.put("GGML_VK_FORCE_MAX_ALLOCATION_SIZE", "134217728"); // 128 MB
+                sdEnv.put("GGML_VK_FORCE_MAX_BUFFER_SIZE", "134217728"); // 128 MB
+                sdEnv.put("GGML_VK_MAX_NODES_PER_SUBMIT", "1");
             }
         }
         pb.redirectErrorStream(true);
@@ -4945,6 +5005,7 @@ public class KoraOnDevicePlugin extends Plugin {
         sdActiveBackend = "";
         sdBackendOffloadSuffix = "";
         sdVulkanSafeActive = false;
+        sdVulkanCompatLevel = 0;
         sdLoadedComponentsSummary = "";
         sdCurrentStage = "idle";
         sdLastLogLine = "";
@@ -4983,25 +5044,32 @@ public class KoraOnDevicePlugin extends Plugin {
             String lower = line.toLowerCase(Locale.ROOT);
 
             int vkIdx = lower.indexOf("vulkan0:");
-            if (vkIdx >= 0) {
+            boolean isErrorOrFailureLine = lower.contains("error") || lower.contains("failed")
+                || lower.contains("device lost") || lower.contains("execution") || lower.contains("[e]");
+            if (vkIdx >= 0 && !isErrorOrFailureLine) {
                 String rest = line.substring(vkIdx + 8).trim();
                 int pipe = rest.indexOf('|');
                 if (pipe > 0) rest = rest.substring(0, pipe).trim();
                 int paren = rest.indexOf('(');
                 if (paren > 28) rest = rest.substring(0, paren).trim();
                 if (rest.length() > 36) rest = rest.substring(0, 36).trim();
-                String modePart = sdVulkanSafeActive ? ", 안전 모드" : "";
+                String modePart = sdVulkanCompatLevel >= 2
+                    ? ", 호환 극대화"
+                    : (sdVulkanSafeActive ? ", 안전 모드" : "");
                 String baseLabel = rest.isEmpty()
-                    ? (sdVulkanSafeActive ? "Vulkan0 (안전 모드)" : "Vulkan0")
+                    ? (sdVulkanCompatLevel >= 2 ? "Vulkan0 (호환 극대화)" : (sdVulkanSafeActive ? "Vulkan0 (안전 모드)" : "Vulkan0"))
                     : ("Vulkan0 (" + rest + modePart + ")");
                 sdActiveBackend = baseLabel + sdBackendOffloadSuffix;
             } else if ((lower.contains("using vulkan") || lower.contains("ggml_vulkan: found")) && sdActiveBackend.isEmpty()) {
-                sdActiveBackend = (sdVulkanSafeActive ? "Vulkan0 (안전 모드)" : "Vulkan0") + sdBackendOffloadSuffix;
+                String modeLabel = sdVulkanCompatLevel >= 2
+                    ? "Vulkan0 (호환 극대화)"
+                    : (sdVulkanSafeActive ? "Vulkan0 (안전 모드)" : "Vulkan0");
+                sdActiveBackend = modeLabel + sdBackendOffloadSuffix;
             } else if (lower.contains("using cpu backend") && sdActiveBackend.isEmpty()) {
                 sdActiveBackend = "CPU";
             }
 
-            if (lower.contains("errordevicelost") || lower.contains("vk_error_device_lost") || lower.contains("devicelosterror")) {
+            if (lower.contains("errordevicelost") || lower.contains("vk_error_device_lost") || lower.contains("devicelosterror") || lower.contains("device lost on vulkan")) {
                 sdCurrentStage = "error";
                 sdLastCrashReason = "Vulkan GPU 장치 손실(ErrorDeviceLost / 드라이버 타임아웃)";
             } else if (lower.contains("outofdevicememory") || lower.contains("out of device memory")) {
@@ -5030,10 +5098,22 @@ public class KoraOnDevicePlugin extends Plugin {
         synchronized (sdLogRing) {
             StringBuilder errSb = new StringBuilder();
             StringBuilder tailSb = new StringBuilder();
+            int followContextLines = 0;
             for (String s : sdLogRing) {
                 if (s == null || s.isEmpty()) continue;
                 String lower = s.toLowerCase(Locale.ROOT);
-                if (lower.contains("[error]") || lower.contains("error") || lower.contains("failed")) {
+                boolean isErr = lower.contains("[error]")
+                    || lower.contains("[e]")
+                    || lower.contains("error")
+                    || lower.contains("failed")
+                    || lower.contains("device lost")
+                    || lower.contains("[kora-crash]");
+                if (isErr) {
+                    followContextLines = 6;
+                    if (errSb.length() > 0) errSb.append(" | ");
+                    errSb.append(s);
+                } else if (followContextLines > 0) {
+                    followContextLines--;
                     if (errSb.length() > 0) errSb.append(" | ");
                     errSb.append(s);
                 }

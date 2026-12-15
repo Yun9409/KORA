@@ -490,6 +490,7 @@ export interface StartSdServerParams {
   diffusionFlashAttn?: string;
   vaeTiling?: string;
   vulkanSafeMode?: boolean;
+  vulkanCompatLevel?: 0 | 1 | 2;
 }
 
 export interface StartSdServerResult {

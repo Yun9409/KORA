@@ -3100,7 +3100,7 @@ async function ensureEmbeddedLocalSdServer(
   targetBase: string,
   onProgress?: (progress: ImageGenerationProgress) => void,
   onSdModelConverted?: GenerateImageParams['onSdModelConverted'],
-  runtimeOverrides?: { vulkanSafeMode?: boolean; forceCpu?: boolean }
+  runtimeOverrides?: { vulkanSafeMode?: boolean; vulkanCompatLevel?: 0 | 1 | 2; forceCpu?: boolean }
 ): Promise<{
   token: string;
   backendLabel?: string;
@@ -3231,6 +3231,7 @@ async function ensureEmbeddedLocalSdServer(
     diffusionFlashAttn: selectedModel?.diffusionFlashAttn || undefined,
     vaeTiling: selectedModel?.vaeTilingDefault || undefined,
     vulkanSafeMode: Boolean(runtimeOverrides?.vulkanSafeMode),
+    vulkanCompatLevel: runtimeOverrides?.vulkanCompatLevel,
   });
 
   if (startRes?.localApiToken) {
@@ -3263,7 +3264,7 @@ async function ensureEmbeddedLocalSdServer(
 
 function isVulkanDeviceLostOrOomError(msg: string, sdLogTail?: string): boolean {
   const combined = `${msg || ''}\n${sdLogTail || ''}`;
-  return /ErrorDeviceLost|VK_ERROR_DEVICE_LOST|DeviceLostError|vkQueueSubmit|failed to submit|out of device memory|vk::OutOfDeviceMemoryError/i.test(
+  return /ErrorDeviceLost|VK_ERROR_DEVICE_LOST|DeviceLostError|device lost on vulkan|vkQueueSubmit|failed to submit|out of device memory|vk::OutOfDeviceMemoryError/i.test(
     combined
   );
 }
@@ -3839,6 +3840,7 @@ async function generateViaLaylaSd(
 
   const runSdGenerationOnce = async (runtimeOverrides?: {
     vulkanSafeMode?: boolean;
+    vulkanCompatLevel?: 0 | 1 | 2;
   }): Promise<GenerateImageResult> => {
     let backendLabel: string | undefined;
     if (isNativeLoopbackSd) {
@@ -3912,7 +3914,7 @@ async function generateViaLaylaSd(
 
   try {
     try {
-      return await runSdGenerationOnce();
+      return await runSdGenerationOnce({ vulkanCompatLevel: 0 });
     } catch (firstErr) {
       if (firstErr instanceof Error && firstErr.name === 'AbortError') throw firstErr;
       const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
@@ -3925,10 +3927,24 @@ async function generateViaLaylaSd(
       }
       if (selectedModel?.backend?.toLowerCase() !== 'cpu') {
         params.onProgress?.({
-          phase: 'Vulkan GPU 오류(ErrorDeviceLost) 감지 — Vulkan 안전 모드로 재시도 중...',
+          phase: 'Vulkan GPU 오류(ErrorDeviceLost) 감지 — Vulkan 안전 모드(1단계: mmap 해제·F16/MMVQ 차단)로 재시도 중...',
         });
         await KoraOnDevice.stopSdServer().catch(() => {});
-        return await runSdGenerationOnce({ vulkanSafeMode: true });
+        try {
+          return await runSdGenerationOnce({ vulkanSafeMode: true, vulkanCompatLevel: 1 });
+        } catch (lvl1Err) {
+          if (lvl1Err instanceof Error && lvl1Err.name === 'AbortError') throw lvl1Err;
+          const lvl1Msg = lvl1Err instanceof Error ? lvl1Err.message : String(lvl1Err);
+          const st1 = await KoraOnDevice.getSdServerStatus().catch(() => null);
+          if (!isVulkanDeviceLostOrOomError(lvl1Msg, st1?.logTail) || params.signal?.aborted) {
+            throw lvl1Err;
+          }
+          params.onProgress?.({
+            phase: 'Vulkan 1단계 안전 모드 실패 — Vulkan 호환 극대화 모드(2단계: 단일 노드·호스트 메모리)로 재시도 중...',
+          });
+          await KoraOnDevice.stopSdServer().catch(() => {});
+          return await runSdGenerationOnce({ vulkanSafeMode: true, vulkanCompatLevel: 2 });
+        }
       }
       throw firstErr;
     }
@@ -3958,6 +3974,11 @@ async function generateViaLaylaSd(
       }
       if (sdSt?.logTail && !msg.includes(sdSt.logTail.slice(-120))) {
         diagParts.push(`[네이티브 SD 로그] ${sdSt.logTail.slice(-600)}`);
+      }
+      if (isVulkanDeviceLostOrOomError(msg, sdSt?.logTail) && selectedModel?.backend?.toLowerCase() !== 'cpu') {
+        diagParts.push(
+          `💡 이 기기의 Vulkan GPU 드라이버 호환성 문제로 보입니다. [모델 설정 → 런타임 백엔드]를 'cpu'로 수동 변경해 테스트해 보세요.`
+        );
       }
       if (diagParts.length > 0) {
         throw new Error(`${msg}\n${diagParts.join('\n')}`);
