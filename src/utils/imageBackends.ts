@@ -58,7 +58,11 @@ import {
   KoraOnDevice,
   setLocalSdAuthToken,
 } from './nativeBridge';
-import { runWithLocalLlmLifecycle } from './onDeviceLifecycle';
+import {
+  dedicateResourcesForLocalImageGeneration,
+  hasActiveLocalImageSlot,
+  runWithLocalLlmLifecycle,
+} from './onDeviceLifecycle';
 
 export interface ImageGenerationProgress {
   step?: number;
@@ -3051,7 +3055,8 @@ async function ensureEmbeddedLocalSdServer(
   settings: EngineSettings,
   targetBase: string,
   onProgress?: (progress: ImageGenerationProgress) => void,
-  onSdModelConverted?: GenerateImageParams['onSdModelConverted']
+  onSdModelConverted?: GenerateImageParams['onSdModelConverted'],
+  runtimeOverrides?: { vulkanSafeMode?: boolean; forceCpu?: boolean }
 ): Promise<{ token: string; isSdCppServer: boolean }> {
   const rootBase = normalizeUrl(targetBase).replace(/\/sdapi\/v1.*$/i, '');
   let port = 8081;
@@ -3179,7 +3184,7 @@ async function ensureEmbeddedLocalSdServer(
       rngType: selectedModel?.rngType || undefined,
       tensorTypeRules: selectedModel?.tensorTypeRules || undefined,
       loraApplyMode: selectedModel?.loraApplyMode || undefined,
-      backend: selectedModel?.backend || undefined,
+      backend: runtimeOverrides?.forceCpu ? 'cpu' : (selectedModel?.backend || undefined),
       modelDir: sdStudio.sharedPaths.modelsDir || undefined,
       loraModelDir: sdStudio.sharedPaths.lorasDir || undefined,
       loraPaths: activeLoraPaths.length > 0 ? activeLoraPaths : undefined,
@@ -3193,6 +3198,7 @@ async function ensureEmbeddedLocalSdServer(
       keepVaeOnCpu: selectedModel?.keepVaeOnCpu || undefined,
       diffusionFlashAttn: selectedModel?.diffusionFlashAttn || undefined,
       vaeTiling: selectedModel?.vaeTilingDefault || undefined,
+      vulkanSafeMode: Boolean(runtimeOverrides?.vulkanSafeMode),
     });
     if (startRes?.localApiToken) {
       setLocalSdAuthToken(startRes.localApiToken, startRes.port || port);
@@ -3228,6 +3234,13 @@ async function ensureEmbeddedLocalSdServer(
       );
     }
   }
+}
+
+function isVulkanDeviceLostOrOomError(msg: string, sdLogTail?: string): boolean {
+  const combined = `${msg || ''}\n${sdLogTail || ''}`;
+  return /ErrorDeviceLost|VK_ERROR_DEVICE_LOST|DeviceLostError|vkQueueSubmit|failed to submit|out of device memory|vk::OutOfDeviceMemoryError/i.test(
+    combined
+  );
 }
 
 /**
@@ -3315,18 +3328,31 @@ async function generateViaLaylaSd(
   let isSdCppServer: boolean | undefined;
   const sdStudio = resolveSdStudioSettings(settings.sdStudio);
 
-  if (isNativeAndroidApp() && isLoopbackHttpUrl(targetBase)) {
-    const ensured = await ensureEmbeddedLocalSdServer(
-      settings,
-      targetBase,
-      params.onProgress,
-      params.onSdModelConverted
-    );
-    token = ensured.token;
-    isSdCppServer = ensured.isSdCppServer;
+  const isNativeLoopbackSd = isNativeAndroidApp() && isLoopbackHttpUrl(targetBase);
+
+  if (isNativeLoopbackSd && !hasActiveLocalImageSlot()) {
+    await dedicateResourcesForLocalImageGeneration({
+      onStatus: (phase) => params.onProgress?.({ phase }),
+      signal: params.signal,
+    });
   }
 
-  try {
+  const runSdGenerationOnce = async (runtimeOverrides?: {
+    vulkanSafeMode?: boolean;
+    forceCpu?: boolean;
+  }): Promise<GenerateImageResult> => {
+    if (isNativeLoopbackSd) {
+      const ensured = await ensureEmbeddedLocalSdServer(
+        settings,
+        targetBase,
+        params.onProgress,
+        params.onSdModelConverted,
+        runtimeOverrides
+      );
+      token = ensured.token;
+      isSdCppServer = ensured.isSdCppServer;
+    }
+
     let result = await generateViaSdApi(
       targetBase,
       settings,
@@ -3371,6 +3397,44 @@ async function generateViaLaylaSd(
       }
     }
     return result;
+  };
+
+  try {
+    try {
+      return await runSdGenerationOnce();
+    } catch (firstErr) {
+      if (firstErr instanceof Error && firstErr.name === 'AbortError') throw firstErr;
+      const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      if (!isNativeLoopbackSd || params.signal?.aborted) {
+        throw firstErr;
+      }
+      const st = await KoraOnDevice.getEngineStatus({ light: false }).catch(() => null);
+      if (!isVulkanDeviceLostOrOomError(firstMsg, st?.sdLogTail)) {
+        throw firstErr;
+      }
+      if (selectedModel?.backend?.toLowerCase() !== 'cpu') {
+        params.onProgress?.({
+          phase: 'Vulkan GPU 오류(ErrorDeviceLost) 감지 — 안전 Vulkan 모드로 재시도 중...',
+        });
+        await KoraOnDevice.stopSdServer().catch(() => {});
+        try {
+          return await runSdGenerationOnce({ vulkanSafeMode: true });
+        } catch (safeErr) {
+          if (safeErr instanceof Error && safeErr.name === 'AbortError') throw safeErr;
+          const safeMsg = safeErr instanceof Error ? safeErr.message : String(safeErr);
+          const safeSt = await KoraOnDevice.getEngineStatus({ light: false }).catch(() => null);
+          if (!isVulkanDeviceLostOrOomError(safeMsg, safeSt?.sdLogTail) || params.signal?.aborted) {
+            throw safeErr;
+          }
+          params.onProgress?.({
+            phase: 'Vulkan 안전 모드 실패 — 로컬 CPU 안전 모드로 전환 중...',
+          });
+          await KoraOnDevice.stopSdServer().catch(() => {});
+          return await runSdGenerationOnce({ vulkanSafeMode: true, forceCpu: true });
+        }
+      }
+      throw firstErr;
+    }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') throw err;
     const msg = err instanceof Error ? err.message : String(err);
@@ -3385,9 +3449,8 @@ async function generateViaLaylaSd(
 
     let diagnosticSuffix = '';
     if (
-      isNativeAndroidApp() &&
-      isLoopbackHttpUrl(targetBase) &&
-      (/prompt encoding failed/i.test(msg) || /HTTP 500/i.test(msg))
+      isNativeLoopbackSd &&
+      (/prompt encoding failed/i.test(msg) || /HTTP 500/i.test(msg) || /ErrorDeviceLost|device lost|vulkan/i.test(msg))
     ) {
       const diagParts: string[] = [];
       const pairedModel = selectedModel

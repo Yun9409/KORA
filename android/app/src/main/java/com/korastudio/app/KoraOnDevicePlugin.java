@@ -251,6 +251,15 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String sdLoadedComponentsSummary = "";
     private final Deque<String> sdLogRing = new ArrayDeque<>();
     private volatile String localSdApiToken = "";
+    private volatile boolean sdFlagsProbed = false;
+    private volatile boolean sdSupportsParamsBackendFlag = false;
+    private volatile boolean sdSupportsMaxVramFlag = false;
+    private volatile boolean sdSupportsBatchedCfgFlag = false;
+    private volatile boolean sdSupportsCondCacheFlag = false;
+    private volatile boolean sdSupportsDisablePrefetchFlag = false;
+    private volatile boolean sdSupportsLegacyFlashAttnFlag = false;
+    private volatile boolean sdSupportsDiffusionFaFlag = false;
+    private volatile boolean sdSupportsMmapFlag = true;
 
     private synchronized String getOrCreateLocalLlmApiToken() {
         if (localLlmApiToken == null || localLlmApiToken.isEmpty()) {
@@ -3467,12 +3476,14 @@ public class KoraOnDevicePlugin extends Plugin {
     public void unloadAllLocalEngines(PluginCall call) {
         final boolean excludeAiCore = safeBool(call, "excludeAiCore", false);
         final boolean excludeSd = safeBool(call, "excludeSd", false);
+        final boolean forceMemoryReclaim = safeBool(call, "forceMemoryReclaim", false);
         IO_EXECUTOR.execute(() -> {
             List<String> unloaded = ensureAllLocalEnginesUnloadedInternal(
                 "plugin.unloadAllLocalEngines",
                 excludeAiCore,
                 excludeSd,
-                null
+                null,
+                forceMemoryReclaim
             );
             MemoryStats after = readRealMemoryStats();
             JSArray arr = new JSArray();
@@ -3480,17 +3491,20 @@ public class KoraOnDevicePlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("ok", true);
             ret.put("unloadedEngines", arr);
+            ret.put("llamaRunning", llamaProcess != null && llamaProcess.isAlive());
+            ret.put("liteRtLoaded", liteRtEngine != null);
+            ret.put("aiCoreLoaded", aiCoreBridge.isLoaded());
             populateHardwareMetrics(ret, after);
             call.resolve(ret);
         });
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(String reason) {
-        return ensureAllLocalEnginesUnloadedInternal(reason, false, false, null);
+        return ensureAllLocalEnginesUnloadedInternal(reason, false, false, null, false);
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(String reason, Context ctxOverride) {
-        return ensureAllLocalEnginesUnloadedInternal(reason, false, false, ctxOverride);
+        return ensureAllLocalEnginesUnloadedInternal(reason, false, false, ctxOverride, false);
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(
@@ -3498,7 +3512,7 @@ public class KoraOnDevicePlugin extends Plugin {
         boolean excludeAiCore,
         Context ctxOverride
     ) {
-        return ensureAllLocalEnginesUnloadedInternal(reason, excludeAiCore, false, ctxOverride);
+        return ensureAllLocalEnginesUnloadedInternal(reason, excludeAiCore, false, ctxOverride, false);
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(
@@ -3506,6 +3520,16 @@ public class KoraOnDevicePlugin extends Plugin {
         boolean excludeAiCore,
         boolean excludeSd,
         Context ctxOverride
+    ) {
+        return ensureAllLocalEnginesUnloadedInternal(reason, excludeAiCore, excludeSd, ctxOverride, false);
+    }
+
+    private List<String> ensureAllLocalEnginesUnloadedInternal(
+        String reason,
+        boolean excludeAiCore,
+        boolean excludeSd,
+        Context ctxOverride,
+        boolean forceMemoryReclaim
     ) {
         List<String> unloaded = new ArrayList<>();
         synchronized (engineSwitchLock) {
@@ -3533,7 +3557,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             }
 
-            if (!unloaded.isEmpty()) {
+            if (!unloaded.isEmpty() || forceMemoryReclaim) {
                 try {
                     if (getActivity() instanceof MainActivity) {
                         ((MainActivity) getActivity()).clearRuntimeCaches();
@@ -3551,6 +3575,10 @@ public class KoraOnDevicePlugin extends Plugin {
                     // Ignore bridge cache trim errors
                 }
 
+                if (forceMemoryReclaim) {
+                    sweepNonEssentialBackgroundApps();
+                }
+
                 // Trigger native finalizers + GC and confirm memory reclamation window before loading the next engine
                 System.runFinalization();
                 Runtime.getRuntime().gc();
@@ -3561,7 +3589,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     Process sdp = sdProcess;
                     boolean llamaGone = (p == null || !p.isAlive());
                     boolean sdGone = excludeSd || (sdp == null || !sdp.isAlive());
-                    if (llamaGone && sdGone) {
+                    boolean liteRtGone = (liteRtEngine == null);
+                    boolean aiCoreGone = excludeAiCore || !aiCoreBridge.isLoaded();
+                    if (llamaGone && sdGone && liteRtGone && aiCoreGone) {
                         try {
                             Thread.sleep(220L);
                         } catch (InterruptedException ignored) {
@@ -4081,6 +4111,29 @@ public class KoraOnDevicePlugin extends Plugin {
         return null;
     }
 
+    private synchronized void probeSdServerFlagsIfNeeded(File sdBin) {
+        if (sdFlagsProbed) return;
+        try {
+            List<String> helpCmd = new ArrayList<>();
+            helpCmd.add(sdBin.getAbsolutePath());
+            helpCmd.add("--help");
+            String helpOut = runQuickProbeCommand(helpCmd, "cpu", 5L);
+            if (helpOut != null && !helpOut.isEmpty()) {
+                sdSupportsParamsBackendFlag = helpOut.contains("--params-backend");
+                sdSupportsMaxVramFlag = helpOut.contains("--max-vram");
+                sdSupportsBatchedCfgFlag = helpOut.contains("--batched-cfg");
+                sdSupportsCondCacheFlag = helpOut.contains("--conditioning-cache-size");
+                sdSupportsDisablePrefetchFlag = helpOut.contains("--disable-prefetch");
+                sdSupportsLegacyFlashAttnFlag = helpOut.contains("--flash-attn");
+                sdSupportsDiffusionFaFlag = helpOut.contains("--diffusion-fa");
+                sdSupportsMmapFlag = helpOut.contains("--mmap");
+                sdFlagsProbed = true;
+            }
+        } catch (Throwable ignored) {
+            // Keep safe defaults when probe fails
+        }
+    }
+
     @PluginMethod
     public void startSdServer(PluginCall call) {
         final File sdBin = getNativeBinary("libsd_server.so");
@@ -4125,6 +4178,7 @@ public class KoraOnDevicePlugin extends Plugin {
         final String keepVaeOnCpu = safeTrimStr(call.getString("keepVaeOnCpu", "default"));
         final String diffusionFlashAttn = safeTrimStr(call.getString("diffusionFlashAttn", "default"));
         final String vaeTiling = safeTrimStr(call.getString("vaeTiling", "default"));
+        final boolean vulkanSafeMode = safeBool(call, "vulkanSafeMode", false);
 
         IO_EXECUTOR.execute(() -> {
             synchronized (engineSwitchLock) {
@@ -4278,11 +4332,14 @@ public class KoraOnDevicePlugin extends Plugin {
                         requestedBackend, effModelDir, effLoraDir, extraArgs,
                         String.valueOf(requestedThreads), flashAttn, mmapMode,
                         offloadParamsToCpu, keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
-                        diffusionFlashAttn, vaeTiling
+                        diffusionFlashAttn, vaeTiling, String.valueOf(vulkanSafeMode)
                     );
 
                     if (sdProcess != null && sdProcess.isAlive() && reqSignature.equals(sdLoadedSignature)) {
                         if (checkLocalSdHttpOk("http://127.0.0.1:" + port + "/sdapi/v1/options")) {
+                            if (llamaProcess != null || liteRtEngine != null || aiCoreBridge.isLoaded() || mlKitBridge != null) {
+                                ensureAllLocalEnginesUnloadedInternal("startSdServer.reuse", false, true, null, true);
+                            }
                             JSObject reusedRet = new JSObject();
                             reusedRet.put("ok", true);
                             reusedRet.put("reused", true);
@@ -4300,7 +4357,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                     }
 
-                    ensureAllLocalEnginesUnloadedInternal("startSdServer", false, false, null);
+                    ensureAllLocalEnginesUnloadedInternal("startSdServer", false, false, null, true);
+                    probeSdServerFlagsIfNeeded(sdBin);
 
                     int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
                     int effThreads = requestedThreads > 0
@@ -4341,7 +4399,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             requestedBackend, effModelDir, effLoraDir, extraArgs,
                             String.valueOf(requestedThreads), flashAttn, mmapMode,
                             offloadParamsToCpu, keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
-                            diffusionFlashAttn, vaeTiling
+                            diffusionFlashAttn, vaeTiling, String.valueOf(vulkanSafeMode)
                         );
                     }
 
@@ -4354,7 +4412,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
                         effThreads, flashAttn, mmapMode, offloadParamsToCpu,
                         keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
-                        diffusionFlashAttn, vaeTiling, extraArgs, forceCpu, false
+                        diffusionFlashAttn, vaeTiling, extraArgs, forceCpu, false, vulkanSafeMode
                     );
 
                     if (firstErr != null && !forceCpu) {
@@ -4368,7 +4426,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
                             effThreads, flashAttn, mmapMode, offloadParamsToCpu,
                             keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
-                            diffusionFlashAttn, vaeTiling, extraArgs, true, true
+                            diffusionFlashAttn, vaeTiling, extraArgs, true, true, true
                         );
                         if (cpuRetryErr == null) {
                             firstErr = null;
@@ -4442,7 +4500,8 @@ public class KoraOnDevicePlugin extends Plugin {
         String vaeTiling,
         String extraArgs,
         boolean useCpuOnly,
-        boolean forceSafeMobileOffload
+        boolean forceSafeMobileOffload,
+        boolean vulkanSafeMode
     ) throws Exception {
         sdPort = port;
         sdLoadedModel = displayName;
@@ -4556,6 +4615,23 @@ public class KoraOnDevicePlugin extends Plugin {
 
         final boolean isHeavyDitOrLlm = !diffusionModelPath.isEmpty() || !llmPath.isEmpty() || !t5xxlPath.isEmpty();
         final boolean hasTextEncoderFlag = !llmPath.isEmpty() || !t5xxlPath.isEmpty();
+        long totalWeightBytes = 0L;
+        for (String wp : new String[] {
+            checkpointPath, diffusionModelPath, highNoisePath, uncondPath,
+            llmPath, t5xxlPath, clipLPath, clipGPath, vaePath
+        }) {
+            if (wp != null && !wp.isEmpty()) {
+                File wf = new File(wp);
+                if (wf.isFile()) totalWeightBytes += wf.length();
+            }
+        }
+        MemoryStats memStats = readRealMemoryStats();
+        double availGiB = memStats.availBytes / (1024.0 * 1024.0 * 1024.0);
+        double totalGiB = memStats.totalBytes / (1024.0 * 1024.0 * 1024.0);
+        final boolean isLargeMobileModel = isHeavyDitOrLlm
+            || totalWeightBytes > 1_500_000_000L
+            || (totalGiB > 0.0 && totalGiB <= 16.5);
+
         List<String> compParts = new ArrayList<>();
         if (!checkpointPath.isEmpty()) compParts.add("model=" + new File(checkpointPath).getName());
         if (!diffusionModelPath.isEmpty()) compParts.add("diffusion_model=" + new File(diffusionModelPath).getName());
@@ -4568,25 +4644,77 @@ public class KoraOnDevicePlugin extends Plugin {
         if (!taePath.isEmpty()) compParts.add("tae=" + new File(taePath).getName());
         sdLoadedComponentsSummary = String.join(", ", compParts);
 
-        if ("on".equalsIgnoreCase(flashAttn)) cmd.add("--fa");
-        if ("on".equalsIgnoreCase(diffusionFlashAttn)) cmd.add("--diffusion-fa");
-        if ("on".equalsIgnoreCase(mmapMode) || ((forceSafeMobileOffload || isHeavyDitOrLlm) && !"off".equalsIgnoreCase(mmapMode))) {
+        if (vulkanSafeMode) {
+            if (sdSupportsLegacyFlashAttnFlag) {
+                cmd.add("--flash-attn");
+                cmd.add("off");
+            }
+        } else {
+            boolean wantFullFa = "on".equalsIgnoreCase(flashAttn);
+            boolean wantDiffusionFa = "on".equalsIgnoreCase(diffusionFlashAttn)
+                || ((diffusionFlashAttn.isEmpty() || "default".equalsIgnoreCase(diffusionFlashAttn))
+                    && !"off".equalsIgnoreCase(flashAttn)
+                    && isLargeMobileModel);
+            if (sdSupportsLegacyFlashAttnFlag) {
+                cmd.add("--flash-attn");
+                cmd.add(wantFullFa ? "on" : (wantDiffusionFa ? "off,diffusion=on" : ("off".equalsIgnoreCase(flashAttn) ? "off" : "auto")));
+            } else if (wantFullFa) {
+                cmd.add("--fa");
+            } else if (wantDiffusionFa && (sdSupportsDiffusionFaFlag || !sdFlagsProbed)) {
+                cmd.add("--diffusion-fa");
+            }
+        }
+
+        if ((sdSupportsMmapFlag || !sdFlagsProbed)
+                && ("on".equalsIgnoreCase(mmapMode) || ((forceSafeMobileOffload || vulkanSafeMode || isLargeMobileModel) && !"off".equalsIgnoreCase(mmapMode)))) {
             cmd.add("--mmap");
         }
-        if ("on".equalsIgnoreCase(offloadParamsToCpu) || ((forceSafeMobileOffload || isHeavyDitOrLlm) && !"off".equalsIgnoreCase(offloadParamsToCpu))) {
+        boolean useDiskParams = !useCpuOnly
+            && !vulkanSafeMode
+            && sdSupportsParamsBackendFlag
+            && !"on".equalsIgnoreCase(offloadParamsToCpu)
+            && !"off".equalsIgnoreCase(offloadParamsToCpu)
+            && (isHeavyDitOrLlm || totalWeightBytes > 2_500_000_000L);
+        if (useDiskParams) {
+            cmd.add("--params-backend");
+            cmd.add("disk");
+            if (loraApplyMode.isEmpty() || "default".equalsIgnoreCase(loraApplyMode)) {
+                cmd.add("--lora-apply-mode");
+                cmd.add("at_runtime");
+            }
+        } else if ("on".equalsIgnoreCase(offloadParamsToCpu) || ((forceSafeMobileOffload || vulkanSafeMode || isLargeMobileModel) && !"off".equalsIgnoreCase(offloadParamsToCpu))) {
             cmd.add("--offload-to-cpu");
         }
-        if ("on".equalsIgnoreCase(keepClipOnCpu) || ((forceSafeMobileOffload || hasTextEncoderFlag) && !"off".equalsIgnoreCase(keepClipOnCpu))) {
+        if ("on".equalsIgnoreCase(keepClipOnCpu) || ((forceSafeMobileOffload || vulkanSafeMode || hasTextEncoderFlag || isLargeMobileModel) && !"off".equalsIgnoreCase(keepClipOnCpu))) {
             cmd.add("--clip-on-cpu");
         }
-        if ("on".equalsIgnoreCase(keepControlNetOnCpu)) {
+        if ("on".equalsIgnoreCase(keepControlNetOnCpu) || (vulkanSafeMode && !controlNetPath.isEmpty() && !"off".equalsIgnoreCase(keepControlNetOnCpu))) {
             cmd.add("--control-net-cpu");
         }
-        if ("on".equalsIgnoreCase(keepVaeOnCpu) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(keepVaeOnCpu))) {
+        if ("on".equalsIgnoreCase(keepVaeOnCpu) || ((forceSafeMobileOffload || vulkanSafeMode) && !"off".equalsIgnoreCase(keepVaeOnCpu))) {
             cmd.add("--vae-on-cpu");
         }
-        if ("on".equalsIgnoreCase(vaeTiling) || ((forceSafeMobileOffload || isHeavyDitOrLlm) && !"off".equalsIgnoreCase(vaeTiling))) {
+        if ("on".equalsIgnoreCase(vaeTiling) || ((forceSafeMobileOffload || vulkanSafeMode || isLargeMobileModel) && !"off".equalsIgnoreCase(vaeTiling))) {
             cmd.add("--vae-tiling");
+        }
+        if (sdSupportsMaxVramFlag && !useCpuOnly && availGiB > 1.5 && totalGiB > 2.0) {
+            double budgetGiB = useDiskParams
+                ? Math.min(Math.max(availGiB - 1.8, totalGiB * 0.50), totalGiB * 0.62)
+                : Math.min(availGiB - 2.2, totalGiB * 0.48);
+            budgetGiB = Math.max(3.0, Math.min(budgetGiB, vulkanSafeMode ? 6.0 : 10.0));
+            cmd.add("--max-vram");
+            cmd.add(String.format(Locale.US, "%.1f", budgetGiB));
+        }
+        if (sdSupportsDisablePrefetchFlag && !useCpuOnly && (useDiskParams || vulkanSafeMode || isLargeMobileModel)) {
+            cmd.add("--disable-prefetch");
+        }
+        if (sdSupportsBatchedCfgFlag && (useDiskParams || vulkanSafeMode || availGiB < 14.0)) {
+            cmd.add("--batched-cfg");
+            cmd.add("off");
+        }
+        if (sdSupportsCondCacheFlag) {
+            cmd.add("--conditioning-cache-size");
+            cmd.add("0");
         }
         if (!extraArgs.isEmpty() && !extraArgs.startsWith("{")) {
             String[] tokens = extraArgs.split("\\s+");
@@ -4596,7 +4724,21 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
-        configureNativeAcceleratorEnv(pb, useCpuOnly ? "cpu" : "vulkan", 1, false);
+        configureNativeAcceleratorEnv(pb, useCpuOnly ? "cpu" : "vulkan", 1, vulkanSafeMode);
+        if (!useCpuOnly) {
+            Map<String, String> sdEnv = pb.environment();
+            sdEnv.put("GGML_VK_DISABLE_COOPMAT", "1");
+            sdEnv.put("GGML_VK_DISABLE_COOPMAT2", "1");
+            sdEnv.put("GGML_VK_DISABLE_FUSION", "1");
+            sdEnv.put("GGML_VK_DISABLE_ASYNC", "1");
+            sdEnv.put("GGML_VK_SERIALIZE_SUBMISSIONS", "1");
+            sdEnv.put("GGML_VK_REUSE_BUFFERS", "0");
+            if (vulkanSafeMode) {
+                sdEnv.put("GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "1");
+                sdEnv.put("GGML_VK_DISABLE_F16", "1");
+                sdActiveBackend = "Vulkan GPU (안전 호환 모드)";
+            }
+        }
         pb.redirectErrorStream(true);
         pb.directory(getContext().getCacheDir());
         Process proc = pb.start();

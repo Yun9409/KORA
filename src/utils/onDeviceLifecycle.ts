@@ -74,6 +74,8 @@ const activeActivityEntries: LocalActivityEntry[] = [];
 const activityListeners = new Set<(snap: LocalEngineActivitySnapshot) => void>();
 const backgroundLlmControllers = new Set<AbortController>();
 const backgroundAuxControllers = new Set<AbortController>();
+const activeLocalLlmControllers = new Set<AbortController>();
+const activeMlKitControllers = new Set<AbortController>();
 
 // ==================== Active LiteRT-LM Context & Fallback State ====================
 
@@ -578,6 +580,18 @@ export function registerBackgroundLlmController(ctrl: AbortController): void {
 export function unregisterBackgroundLlmController(ctrl: AbortController): void {
   backgroundLlmControllers.delete(ctrl);
   emitLocalEngineActivity();
+}
+
+export function registerActiveLocalLlmController(ctrl: AbortController): void {
+  activeLocalLlmControllers.add(ctrl);
+}
+
+export function unregisterActiveLocalLlmController(ctrl: AbortController): void {
+  activeLocalLlmControllers.delete(ctrl);
+}
+
+export function hasActiveLocalImageSlot(): boolean {
+  return activeImageRequests > 0;
 }
 
 export function abortBackgroundLlm(): number {
@@ -1797,6 +1811,15 @@ export async function runWithMlKitCoordinator<T>(options: {
     throw err;
   }
 
+  if (activeImageRequests > 0) {
+    if (options.isBackground) {
+      const abortErr = new Error('로컬 이미지 생성 중 백그라운드 ML Kit 작업이 보류되었습니다.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    throw new Error('현재 로컬 이미지 생성(SD)이 진행 중입니다. 완료 후 다시 시도해 주세요.');
+  }
+
   const ctrl = new AbortController();
   const onParentAbort = () => {
     if (!ctrl.signal.aborted) ctrl.abort();
@@ -1815,6 +1838,7 @@ export async function runWithMlKitCoordinator<T>(options: {
     }
   };
 
+  activeMlKitControllers.add(ctrl);
   if (options.isBackground) {
     backgroundAuxControllers.add(ctrl);
   } else if (activeAuxRequests > 0 || backgroundAuxControllers.size > 0) {
@@ -1830,7 +1854,7 @@ export async function runWithMlKitCoordinator<T>(options: {
 
   const guard = getEffectiveRamGuard(options.settings);
   try {
-    if (ctrl.signal.aborted) {
+    if (ctrl.signal.aborted || activeImageRequests > 0) {
       const abortErr = new Error('ML Kit 작업이 취소되었습니다.');
       abortErr.name = 'AbortError';
       throw abortErr;
@@ -1856,6 +1880,7 @@ export async function runWithMlKitCoordinator<T>(options: {
 
     return await options.task(ctrl.signal);
   } finally {
+    activeMlKitControllers.delete(ctrl);
     if (options.isBackground) {
       backgroundAuxControllers.delete(ctrl);
     }
@@ -1996,9 +2021,128 @@ export async function prepareLocalEndpointForExternalClient(
 }
 
 /**
+ * Full Resource Dedicate hook before local on-device SD (`127.0.0.1:8081`) image generation:
+ * 1) Aborts all background LTM/embedding/aux tasks, active LLM streams, and TTS/STT/ML Kit sessions.
+ * 2) Unloads resident GGUF (`llama.cpp`) & LiteRT-LM (`cancelProcess()` pre-flight) sessions.
+ * 3) Closes Android AICore (`GenerativeModel`) & all ML Kit GenAI feature clients (`releaseFeature("all")`).
+ * 4) Verifies native memory release completion before SD `/sdapi/v1/txt2img` runs.
+ * Subsequent chat turns transparently re-load the main LLM via `ensureLocalLlmLoaded`.
+ */
+export async function dedicateResourcesForLocalImageGeneration(options?: {
+  onStatus?: (msg: string) => void;
+  signal?: AbortSignal;
+}): Promise<void> {
+  if (!isNativeAndroidApp()) return;
+
+  // Stage 1: Abort background tasks, active local LLM/ML Kit work, and pending idle timers
+  options?.onStatus?.('백그라운드 작업 및 로컬 추론 중단 중...');
+  abortBackgroundLlm();
+  for (const ctrl of Array.from(activeLocalLlmControllers)) {
+    if (!ctrl.signal.aborted) ctrl.abort();
+    activeLocalLlmControllers.delete(ctrl);
+  }
+  for (const ctrl of Array.from(activeMlKitControllers)) {
+    if (!ctrl.signal.aborted) ctrl.abort();
+    activeMlKitControllers.delete(ctrl);
+  }
+  cancelLocalLlmIdleUnload();
+  if (auxIdleUnloadTimer !== null) {
+    window.clearTimeout(auxIdleUnloadTimer);
+    auxIdleUnloadTimer = null;
+  }
+  for (const tid of Array.from(mlKitReleaseTimers.values())) {
+    window.clearTimeout(tid);
+  }
+  mlKitReleaseTimers.clear();
+
+  await Promise.allSettled([
+    KoraOnDevice.cancelLiteRtChat().catch(() => {}),
+    KoraOnDevice.cancelAiCoreGeneration().catch(() => {}),
+    KoraOnDevice.stopMlKitTts().catch(() => {}),
+    KoraOnDevice.stopMlKitSpeechRecognition().catch(() => {}),
+    KoraOnDevice.stopMlKitSpeechTranslation().catch(() => {}),
+  ]);
+
+  const settleDeadline = Date.now() + 800;
+  while (
+    (activeLlmRequests > 0 || activeAuxRequests > 0 || activeMlKitRequests > 0) &&
+    Date.now() < settleDeadline &&
+    !options?.signal?.aborted
+  ) {
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
+  }
+
+  if (options?.signal?.aborted) {
+    const err = new Error('이미지 생성이 취소되었습니다.');
+    err.name = 'AbortError';
+    throw err;
+  }
+
+  // Stage 2 & 3: Unload GGUF, LiteRT-LM, AICore & ML Kit GenAI inside global engine lock
+  await withLocalEngineLock(async () => {
+    lastLoadedSignature = '';
+    mainModelSwappedOutForAux = false;
+    activeAuxRuntimeKind = null;
+    activeAuxMainRuntimeKind = null;
+    setActiveLiteRtRuntimeInfo(null);
+    setActiveLlamaRuntimeInfo(null);
+    if (activeAiCoreRuntimeInfo?.loaded) {
+      setActiveAiCoreRuntimeInfo({ ...activeAiCoreRuntimeInfo, loaded: false });
+    }
+    dispatchEngineMemoryTrim();
+    options?.onStatus?.('GGUF · LiteRT-LM · AICore/ML Kit 전체 메모리 해제 중...');
+
+    try {
+      await KoraOnDevice.unloadAllLocalEngines({
+        excludeAiCore: false,
+        excludeSd: true,
+        forceMemoryReclaim: true,
+      });
+    } catch {
+      await KoraOnDevice.stopLlamaServer().catch(() => {});
+      await KoraOnDevice.cancelLiteRtChat().catch(() => {});
+      await KoraOnDevice.unloadLiteRtModel().catch(() => {});
+      await KoraOnDevice.unloadAiCoreModel().catch(() => {});
+      await KoraOnDevice.releaseMlKitGenAiFeature({ feature: 'all' }).catch(() => {});
+    }
+
+    // Stage 4: Verify memory release completion before returning to SD txt2img
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const status = await KoraOnDevice.getEngineStatus({ light: true }).catch(() => null);
+      if (!status) break;
+      const stillLoaded =
+        Boolean(status.llamaRunning) ||
+        Boolean(status.liteRtLoaded) ||
+        Boolean(status.aiCoreLoaded);
+      if (!stillLoaded) {
+        syncActiveLiteRtRuntimeFromStatus(status);
+        syncActiveLlamaRuntimeFromStatus(status);
+        syncActiveAiCoreRuntimeFromStatus(status);
+        break;
+      }
+      if (status.llamaRunning) {
+        await KoraOnDevice.stopLlamaServer().catch(() => {});
+      }
+      if (status.liteRtLoaded) {
+        await KoraOnDevice.cancelLiteRtChat().catch(() => {});
+        await KoraOnDevice.unloadLiteRtModel().catch(() => {});
+      }
+      if (status.aiCoreLoaded) {
+        await KoraOnDevice.unloadAiCoreModel().catch(() => {});
+        await KoraOnDevice.releaseMlKitGenAiFeature({ feature: 'all' }).catch(() => {});
+      }
+      if (attempt < 2) {
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+      }
+    }
+    dispatchEngineMemoryTrim();
+  });
+}
+
+/**
  * Coordinates on-device RAM before running an image generation backend:
- * - Local loopback SD engine: unloads any resident local LLM (llama.cpp / LiteRT-LM)
- *   and confirms native memory release before image generation runs.
+ * - Local loopback SD engine: dedicates 100% of device RAM/GPU/NPU by cancelling active/background
+ *   work and unloading GGUF, LiteRT-LM, AICore, and ML Kit GenAI sessions before SD runs.
  * - External servers (ComfyUI / Forge Neo / cloud APIs / remote SD API): does NOT consume phone RAM, so
  *   keeps any active local LLM resident untouched!
  */
@@ -2016,14 +2160,13 @@ export async function runWithImageBackendLifecycle<T>(
   let activityId = -1;
   try {
     if (localImage) {
-      if (activeLlmRequests > 0) {
-        throw new Error('현재 로컬 LLM 추론이 진행 중입니다. 응답이 끝난 뒤 로컬 이미지 생성을 실행해 주세요.');
-      }
       activeImageRequests += 1;
       acquiredImageSlot = true;
       activityId = pushLocalActivity('image', options?.activityLabel || '로컬 이미지 (SD) 생성 중…');
-      options?.onStatus?.('로컬 이미지 (SD) 실행 전 로컬 LLM 메모리 해제 중...');
-      await unloadAllLocalLlm({ excludeSd: true });
+      await dedicateResourcesForLocalImageGeneration({
+        onStatus: options?.onStatus,
+        signal: options?.signal,
+      });
       if (options?.signal?.aborted) {
         const err = new Error('이미지 생성이 취소되었습니다.');
         err.name = 'AbortError';

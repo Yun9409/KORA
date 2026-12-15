@@ -991,14 +991,19 @@ internal class KoraMlKitGenAiBridge(
         if (all || clean == "text_to_speech") {
             stopTts()
             synchronized(lock) {
+                var ttsReleased = false
                 androidTts?.let {
                     runCatching { it.shutdown() }
                     androidTts = null
+                    ttsReleased = true
                 }
                 speechSynthesizer?.let {
                     runCatching { it.close() }
                     speechSynthesizer = null
                     speechSynthesizerLocaleTag = ""
+                    ttsReleased = true
+                }
+                if (ttsReleased) {
                     released.add("text_to_speech")
                 }
             }

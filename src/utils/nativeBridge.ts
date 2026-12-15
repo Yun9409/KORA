@@ -483,6 +483,7 @@ export interface StartSdServerParams {
   keepVaeOnCpu?: string;
   diffusionFlashAttn?: string;
   vaeTiling?: string;
+  vulkanSafeMode?: boolean;
 }
 
 export interface StartSdServerResult {
@@ -665,10 +666,14 @@ export interface KoraOnDevicePlugin {
   unloadAllLocalEngines(options?: {
     excludeAiCore?: boolean;
     excludeSd?: boolean;
+    forceMemoryReclaim?: boolean;
   }): Promise<
     DeviceHardwareMetrics & {
       ok: boolean;
       unloadedEngines: string[];
+      llamaRunning?: boolean;
+      liteRtLoaded?: boolean;
+      aiCoreLoaded?: boolean;
     }
   >;
   downloadModelFile(options: {

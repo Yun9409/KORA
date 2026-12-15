@@ -19,6 +19,8 @@ import {
   getActiveLlamaRuntimeInfo,
   getActiveLiteRtRuntimeInfo,
   getEffectiveContextSizeForRuntime,
+  registerActiveLocalLlmController,
+  unregisterActiveLocalLlmController,
 } from './onDeviceLifecycle';
 import { sanitizeOptionalMlKitSessionId } from './mlKitGenAiService';
 
@@ -1307,7 +1309,68 @@ export function resolveLocalExecutionModelLabel(
   return (serverModel || settings.llmModelName || '').trim();
 }
 
+async function runWithTrackedLocalLlmSignal<T>(
+  settings: EngineSettings,
+  externalSignal: AbortSignal | undefined,
+  fn: (effSignal: AbortSignal | undefined) => Promise<T>
+): Promise<T> {
+  const isTrackedNative =
+    isNativeAndroidApp() &&
+    (settings.activeLlmRuntime === 'llama_native' ||
+      settings.activeLlmRuntime === 'litert_native' ||
+      settings.activeLlmRuntime === 'aicore');
+  if (!isTrackedNative) {
+    return fn(externalSignal);
+  }
+  const localCtrl = new AbortController();
+  const onExternalAbort = () => {
+    if (!localCtrl.signal.aborted) localCtrl.abort();
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      localCtrl.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  registerActiveLocalLlmController(localCtrl);
+  try {
+    return await fn(localCtrl.signal);
+  } finally {
+    unregisterActiveLocalLlmController(localCtrl);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+/**
+ * Unified local / OpenAI-compatible LLM chat request (streaming + non-streaming)
+ * Supports llama.cpp, LM Studio, Ollama, LiteRT-LM (.litertlm), Android AICore (Gemini Nano), OpenRouter, etc.
+ */
 export async function sendLocalLlmChat(
+  settings: EngineSettings,
+  systemInstruction: string,
+  messages: LlmChatMessage[],
+  signal?: AbortSignal,
+  userPersonaName?: string,
+  onStream?: (update: LlmStreamUpdate) => void,
+  options?: SendLlmChatOptions
+): Promise<LlmChatResult> {
+  return runWithTrackedLocalLlmSignal(settings, signal, (effSignal) =>
+    sendLocalLlmChatImpl(
+      settings,
+      systemInstruction,
+      messages,
+      effSignal,
+      userPersonaName,
+      onStream,
+      options
+    )
+  );
+}
+
+async function sendLocalLlmChatImpl(
   settings: EngineSettings,
   systemInstruction: string,
   messages: LlmChatMessage[],
@@ -2574,6 +2637,18 @@ export async function sendLocalLlmChat(
  * Used for RPG Maker screen/picture OCR + bounding-box translation overlay.
  */
 export async function sendVisionLlmPrompt(
+  settings: EngineSettings,
+  systemInstruction: string,
+  userPrompt: string,
+  imageDataUrl: string,
+  signal?: AbortSignal
+): Promise<{ text: string; model: string }> {
+  return runWithTrackedLocalLlmSignal(settings, signal, (effSignal) =>
+    sendVisionLlmPromptImpl(settings, systemInstruction, userPrompt, imageDataUrl, effSignal)
+  );
+}
+
+async function sendVisionLlmPromptImpl(
   settings: EngineSettings,
   systemInstruction: string,
   userPrompt: string,
