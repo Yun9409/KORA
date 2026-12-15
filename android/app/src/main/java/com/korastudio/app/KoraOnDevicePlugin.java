@@ -4706,13 +4706,18 @@ public class KoraOnDevicePlugin extends Plugin {
         final boolean hasTextEncoder = !llmPath.isEmpty() || !t5xxlPath.isEmpty() || !clipLPath.isEmpty() || !clipGPath.isEmpty();
         final boolean isHeavyDit = !diffusionModelPath.isEmpty() || !llmPath.isEmpty() || !t5xxlPath.isEmpty();
         long totalWeightBytes = 0L;
+        long maxComponentWeightBytes = 0L;
         for (String wp : new String[] {
             checkpointPath, diffusionModelPath, highNoisePath, uncondPath,
             llmPath, t5xxlPath, clipLPath, clipGPath, vaePath
         }) {
             if (wp != null && !wp.isEmpty()) {
                 File wf = new File(wp);
-                if (wf.isFile()) totalWeightBytes += wf.length();
+                if (wf.isFile()) {
+                    long len = wf.length();
+                    totalWeightBytes += len;
+                    if (len > maxComponentWeightBytes) maxComponentWeightBytes = len;
+                }
             }
         }
         MemoryStats memStats = readRealMemoryStats();
@@ -4748,14 +4753,22 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         final boolean useParamsEviction = !"off".equalsIgnoreCase(offloadParamsToCpu);
+        final String paramsBackendArg = (isMobileRamLimited || isHeavyDit || isSafeOrCompat)
+            ? "all=disk"
+            : "te=disk,vae=disk";
         if (useParamsEviction) {
             cmd.add("--params-backend");
-            cmd.add((isMobileRamLimited || isHeavyDit || isSafeOrCompat) ? "all=disk" : "te=disk,vae=disk");
+            cmd.add(paramsBackendArg);
         }
 
         final double safeHeadroomGiB = availGiB > 1.5 ? Math.max(1.5, availGiB - 1.5) : 0.0;
-        if (availGiB > 1.5) {
-            double ramGiB = Math.max(2.0, Math.min(8.0, availGiB - 1.5));
+        final boolean skipMaxRamForDiskEviction = useParamsEviction && "all=disk".equals(paramsBackendArg);
+        if (!skipMaxRamForDiskEviction && availGiB > 1.5) {
+            double baseRamGiB = Math.max(2.0, Math.min(8.0, availGiB - 1.5));
+            double minComponentRamGiB = maxComponentWeightBytes > 0L
+                ? Math.ceil(((maxComponentWeightBytes / (1024.0 * 1024.0 * 1024.0)) + 0.5) * 10.0) / 10.0
+                : 2.0;
+            double ramGiB = Math.max(baseRamGiB, minComponentRamGiB);
             cmd.add("--max-ram");
             cmd.add(String.format(Locale.US, "%.1f", ramGiB));
         }
