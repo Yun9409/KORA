@@ -843,12 +843,14 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       const active = (draft.loraApplyMode || 'default') === mode;
                       const modeLabel =
                         mode === 'default'
-                          ? '기본값 (사전 병합 우선)'
+                          ? '기본값 (사전 병합 고정)'
                           : mode === 'immediately'
                             ? 'immediately (사전 병합)'
                             : mode === 'at_runtime'
                               ? 'at_runtime (런타임)'
-                              : mode;
+                              : mode === 'auto'
+                                ? 'auto (사전 병합 우선)'
+                                : mode;
                       return (
                         <button
                           key={mode}

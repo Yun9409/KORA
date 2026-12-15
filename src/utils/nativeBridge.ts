@@ -95,6 +95,8 @@ export interface OnDeviceEngineStatus {
   sdLoadedModel?: string;
   sdBaseUrl?: string;
   sdActiveBackend?: string;
+  sdFallbackReason?: string;
+  sdDiagSummary?: string;
   sdLoadedComponents?: string;
   sdStage?: string;
   sdLastLog?: string;
@@ -500,6 +502,8 @@ export interface StartSdServerResult {
   port: number;
   localApiToken?: string;
   backend?: string;
+  fallbackReason?: string;
+  diagSummary?: string;
   modelName?: string;
   loraModelDir?: string;
   convertedModelPath?: string;
@@ -514,6 +518,8 @@ export interface SdServerRuntimeStatus {
   port: number;
   baseUrl: string;
   backend: string;
+  fallbackReason?: string;
+  diagSummary?: string;
   modelName: string;
   loadedComponents: string;
   stage: string;

@@ -366,34 +366,379 @@ jobs:
       - name: Cross-compile ARM64 stable-diffusion.cpp (sd-server & sd-cli) with OpenCL (Adreno) + Vulkan GPU + CPU (static 16KB-aligned)
         run: |
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
-          if [ ! -f /tmp/ocl-sdk/lib/libOpenCL.a ]; then
-            echo "Building static Khronos OpenCL-ICD-Loader (libOpenCL.a) for stable-diffusion.cpp..."
-            rm -rf /tmp/ocl-sdk /tmp/opencl-headers-src /tmp/opencl-icd-src
-            mkdir -p /tmp/ocl-sdk/include /tmp/ocl-sdk/lib
-            git clone --depth 1 https://github.com/KhronosGroup/OpenCL-Headers.git /tmp/opencl-headers-src
-            cp -r /tmp/opencl-headers-src/CL /tmp/ocl-sdk/include/
-            git clone --depth 1 https://github.com/KhronosGroup/OpenCL-ICD-Loader.git /tmp/opencl-icd-src
-            cmake -S /tmp/opencl-icd-src -B /tmp/opencl-icd-src/build -G Ninja \
-              -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-              -DANDROID_ABI=arm64-v8a \
-              -DANDROID_PLATFORM=android-28 \
-              -DANDROID_STL=c++_static \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_C_FLAGS="-O3 -fPIC" \
-              -DOPENCL_ICD_LOADER_BUILD_SHARED_LIBS=OFF \
-              -DBUILD_SHARED_LIBS=OFF \
-              -DENABLE_OPENCL_LAYERS=OFF \
-              -DBUILD_TESTING=OFF \
-              -DOPENCL_ICD_LOADER_HEADERS_DIR=/tmp/ocl-sdk/include
-            cmake --build /tmp/opencl-icd-src/build -j"$(nproc)"
-            OCL_LIB=$(find /tmp/opencl-icd-src/build -name "libOpenCL.a" | head -n 1 || true)
-            if [ -n "$OCL_LIB" ] && [ -f "$OCL_LIB" ]; then
-              cp "$OCL_LIB" /tmp/ocl-sdk/lib/libOpenCL.a
-            fi
-            rm -rf /tmp/opencl-headers-src /tmp/opencl-icd-src
+          # Build direct Android dlopen/dlsym static OpenCL wrapper (/tmp/sd-ocl-sdk/lib/libOpenCL.a)
+          # Why: Khronos desktop OpenCL-ICD-Loader requires clIcdGetPlatformIDsKHR + KHRicdVendorDispatch structs,
+          # which Qualcomm Android's /vendor/lib64/libOpenCL.so wrapper often omits (exporting clGetPlatformIDs directly),
+          # causing silent 0-platform failure and fallback to slow Vulkan. Direct dlopen/dlsym binds /vendor/lib64/libOpenCL.so
+          # 1:1 like DT_NEEDED while keeping zero hard ELF dependency on non-OpenCL devices.
+          echo "Building direct Android dlopen OpenCL wrapper (libOpenCL.a) for stable-diffusion.cpp..."
+          rm -rf /tmp/sd-ocl-sdk /tmp/sd-opencl-headers-src
+          mkdir -p /tmp/sd-ocl-sdk/include /tmp/sd-ocl-sdk/lib /tmp/sd-ocl-sdk/src
+          if [ -d /tmp/ocl-sdk/include/CL ]; then
+            cp -r /tmp/ocl-sdk/include/CL /tmp/sd-ocl-sdk/include/
+          else
+            git clone --depth 1 https://github.com/KhronosGroup/OpenCL-Headers.git /tmp/sd-opencl-headers-src
+            cp -r /tmp/sd-opencl-headers-src/CL /tmp/sd-ocl-sdk/include/
+            rm -rf /tmp/sd-opencl-headers-src
           fi
-          if [ ! -f /tmp/ocl-sdk/lib/libOpenCL.a ]; then
-            echo "ERROR: Static /tmp/ocl-sdk/lib/libOpenCL.a missing for OpenCL SD build"
+          cat > /tmp/sd-ocl-sdk/src/kora_opencl_android.c << 'KORA_OCL_STUB_EOF'
+          #define CL_TARGET_OPENCL_VERSION 300
+          #define CL_USE_DEPRECATED_OPENCL_1_1_APIS
+          #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
+          #define CL_USE_DEPRECATED_OPENCL_2_0_APIS
+          #include <CL/cl.h>
+          #include <dlfcn.h>
+          #include <pthread.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <unistd.h>
+
+          #ifndef CL_PLATFORM_NOT_FOUND_KHR
+          #define CL_PLATFORM_NOT_FOUND_KHR -1001
+          #endif
+
+          static pthread_once_t g_kora_ocl_once = PTHREAD_ONCE_INIT;
+          static void * g_kora_ocl_handle = NULL;
+          typedef void * (*pfn_kora_load_ptr)(const char *);
+          static pfn_kora_load_ptr g_kora_load_ptr = NULL;
+
+          #define KORA_DECL_FP(name) static __typeof__(name) * fp_##name = NULL
+          KORA_DECL_FP(clGetPlatformIDs);
+          KORA_DECL_FP(clGetPlatformInfo);
+          KORA_DECL_FP(clGetDeviceIDs);
+          KORA_DECL_FP(clGetDeviceInfo);
+          KORA_DECL_FP(clCreateContext);
+          KORA_DECL_FP(clRetainContext);
+          KORA_DECL_FP(clReleaseContext);
+          KORA_DECL_FP(clCreateCommandQueue);
+          KORA_DECL_FP(clRetainCommandQueue);
+          KORA_DECL_FP(clReleaseCommandQueue);
+          KORA_DECL_FP(clCreateBuffer);
+          KORA_DECL_FP(clCreateBufferWithProperties);
+          KORA_DECL_FP(clCreateSubBuffer);
+          KORA_DECL_FP(clCreateImage);
+          KORA_DECL_FP(clRetainMemObject);
+          KORA_DECL_FP(clReleaseMemObject);
+          KORA_DECL_FP(clCreateProgramWithSource);
+          KORA_DECL_FP(clCreateProgramWithBinary);
+          KORA_DECL_FP(clBuildProgram);
+          KORA_DECL_FP(clGetProgramInfo);
+          KORA_DECL_FP(clGetProgramBuildInfo);
+          KORA_DECL_FP(clRetainProgram);
+          KORA_DECL_FP(clReleaseProgram);
+          KORA_DECL_FP(clCreateKernel);
+          KORA_DECL_FP(clRetainKernel);
+          KORA_DECL_FP(clReleaseKernel);
+          KORA_DECL_FP(clSetKernelArg);
+          KORA_DECL_FP(clGetKernelInfo);
+          KORA_DECL_FP(clGetKernelWorkGroupInfo);
+          KORA_DECL_FP(clGetKernelSubGroupInfo);
+          KORA_DECL_FP(clEnqueueNDRangeKernel);
+          KORA_DECL_FP(clEnqueueReadBuffer);
+          KORA_DECL_FP(clEnqueueWriteBuffer);
+          KORA_DECL_FP(clEnqueueCopyBuffer);
+          KORA_DECL_FP(clEnqueueFillBuffer);
+          KORA_DECL_FP(clEnqueueMapBuffer);
+          KORA_DECL_FP(clEnqueueUnmapMemObject);
+          KORA_DECL_FP(clEnqueueMarkerWithWaitList);
+          KORA_DECL_FP(clEnqueueBarrierWithWaitList);
+          KORA_DECL_FP(clWaitForEvents);
+          KORA_DECL_FP(clGetEventProfilingInfo);
+          KORA_DECL_FP(clRetainEvent);
+          KORA_DECL_FP(clReleaseEvent);
+          KORA_DECL_FP(clFlush);
+          KORA_DECL_FP(clFinish);
+          KORA_DECL_FP(clGetExtensionFunctionAddress);
+          KORA_DECL_FP(clGetExtensionFunctionAddressForPlatform);
+
+          static void * kora_resolve_sym(void * h, pfn_kora_load_ptr loader, const char * name) {
+              void * s = dlsym(h, name);
+              if (!s && loader) {
+                  s = loader(name);
+              }
+              return s;
+          }
+
+          static void kora_ocl_init_once(void) {
+              const char * dis = getenv("KORA_OPENCL_DISABLE");
+              if (dis && dis[0] == '1') {
+                  return;
+              }
+              const char * env_lib = getenv("KORA_OPENCL_LIB");
+              const char * candidates[] = {
+                  (env_lib && env_lib[0]) ? env_lib : NULL,
+                  "/vendor/lib64/libOpenCL.so",
+                  "/system/vendor/lib64/libOpenCL.so",
+                  "/system/lib64/libOpenCL.so",
+                  "/vendor/lib64/libOpenCL_adreno.so",
+                  "/vendor/lib64/libCB.so",
+                  "/vendor/lib64/libOpenCL-pixel.so",
+                  "/vendor/lib64/egl/libGLES_mali.so",
+                  "/vendor/lib64/libPVROCL.so",
+                  "libOpenCL.so"
+              };
+              char last_err[512];
+              last_err[0] = '\0';
+              for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+                  const char * path = candidates[i];
+                  if (!path || !path[0]) continue;
+                  dlerror();
+                  void * h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+                  if (!h) {
+                      h = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
+                  }
+                  if (!h) {
+                      const char * e = dlerror();
+                      if (e && e[0]) {
+                          snprintf(last_err, sizeof(last_err), "%s: %s", path, e);
+                          if (path[0] == '/' && access(path, F_OK) == 0) {
+                              fprintf(stderr, "[KORA-OPENCL] dlopen(%s) failed: %s\n", path, e);
+                          }
+                      }
+                      continue;
+                  }
+                  typedef void (*pfn_enable_ocl)(void);
+                  pfn_enable_ocl en = (pfn_enable_ocl) dlsym(h, "enableOpenCL");
+                  if (en) {
+                      en();
+                  }
+                  pfn_kora_load_ptr loader = (pfn_kora_load_ptr) dlsym(h, "LoadOpenCLPointer");
+                  void * probe_plat = kora_resolve_sym(h, loader, "clGetPlatformIDs");
+                  void * probe_ctx  = kora_resolve_sym(h, loader, "clCreateContext");
+                  if (!probe_plat || !probe_ctx) {
+                      snprintf(last_err, sizeof(last_err), "%s: missing clGetPlatformIDs/clCreateContext", path);
+                      dlclose(h);
+                      continue;
+                  }
+                  g_kora_ocl_handle = h;
+                  g_kora_load_ptr = loader;
+
+                  #define KORA_LOAD_FP(name) fp_##name = (__typeof__(name) *) kora_resolve_sym(h, loader, #name)
+                  KORA_LOAD_FP(clGetPlatformIDs);
+                  KORA_LOAD_FP(clGetPlatformInfo);
+                  KORA_LOAD_FP(clGetDeviceIDs);
+                  KORA_LOAD_FP(clGetDeviceInfo);
+                  KORA_LOAD_FP(clCreateContext);
+                  KORA_LOAD_FP(clRetainContext);
+                  KORA_LOAD_FP(clReleaseContext);
+                  KORA_LOAD_FP(clCreateCommandQueue);
+                  KORA_LOAD_FP(clRetainCommandQueue);
+                  KORA_LOAD_FP(clReleaseCommandQueue);
+                  KORA_LOAD_FP(clCreateBuffer);
+                  KORA_LOAD_FP(clCreateBufferWithProperties);
+                  KORA_LOAD_FP(clCreateSubBuffer);
+                  KORA_LOAD_FP(clCreateImage);
+                  KORA_LOAD_FP(clRetainMemObject);
+                  KORA_LOAD_FP(clReleaseMemObject);
+                  KORA_LOAD_FP(clCreateProgramWithSource);
+                  KORA_LOAD_FP(clCreateProgramWithBinary);
+                  KORA_LOAD_FP(clBuildProgram);
+                  KORA_LOAD_FP(clGetProgramInfo);
+                  KORA_LOAD_FP(clGetProgramBuildInfo);
+                  KORA_LOAD_FP(clRetainProgram);
+                  KORA_LOAD_FP(clReleaseProgram);
+                  KORA_LOAD_FP(clCreateKernel);
+                  KORA_LOAD_FP(clRetainKernel);
+                  KORA_LOAD_FP(clReleaseKernel);
+                  KORA_LOAD_FP(clSetKernelArg);
+                  KORA_LOAD_FP(clGetKernelInfo);
+                  KORA_LOAD_FP(clGetKernelWorkGroupInfo);
+                  KORA_LOAD_FP(clGetKernelSubGroupInfo);
+                  KORA_LOAD_FP(clEnqueueNDRangeKernel);
+                  KORA_LOAD_FP(clEnqueueReadBuffer);
+                  KORA_LOAD_FP(clEnqueueWriteBuffer);
+                  KORA_LOAD_FP(clEnqueueCopyBuffer);
+                  KORA_LOAD_FP(clEnqueueFillBuffer);
+                  KORA_LOAD_FP(clEnqueueMapBuffer);
+                  KORA_LOAD_FP(clEnqueueUnmapMemObject);
+                  KORA_LOAD_FP(clEnqueueMarkerWithWaitList);
+                  KORA_LOAD_FP(clEnqueueBarrierWithWaitList);
+                  KORA_LOAD_FP(clWaitForEvents);
+                  KORA_LOAD_FP(clGetEventProfilingInfo);
+                  KORA_LOAD_FP(clRetainEvent);
+                  KORA_LOAD_FP(clReleaseEvent);
+                  KORA_LOAD_FP(clFlush);
+                  KORA_LOAD_FP(clFinish);
+                  KORA_LOAD_FP(clGetExtensionFunctionAddress);
+                  KORA_LOAD_FP(clGetExtensionFunctionAddressForPlatform);
+                  #undef KORA_LOAD_FP
+
+                  if (!fp_clGetKernelSubGroupInfo && fp_clGetExtensionFunctionAddress) {
+                      fp_clGetKernelSubGroupInfo = (__typeof__(clGetKernelSubGroupInfo) *)
+                          fp_clGetExtensionFunctionAddress("clGetKernelSubGroupInfoKHR");
+                  }
+                  fprintf(stderr, "[KORA-OPENCL] loaded vendor OpenCL driver: %s\n", path);
+                  return;
+              }
+              fprintf(stderr, "[KORA-OPENCL] no usable vendor OpenCL library loaded (%s)\n",
+                      last_err[0] ? last_err : "no candidate matched");
+          }
+
+          static inline void kora_ocl_ensure(void) {
+              pthread_once(&g_kora_ocl_once, kora_ocl_init_once);
+          }
+
+          CL_API_ENTRY cl_int CL_API_CALL clGetPlatformIDs(cl_uint n, cl_platform_id * p, cl_uint * np) {
+              kora_ocl_ensure();
+              if (!fp_clGetPlatformIDs) {
+                  if (np) *np = 0;
+                  return CL_PLATFORM_NOT_FOUND_KHR;
+              }
+              return fp_clGetPlatformIDs(n, p, np);
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clGetPlatformInfo(cl_platform_id p, cl_platform_info pn, size_t sz, void * pv, size_t * ret) {
+              kora_ocl_ensure();
+              return fp_clGetPlatformInfo ? fp_clGetPlatformInfo(p, pn, sz, pv, ret) : CL_INVALID_PLATFORM;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clGetDeviceIDs(cl_platform_id p, cl_device_type dt, cl_uint n, cl_device_id * d, cl_uint * nd) {
+              kora_ocl_ensure();
+              return fp_clGetDeviceIDs ? fp_clGetDeviceIDs(p, dt, n, d, nd) : CL_DEVICE_NOT_FOUND;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info pn, size_t sz, void * pv, size_t * ret) {
+              kora_ocl_ensure();
+              return fp_clGetDeviceInfo ? fp_clGetDeviceInfo(d, pn, sz, pv, ret) : CL_INVALID_DEVICE;
+          }
+          CL_API_ENTRY cl_context CL_API_CALL clCreateContext(const cl_context_properties * props, cl_uint nd, const cl_device_id * devs,
+              void (CL_CALLBACK * cb)(const char *, const void *, size_t, void *), void * ud, cl_int * err) {
+              kora_ocl_ensure();
+              if (!fp_clCreateContext) { if (err) *err = CL_INVALID_PLATFORM; return NULL; }
+              return fp_clCreateContext(props, nd, devs, cb, ud, err);
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clRetainContext(cl_context c) { return fp_clRetainContext ? fp_clRetainContext(c) : CL_INVALID_CONTEXT; }
+          CL_API_ENTRY cl_int CL_API_CALL clReleaseContext(cl_context c) { return fp_clReleaseContext ? fp_clReleaseContext(c) : CL_INVALID_CONTEXT; }
+          CL_API_ENTRY cl_command_queue CL_API_CALL clCreateCommandQueue(cl_context c, cl_device_id d, cl_command_queue_properties p, cl_int * err) {
+              if (!fp_clCreateCommandQueue) { if (err) *err = CL_INVALID_OPERATION; return NULL; }
+              return fp_clCreateCommandQueue(c, d, p, err);
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clRetainCommandQueue(cl_command_queue q) { return fp_clRetainCommandQueue ? fp_clRetainCommandQueue(q) : CL_INVALID_COMMAND_QUEUE; }
+          CL_API_ENTRY cl_int CL_API_CALL clReleaseCommandQueue(cl_command_queue q) { return fp_clReleaseCommandQueue ? fp_clReleaseCommandQueue(q) : CL_INVALID_COMMAND_QUEUE; }
+          CL_API_ENTRY cl_mem CL_API_CALL clCreateBuffer(cl_context c, cl_mem_flags f, size_t sz, void * hp, cl_int * err) {
+              if (!fp_clCreateBuffer) { if (err) *err = CL_INVALID_CONTEXT; return NULL; }
+              return fp_clCreateBuffer(c, f, sz, hp, err);
+          }
+          CL_API_ENTRY cl_mem CL_API_CALL clCreateBufferWithProperties(cl_context c, const cl_mem_properties * props, cl_mem_flags f, size_t sz, void * hp, cl_int * err) {
+              kora_ocl_ensure();
+              if (!fp_clCreateBufferWithProperties) { if (err) *err = CL_INVALID_OPERATION; return NULL; }
+              return fp_clCreateBufferWithProperties(c, props, f, sz, hp, err);
+          }
+          CL_API_ENTRY cl_mem CL_API_CALL clCreateSubBuffer(cl_mem b, cl_mem_flags f, cl_buffer_create_type t, const void * info, cl_int * err) {
+              if (!fp_clCreateSubBuffer) { if (err) *err = CL_INVALID_MEM_OBJECT; return NULL; }
+              return fp_clCreateSubBuffer(b, f, t, info, err);
+          }
+          CL_API_ENTRY cl_mem CL_API_CALL clCreateImage(cl_context c, cl_mem_flags f, const cl_image_format * fmt, const cl_image_desc * desc, void * hp, cl_int * err) {
+              if (!fp_clCreateImage) { if (err) *err = CL_INVALID_OPERATION; return NULL; }
+              return fp_clCreateImage(c, f, fmt, desc, hp, err);
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clRetainMemObject(cl_mem m) { return fp_clRetainMemObject ? fp_clRetainMemObject(m) : CL_INVALID_MEM_OBJECT; }
+          CL_API_ENTRY cl_int CL_API_CALL clReleaseMemObject(cl_mem m) { return fp_clReleaseMemObject ? fp_clReleaseMemObject(m) : CL_INVALID_MEM_OBJECT; }
+          CL_API_ENTRY cl_program CL_API_CALL clCreateProgramWithSource(cl_context c, cl_uint cnt, const char ** strs, const size_t * lens, cl_int * err) {
+              if (!fp_clCreateProgramWithSource) { if (err) *err = CL_INVALID_CONTEXT; return NULL; }
+              return fp_clCreateProgramWithSource(c, cnt, strs, lens, err);
+          }
+          CL_API_ENTRY cl_program CL_API_CALL clCreateProgramWithBinary(cl_context c, cl_uint nd, const cl_device_id * devs, const size_t * lens,
+              const unsigned char ** bins, cl_int * bstat, cl_int * err) {
+              if (!fp_clCreateProgramWithBinary) { if (err) *err = CL_INVALID_CONTEXT; return NULL; }
+              return fp_clCreateProgramWithBinary(c, nd, devs, lens, bins, bstat, err);
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clBuildProgram(cl_program p, cl_uint nd, const cl_device_id * devs, const char * opts,
+              void (CL_CALLBACK * cb)(cl_program, void *), void * ud) {
+              return fp_clBuildProgram ? fp_clBuildProgram(p, nd, devs, opts, cb, ud) : CL_INVALID_PROGRAM;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clGetProgramInfo(cl_program p, cl_program_info pn, size_t sz, void * pv, size_t * ret) {
+              return fp_clGetProgramInfo ? fp_clGetProgramInfo(p, pn, sz, pv, ret) : CL_INVALID_PROGRAM;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clGetProgramBuildInfo(cl_program p, cl_device_id d, cl_program_build_info pn, size_t sz, void * pv, size_t * ret) {
+              return fp_clGetProgramBuildInfo ? fp_clGetProgramBuildInfo(p, d, pn, sz, pv, ret) : CL_INVALID_PROGRAM;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clRetainProgram(cl_program p) { return fp_clRetainProgram ? fp_clRetainProgram(p) : CL_INVALID_PROGRAM; }
+          CL_API_ENTRY cl_int CL_API_CALL clReleaseProgram(cl_program p) { return fp_clReleaseProgram ? fp_clReleaseProgram(p) : CL_INVALID_PROGRAM; }
+          CL_API_ENTRY cl_kernel CL_API_CALL clCreateKernel(cl_program p, const char * name, cl_int * err) {
+              if (!fp_clCreateKernel) { if (err) *err = CL_INVALID_PROGRAM; return NULL; }
+              return fp_clCreateKernel(p, name, err);
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clRetainKernel(cl_kernel k) { return fp_clRetainKernel ? fp_clRetainKernel(k) : CL_INVALID_KERNEL; }
+          CL_API_ENTRY cl_int CL_API_CALL clReleaseKernel(cl_kernel k) { return fp_clReleaseKernel ? fp_clReleaseKernel(k) : CL_INVALID_KERNEL; }
+          CL_API_ENTRY cl_int CL_API_CALL clSetKernelArg(cl_kernel k, cl_uint idx, size_t sz, const void * val) {
+              return fp_clSetKernelArg ? fp_clSetKernelArg(k, idx, sz, val) : CL_INVALID_KERNEL;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clGetKernelInfo(cl_kernel k, cl_kernel_info pn, size_t sz, void * pv, size_t * ret) {
+              return fp_clGetKernelInfo ? fp_clGetKernelInfo(k, pn, sz, pv, ret) : CL_INVALID_KERNEL;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clGetKernelWorkGroupInfo(cl_kernel k, cl_device_id d, cl_kernel_work_group_info pn, size_t sz, void * pv, size_t * ret) {
+              return fp_clGetKernelWorkGroupInfo ? fp_clGetKernelWorkGroupInfo(k, d, pn, sz, pv, ret) : CL_INVALID_KERNEL;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clGetKernelSubGroupInfo(cl_kernel k, cl_device_id d, cl_kernel_sub_group_info pn,
+              size_t isz, const void * iv, size_t sz, void * pv, size_t * ret) {
+              return fp_clGetKernelSubGroupInfo ? fp_clGetKernelSubGroupInfo(k, d, pn, isz, iv, sz, pv, ret) : CL_INVALID_OPERATION;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clEnqueueNDRangeKernel(cl_command_queue q, cl_kernel k, cl_uint wd, const size_t * gwo,
+              const size_t * gws, const size_t * lws, cl_uint nw, const cl_event * wl, cl_event * ev) {
+              return fp_clEnqueueNDRangeKernel ? fp_clEnqueueNDRangeKernel(q, k, wd, gwo, gws, lws, nw, wl, ev) : CL_INVALID_COMMAND_QUEUE;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clEnqueueReadBuffer(cl_command_queue q, cl_mem b, cl_bool blk, size_t off, size_t sz,
+              void * ptr, cl_uint nw, const cl_event * wl, cl_event * ev) {
+              return fp_clEnqueueReadBuffer ? fp_clEnqueueReadBuffer(q, b, blk, off, sz, ptr, nw, wl, ev) : CL_INVALID_COMMAND_QUEUE;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clEnqueueWriteBuffer(cl_command_queue q, cl_mem b, cl_bool blk, size_t off, size_t sz,
+              const void * ptr, cl_uint nw, const cl_event * wl, cl_event * ev) {
+              return fp_clEnqueueWriteBuffer ? fp_clEnqueueWriteBuffer(q, b, blk, off, sz, ptr, nw, wl, ev) : CL_INVALID_COMMAND_QUEUE;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clEnqueueCopyBuffer(cl_command_queue q, cl_mem sb, cl_mem db, size_t so, size_t doff,
+              size_t sz, cl_uint nw, const cl_event * wl, cl_event * ev) {
+              return fp_clEnqueueCopyBuffer ? fp_clEnqueueCopyBuffer(q, sb, db, so, doff, sz, nw, wl, ev) : CL_INVALID_COMMAND_QUEUE;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clEnqueueFillBuffer(cl_command_queue q, cl_mem b, const void * pat, size_t psz,
+              size_t off, size_t sz, cl_uint nw, const cl_event * wl, cl_event * ev) {
+              return fp_clEnqueueFillBuffer ? fp_clEnqueueFillBuffer(q, b, pat, psz, off, sz, nw, wl, ev) : CL_INVALID_COMMAND_QUEUE;
+          }
+          CL_API_ENTRY void * CL_API_CALL clEnqueueMapBuffer(cl_command_queue q, cl_mem b, cl_bool blk, cl_map_flags mf,
+              size_t off, size_t sz, cl_uint nw, const cl_event * wl, cl_event * ev, cl_int * err) {
+              if (!fp_clEnqueueMapBuffer) { if (err) *err = CL_INVALID_COMMAND_QUEUE; return NULL; }
+              return fp_clEnqueueMapBuffer(q, b, blk, mf, off, sz, nw, wl, ev, err);
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clEnqueueUnmapMemObject(cl_command_queue q, cl_mem m, void * ptr, cl_uint nw, const cl_event * wl, cl_event * ev) {
+              return fp_clEnqueueUnmapMemObject ? fp_clEnqueueUnmapMemObject(q, m, ptr, nw, wl, ev) : CL_INVALID_COMMAND_QUEUE;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clEnqueueMarkerWithWaitList(cl_command_queue q, cl_uint nw, const cl_event * wl, cl_event * ev) {
+              return fp_clEnqueueMarkerWithWaitList ? fp_clEnqueueMarkerWithWaitList(q, nw, wl, ev) : CL_INVALID_COMMAND_QUEUE;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clEnqueueBarrierWithWaitList(cl_command_queue q, cl_uint nw, const cl_event * wl, cl_event * ev) {
+              return fp_clEnqueueBarrierWithWaitList ? fp_clEnqueueBarrierWithWaitList(q, nw, wl, ev) : CL_INVALID_COMMAND_QUEUE;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clWaitForEvents(cl_uint ne, const cl_event * el) {
+              return fp_clWaitForEvents ? fp_clWaitForEvents(ne, el) : CL_INVALID_EVENT;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clGetEventProfilingInfo(cl_event ev, cl_profiling_info pn, size_t sz, void * pv, size_t * ret) {
+              return fp_clGetEventProfilingInfo ? fp_clGetEventProfilingInfo(ev, pn, sz, pv, ret) : CL_INVALID_EVENT;
+          }
+          CL_API_ENTRY cl_int CL_API_CALL clRetainEvent(cl_event ev) { return fp_clRetainEvent ? fp_clRetainEvent(ev) : CL_INVALID_EVENT; }
+          CL_API_ENTRY cl_int CL_API_CALL clReleaseEvent(cl_event ev) { return fp_clReleaseEvent ? fp_clReleaseEvent(ev) : CL_INVALID_EVENT; }
+          CL_API_ENTRY cl_int CL_API_CALL clFlush(cl_command_queue q) { return fp_clFlush ? fp_clFlush(q) : CL_INVALID_COMMAND_QUEUE; }
+          CL_API_ENTRY cl_int CL_API_CALL clFinish(cl_command_queue q) { return fp_clFinish ? fp_clFinish(q) : CL_INVALID_COMMAND_QUEUE; }
+          CL_API_ENTRY void * CL_API_CALL clGetExtensionFunctionAddress(const char * fn) {
+              kora_ocl_ensure();
+              if (fp_clGetExtensionFunctionAddress) {
+                  void * p = fp_clGetExtensionFunctionAddress(fn);
+                  if (p) return p;
+              }
+              return g_kora_ocl_handle ? kora_resolve_sym(g_kora_ocl_handle, g_kora_load_ptr, fn) : NULL;
+          }
+          CL_API_ENTRY void * CL_API_CALL clGetExtensionFunctionAddressForPlatform(cl_platform_id plat, const char * fn) {
+              kora_ocl_ensure();
+              if (fp_clGetExtensionFunctionAddressForPlatform) {
+                  void * p = fp_clGetExtensionFunctionAddressForPlatform(plat, fn);
+                  if (p) return p;
+              }
+              return clGetExtensionFunctionAddress(fn);
+          }
+          KORA_OCL_STUB_EOF
+          SD_NDK_CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
+          SD_NDK_AR="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          "$SD_NDK_CC" -O3 -fPIC -I/tmp/sd-ocl-sdk/include -c /tmp/sd-ocl-sdk/src/kora_opencl_android.c -o /tmp/sd-ocl-sdk/src/kora_opencl_android.o
+          "$SD_NDK_AR" rcs /tmp/sd-ocl-sdk/lib/libOpenCL.a /tmp/sd-ocl-sdk/src/kora_opencl_android.o
+          if [ ! -f /tmp/sd-ocl-sdk/lib/libOpenCL.a ]; then
+            echo "ERROR: Static /tmp/sd-ocl-sdk/lib/libOpenCL.a missing for OpenCL SD build"
             exit 1
           fi
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
@@ -566,19 +911,64 @@ jobs:
                   raise RuntimeError("Failed to patch Adreno region.origin dst->view_offs in ggml-opencl.cpp")
               print(f"Patched Adreno clCreateSubBuffer view_offs ({view_count} sites)")
 
-          # OpenCL GPU screen-yield & matmul/attention dispatch splitting (dit/080)
+          # Expand Adreno A7X / A8X GPU generation detection (710/720/725/732/735, 820/825) & admit Adreno xmem FA on A7X
+          a7x_old = 'strstr(device_name, "730") ||\n        strstr(device_name, "740") ||\n        strstr(device_name, "750")'
+          a7x_new = (
+              'strstr(device_name, "710") || strstr(device_name, "720") || strstr(device_name, "725") ||\n'
+              '        strstr(device_name, "730") || strstr(device_name, "732") || strstr(device_name, "735") ||\n'
+              '        strstr(device_name, "740") ||\n'
+              '        strstr(device_name, "750")'
+          )
+          if a7x_old in osrc:
+              osrc = osrc.replace(a7x_old, a7x_new, 1)
+
+          a8x_old = 'strstr(device_name, "810") ||\n        strstr(device_name, "830")'
+          a8x_new = 'strstr(device_name, "810") || strstr(device_name, "820") || strstr(device_name, "825") ||\n        strstr(device_name, "830")'
+          if a8x_old in osrc:
+              osrc = osrc.replace(a8x_old, a8x_new, 1)
+
+          xmem_fwd_anchor = "static void ggml_cl_adreno_xmem_attn_release_scratch(ggml_backend_opencl_context * backend_ctx);"
+          xmem_sup_anchor = "            if (use_fa_bin_kernels_prefill(backend_ctx, op->src[0], op->src[1], op->src[2])) {\n                return true;\n            }"
+          if xmem_fwd_anchor in osrc and xmem_sup_anchor in osrc and "ggml_cl_adreno_xmem_attn_can_use(backend_ctx, op->src[0], op->src[1], op)" not in osrc:
+              osrc = osrc.replace(
+                  xmem_fwd_anchor,
+                  xmem_fwd_anchor + "\nstatic bool ggml_cl_adreno_xmem_attn_can_use(const ggml_backend_opencl_context * backend_ctx, const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * dst);",
+                  1,
+              )
+              osrc = osrc.replace(
+                  xmem_sup_anchor,
+                  xmem_sup_anchor + "\n            if (ggml_cl_adreno_xmem_attn_can_use(backend_ctx, op->src[0], op->src[1], op)) {\n                return true;\n            }",
+                  1,
+              )
+
+          # OpenCL GPU time-sliced screen-yield & matmul/attention dispatch splitting (dit/080 optimized: avoids 3,000x per-node clFinish stalls)
           gc_sig = "static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {\n    ggml_backend_opencl_context *backend_ctx = (ggml_backend_opencl_context *)backend->context;"
           gc_loop_hook = "        if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {\n            continue;\n        }"
           if "GGML_OPENCL_YIELD_EVERY" not in osrc:
               if gc_sig not in osrc or gc_loop_hook not in osrc:
                   raise RuntimeError("Missing ggml_backend_opencl_graph_compute anchors in ggml-opencl.cpp")
               yield_helpers = (
-                  "static int kora_ocl_yield_every() { static const int v = [] { const char * e = getenv(\"GGML_OPENCL_YIELD_EVERY\"); return e ? atoi(e) : 0; }(); return v; }\n"
-                  "static int kora_ocl_yield_us()    { static const int v = [] { const char * e = getenv(\"GGML_OPENCL_YIELD_US\"); return e ? atoi(e) : 2000; }(); return v; }\n"
+                  "static int kora_ocl_yield_every()    { static const int v = [] { const char * e = getenv(\"GGML_OPENCL_YIELD_EVERY\"); return e ? atoi(e) : 0; }(); return v; }\n"
+                  "static int kora_ocl_yield_us()       { static const int v = [] { const char * e = getenv(\"GGML_OPENCL_YIELD_US\"); return e ? atoi(e) : 350; }(); return v; }\n"
+                  "static int64_t kora_ocl_slice_us()   { static const int64_t v = [] { const char * e = getenv(\"GGML_OPENCL_YIELD_SLICE_US\"); return e ? (int64_t) atoll(e) : 0; }(); return v; }\n"
+                  "static int64_t & kora_ocl_last_us()  { static int64_t t = 0; return t; }\n"
+                  "static inline int64_t kora_ocl_now_us() {\n"
+                  "    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();\n"
+                  "}\n"
                   "static void kora_ocl_yield_now(ggml_backend_opencl_context * backend_ctx) {\n"
+                  "    const int64_t slice = kora_ocl_slice_us();\n"
+                  "    if (slice > 0) {\n"
+                  "        const int64_t now = kora_ocl_now_us();\n"
+                  "        int64_t & last = kora_ocl_last_us();\n"
+                  "        if (last == 0) { last = now; return; }\n"
+                  "        if (now - last < slice) { return; }\n"
+                  "    }\n"
                   "    clFinish(backend_ctx->queue);\n"
                   "    if (kora_ocl_yield_us() > 0) {\n"
                   "        std::this_thread::sleep_for(std::chrono::microseconds(kora_ocl_yield_us()));\n"
+                  "    }\n"
+                  "    if (slice > 0) {\n"
+                  "        kora_ocl_last_us() = kora_ocl_now_us();\n"
                   "    }\n"
                   "}\n\n"
                   + gc_sig + "\n"
@@ -766,8 +1156,8 @@ jobs:
             -DGGML_OPENCL_EMBED_KERNELS=ON \
             -DGGML_OPENCL_USE_ADRENO_KERNELS=ON \
             -DGGML_OPENCL_SMALL_ALLOC=ON \
-            -DOpenCL_INCLUDE_DIR=/tmp/ocl-sdk/include \
-            -DOpenCL_LIBRARY=/tmp/ocl-sdk/lib/libOpenCL.a \
+            -DOpenCL_INCLUDE_DIR=/tmp/sd-ocl-sdk/include \
+            -DOpenCL_LIBRARY=/tmp/sd-ocl-sdk/lib/libOpenCL.a \
             -DSD_VULKAN=ON \
             -DGGML_VULKAN=ON \
             -DGGML_VULKAN_COOPMAT=OFF \

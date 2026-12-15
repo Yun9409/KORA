@@ -71,6 +71,8 @@ export interface ImageGenerationProgress {
   secPerStep?: number;
   phase?: string;
   accelerator?: string;
+  fallbackReason?: string;
+  diagSummary?: string;
   previewDataUrl?: string;
   lastLog?: string;
   logTail?: string;
@@ -3109,6 +3111,8 @@ async function ensureEmbeddedLocalSdServer(
 ): Promise<{
   token: string;
   backendLabel?: string;
+  fallbackReason?: string;
+  diagSummary?: string;
   selectedModel: Awaited<ReturnType<typeof resolveSelectedSdModelWithVaultPairing>>['selectedModel'];
 }> {
   const rootBase = normalizeUrl(targetBase).replace(/\/(sdapi|sdcpp)\/v1.*$/i, '');
@@ -3250,6 +3254,8 @@ async function ensureEmbeddedLocalSdServer(
   if (startRes?.backend) {
     onProgress?.({
       accelerator: startRes.backend,
+      fallbackReason: startRes.fallbackReason || undefined,
+      diagSummary: startRes.diagSummary || undefined,
       phase: `${startRes.backend} 엔진 준비 완료 — 요청 전송 중...`,
     });
   }
@@ -3265,6 +3271,8 @@ async function ensureEmbeddedLocalSdServer(
   return {
     token,
     backendLabel: startRes?.backend,
+    fallbackReason: startRes?.fallbackReason || undefined,
+    diagSummary: startRes?.diagSummary || undefined,
     selectedModel,
   };
 }
@@ -3522,6 +3530,8 @@ async function generateViaNativeSdCpp(options: {
   capabilities: Record<string, unknown>;
   isNativeLoopback: boolean;
   initialBackendLabel?: string;
+  initialFallbackReason?: string;
+  initialDiagSummary?: string;
 }): Promise<GenerateImageResult> {
   const {
     rootBase,
@@ -3532,11 +3542,22 @@ async function generateViaNativeSdCpp(options: {
     capabilities,
     isNativeLoopback,
     initialBackendLabel,
+    initialFallbackReason,
+    initialDiagSummary,
   } = options;
 
   const selectedModel = getSelectedSdModelConfig(settings);
   const sdStudio = resolveSdStudioSettings(settings.sdStudio);
   const showPreview = sdStudio.showDiffusionProcess ?? true;
+  const previewModeLabel = showPreview ? (selectedModel?.taePath?.trim() ? 'tae' : 'proj') : 'none';
+  const previewIntervalVal = Math.max(1, Math.round(sdStudio.previewStride || 2));
+  const previewDiagTag = showPreview ? `${previewModeLabel}(${previewIntervalVal}s)` : 'none';
+  const formatDiagWithPreview = (raw?: string): string | undefined => {
+    const clean = (raw || '').trim();
+    if (!clean) return undefined;
+    if (clean.includes('preview=')) return clean;
+    return `${clean} | preview=${previewDiagTag}`;
+  };
   const usedSeed = resolveSeed(settings.imgSeed);
 
   const activeLoras = getEffectiveActiveSdLoras(settings).filter(
@@ -3558,6 +3579,8 @@ async function generateViaNativeSdCpp(options: {
   params.onProgress?.({
     phase: '내장 SD 서버에 생성 작업 등록 중...',
     accelerator: initialBackendLabel,
+    fallbackReason: initialFallbackReason,
+    diagSummary: formatDiagWithPreview(initialDiagSummary),
   });
 
   const submitRes = await resolveRemoteOrJsonCall({
@@ -3602,7 +3625,12 @@ async function generateViaNativeSdCpp(options: {
   }
 
   let lastPreviewDataUrl: string | undefined;
+  let lastPreviewStepKey = '';
+  let lastProgressSignature = '';
+  let cachedNativeStatus: Awaited<ReturnType<typeof KoraOnDevice.getSdServerStatus>> | null = null;
+  let pollTick = 0;
   let consecutiveHttpErrors = 0;
+  const POLL_INTERVAL_MS = 800;
   const expectedSamplingSteps = Math.max(1, Math.round(settings.imgSteps || 20));
   let lastSamplingStep = 0;
   let lastSamplingTotal = expectedSamplingSteps;
@@ -3615,7 +3643,10 @@ async function generateViaNativeSdCpp(options: {
         throw createAbortError();
       }
 
-      const [jobOutcome, nativeStatus] = await Promise.all([
+      const shouldQueryNativeStatus = isNativeLoopback && (pollTick === 0 || pollTick % 3 === 0);
+      pollTick += 1;
+
+      const [jobOutcome, freshNativeStatus] = await Promise.all([
         resolveRemoteOrJsonCall({
           targetUrl: pollUrl,
           method: 'GET',
@@ -3627,21 +3658,32 @@ async function generateViaNativeSdCpp(options: {
         })
           .then((r) => ({ ok: true as const, data: r.data }))
           .catch((e) => ({ ok: false as const, err: e })),
-        isNativeLoopback
+        shouldQueryNativeStatus
           ? KoraOnDevice.getSdServerStatus().catch(() => null)
           : Promise.resolve(null),
       ]);
+      if (freshNativeStatus) {
+        cachedNativeStatus = freshNativeStatus;
+      }
+      let nativeStatus: Awaited<ReturnType<typeof KoraOnDevice.getSdServerStatus>> | null = cachedNativeStatus;
 
       if (params.signal?.aborted) {
         onAbortJob();
         throw createAbortError();
       }
 
+      if (!jobOutcome.ok && isNativeLoopback && !shouldQueryNativeStatus) {
+        nativeStatus = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
+        if (nativeStatus) cachedNativeStatus = nativeStatus;
+      }
+
       if (nativeStatus && !nativeStatus.running) {
         const reason =
           nativeStatus.crashReason ||
           `내장 sd-server 프로세스가 종료되었습니다 (exit ${nativeStatus.exitCode}).`;
-        const tail = nativeStatus.logTail ? `\n[네이티브 로그] ${nativeStatus.logTail}` : '';
+        const diag = formatDiagWithPreview(nativeStatus.diagSummary || initialDiagSummary);
+        const diagPrefix = diag && !(nativeStatus.logTail || '').includes('[KORA-SD]') ? `${diag}\n` : '';
+        const tail = nativeStatus.logTail ? `\n[네이티브 로그]\n${diagPrefix}${nativeStatus.logTail}` : (diagPrefix ? `\n${diagPrefix}` : '');
         throw new Error(`${reason}${tail}`);
       }
 
@@ -3652,7 +3694,7 @@ async function generateViaNativeSdCpp(options: {
         if (consecutiveHttpErrors >= 4) {
           throw err instanceof Error ? err : new Error(String(err));
         }
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
         continue;
       }
       consecutiveHttpErrors = 0;
@@ -3669,6 +3711,7 @@ async function generateViaNativeSdCpp(options: {
           elapsed_ms?: number;
         };
         preview?: {
+          pass?: number;
           step?: number;
           total_steps?: number;
           b64_json?: string;
@@ -3718,10 +3761,15 @@ async function generateViaNativeSdCpp(options: {
       }
 
       if (status === 'failed') {
+        if (isNativeLoopback && !shouldQueryNativeStatus) {
+          nativeStatus = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
+        }
         const errMsg = job?.error?.message || 'SD 이미지 생성에 실패했습니다.';
+        const diag = formatDiagWithPreview(nativeStatus?.diagSummary || initialDiagSummary);
+        const diagPrefix = diag && !(nativeStatus?.logTail || '').includes('[KORA-SD]') ? `${diag}\n` : '';
         const logTail = nativeStatus?.logTail
-          ? `\n[네이티브 로그] ${nativeStatus.logTail}`
-          : '';
+          ? `\n[네이티브 로그]\n${diagPrefix}${nativeStatus.logTail}`
+          : (diagPrefix ? `\n${diagPrefix}` : '');
         throw new Error(`${errMsg}${logTail}`);
       }
 
@@ -3781,24 +3829,40 @@ async function generateViaNativeSdCpp(options: {
         etaSeconds = Math.max(0, Math.round((lastSamplingTotal - rawCompleted) * secPerStep));
       }
 
+      // Deduplicate Base64 preview decoding: only construct dataUrl when preview pass/step actually advances
       if (showPreview && job?.preview?.b64_json && job.preview.b64_json.trim().length > 64) {
-        lastPreviewDataUrl = ensureDataUrl(job.preview.b64_json, 'image/png');
+        const nextPreviewKey = `${job.preview.pass ?? 0}:${job.preview.step ?? -1}`;
+        if (nextPreviewKey !== lastPreviewStepKey) {
+          lastPreviewStepKey = nextPreviewKey;
+          lastPreviewDataUrl = ensureDataUrl(job.preview.b64_json, 'image/png');
+        }
       }
 
-      params.onProgress?.({
-        step: lastSamplingStep,
-        totalSteps: lastSamplingTotal,
-        percent,
-        secPerStep,
-        etaSeconds,
-        phase: formatSdCppStagePhase(stage, detail, rawCompleted, rawTotal),
-        accelerator: nativeStatus?.backend || initialBackendLabel,
-        previewDataUrl: showPreview ? lastPreviewDataUrl : undefined,
-        lastLog: nativeStatus?.lastLog,
-        logTail: nativeStatus?.logTail,
-      });
+      const phaseText = formatSdCppStagePhase(stage, detail, rawCompleted, rawTotal);
+      const effAccel = nativeStatus?.backend || initialBackendLabel || '';
+      const effFallback = nativeStatus?.fallbackReason || initialFallbackReason;
+      const effDiag = formatDiagWithPreview(nativeStatus?.diagSummary || initialDiagSummary);
+      const nextProgressSig = `${phaseText}|${lastSamplingStep}/${lastSamplingTotal}|${percent}|${etaSeconds ?? -1}|${lastPreviewStepKey}|${effAccel}|${effFallback || ''}`;
 
-      await new Promise((r) => setTimeout(r, 450));
+      if (nextProgressSig !== lastProgressSignature) {
+        lastProgressSignature = nextProgressSig;
+        params.onProgress?.({
+          step: lastSamplingStep,
+          totalSteps: lastSamplingTotal,
+          percent,
+          secPerStep,
+          etaSeconds,
+          phase: phaseText,
+          accelerator: effAccel || undefined,
+          fallbackReason: effFallback || undefined,
+          diagSummary: effDiag,
+          previewDataUrl: showPreview ? lastPreviewDataUrl : undefined,
+          lastLog: nativeStatus?.lastLog,
+          logTail: nativeStatus?.logTail,
+        });
+      }
+
+      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
     }
   } finally {
     if (params.signal) {
@@ -3899,8 +3963,11 @@ async function generateViaLaylaSd(
     vulkanSafeMode?: boolean;
     vulkanCompatLevel?: 0 | 1 | 2;
     forceBackend?: 'opencl' | 'vulkan' | 'cpu';
+    explicitFallbackReason?: string;
   }): Promise<GenerateImageResult> => {
     let backendLabel: string | undefined;
+    let fallbackReason = runtimeOverrides?.explicitFallbackReason;
+    let diagSummary: string | undefined;
     if (isNativeLoopbackSd) {
       const ensured = await ensureEmbeddedLocalSdServer(
         settings,
@@ -3911,6 +3978,8 @@ async function generateViaLaylaSd(
       );
       token = ensured.token;
       backendLabel = ensured.backendLabel;
+      fallbackReason = ensured.fallbackReason || fallbackReason;
+      diagSummary = ensured.diagSummary;
     }
 
     const caps = await fetchSdCppCapabilities(rootBase, token);
@@ -3924,6 +3993,8 @@ async function generateViaLaylaSd(
         capabilities: caps,
         isNativeLoopback: isNativeLoopbackSd,
         initialBackendLabel: backendLabel,
+        initialFallbackReason: fallbackReason,
+        initialDiagSummary: diagSummary,
       });
     } else if (isNativeLoopbackSd) {
       throw new Error(
@@ -3982,12 +4053,18 @@ async function generateViaLaylaSd(
       const st = await KoraOnDevice.getSdServerStatus().catch(() => null);
       const userBackend = (selectedModel?.backend || 'default').toLowerCase();
       if (userBackend !== 'cpu' && isOpenClRuntimeError(firstMsg, st?.logTail)) {
+        const oclErrBrief = firstMsg.split('\n')[0].slice(0, 120);
         params.onProgress?.({
-          phase: 'OpenCL GPU 오류 감지 — Vulkan GPU 백엔드로 안전 폴백 재시도 중...',
+          fallbackReason: oclErrBrief,
+          phase: `OpenCL GPU 오류 감지(${oclErrBrief}) — Vulkan GPU 백엔드로 폴백 재시도 중...`,
         });
         await KoraOnDevice.stopSdServer().catch(() => {});
         try {
-          return await runSdGenerationOnce({ forceBackend: 'vulkan', vulkanCompatLevel: 0 });
+          return await runSdGenerationOnce({
+            forceBackend: 'vulkan',
+            vulkanCompatLevel: 0,
+            explicitFallbackReason: oclErrBrief,
+          });
         } catch (vkFallbackErr) {
           if (vkFallbackErr instanceof Error && vkFallbackErr.name === 'AbortError') throw vkFallbackErr;
           const vkMsg = vkFallbackErr instanceof Error ? vkFallbackErr.message : String(vkFallbackErr);

@@ -195,6 +195,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     hasBinary: boolean;
     running: boolean;
     activeBackend?: string;
+    fallbackReason?: string;
+    diagSummary?: string;
   } | null>(null);
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
 
@@ -290,6 +292,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           hasBinary: Boolean(st.hasSdBinary),
           running: Boolean(st.sdRunning),
           activeBackend: st.sdActiveBackend || undefined,
+          fallbackReason: st.sdFallbackReason || undefined,
+          diagSummary: st.sdDiagSummary || undefined,
         });
       })
       .catch(() => undefined);
@@ -584,6 +588,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    let latestDiagSummary = nativeSdState?.diagSummary || '';
 
     // Use `sd` backend for generation inside SdStudioView without clobbering user's global choice
     const sdRunSettings: EngineSettings = {
@@ -603,8 +608,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
             sdIpAdapterImageDataUrl: ipAdapterImageDataUrl || undefined,
             signal: controller.signal,
             onProgress: (prog) => {
+              if (prog.diagSummary) {
+                latestDiagSummary = prog.diagSummary;
+              }
               setGenProgress((prev) => ({
                 ...prog,
+                fallbackReason: prog.fallbackReason || prev?.fallbackReason,
+                diagSummary: prog.diagSummary || prev?.diagSummary,
                 previewDataUrl: studio.showDiffusionProcess
                   ? prog.previewDataUrl || prev?.previewDataUrl
                   : undefined,
@@ -673,9 +683,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       if (err instanceof Error && err.name === 'AbortError') {
         setGenError('이미지 생성을 중단했습니다.');
       } else {
-        setGenError(
-          err instanceof Error ? err.message : '이미지 생성 중 오류가 발생했습니다.'
-        );
+        const rawErrMsg =
+          err instanceof Error ? err.message : '이미지 생성 중 오류가 발생했습니다.';
+        const withDiag =
+          latestDiagSummary && !rawErrMsg.includes('[KORA-SD]')
+            ? `${latestDiagSummary}\n\n${rawErrMsg}`
+            : rawErrMsg;
+        setGenError(withDiag);
       }
     } finally {
       if (abortControllerRef.current === controller) {
@@ -732,20 +746,23 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 이미지 스튜디오
               </h1>
               <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 max-w-[190px] truncate ${
                   selectedModel?.kind === 'api' && selectedModel.apiEndpoint
                     ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
-                    : nativeSdState?.running || serverModels.length > 0
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                      : nativeSdState?.hasBinary
-                        ? 'bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
-                        : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                    : (genProgress?.fallbackReason || nativeSdState?.fallbackReason)
+                      ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300'
+                      : nativeSdState?.running || serverModels.length > 0
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                        : nativeSdState?.hasBinary
+                          ? 'bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
                 }`}
+                title={genProgress?.accelerator || nativeSdState?.activeBackend || undefined}
               >
                 {selectedModel?.kind === 'api' && selectedModel.apiEndpoint
                   ? '원격 API'
-                  : nativeSdState?.running
-                    ? '내장 SD 실행 중'
+                  : nativeSdState?.running || generating
+                    ? (genProgress?.accelerator || nativeSdState?.activeBackend || '내장 SD 실행 중')
                     : serverModels.length > 0
                       ? '연결됨'
                       : nativeSdState?.hasBinary
@@ -867,6 +884,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             인코더/VAE 미등록 — 설정 필요
                           </span>
                         )}
+                        {(genProgress?.fallbackReason || nativeSdState?.fallbackReason) && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/18 text-[10px] font-semibold text-amber-700 dark:text-amber-300 break-all">
+                            OpenCL 폴백: {genProgress?.fallbackReason || nativeSdState?.fallbackReason}
+                          </span>
+                        )}
                       </>
                     ) : (
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -876,6 +898,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              {nativeSdState?.running && nativeSdState.diagSummary && !generating && (
+                <div className="rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/70 dark:border-white/[0.07] px-2.5 py-1.5 text-[10px] font-mono leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
+                  {nativeSdState.diagSummary}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -3026,6 +3054,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   <img
                     src={livePreviewUrl}
                     alt={`Step ${currentStep}/${totalSteps} 미리보기`}
+                    decoding="async"
                     className="w-16 h-16 rounded-xl object-cover border border-[#3B9EFF]/40 shrink-0 bg-black/40"
                   />
                 ) : (
@@ -3052,14 +3081,19 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <span>{progressPercent}%</span>
                     <span>
                       {typeof genProgress?.etaSeconds === 'number'
-                        ? `남은 시간 약 ${genProgress.etaSeconds}초`
+                        ? `남은 시간 약 ${genProgress.etaSeconds}초${typeof genProgress.secPerStep === 'number' ? ` (${genProgress.secPerStep.toFixed(1)}s/step)` : ''}`
                         : studio.showDiffusionProcess
-                          ? '실시간 스텝 미리보기 활성'
+                          ? `실시간 미리보기 (${studio.previewStride}s 간격)`
                           : '미리보기 꺼짐'}
                     </span>
                   </div>
                 </div>
               </div>
+              {(genProgress?.diagSummary || nativeSdState?.diagSummary) && (
+                <div className="rounded-xl bg-slate-900/[0.05] dark:bg-black/35 border border-slate-300/50 dark:border-white/[0.08] px-2.5 py-1.5 text-[10px] font-mono leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
+                  {genProgress?.diagSummary || nativeSdState?.diagSummary}
+                </div>
+              )}
             </section>
           )}
 
@@ -3116,6 +3150,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 <img
                   src={livePreviewUrl || resultImageUrl}
                   alt="Generated result preview"
+                  decoding="async"
                   className="w-full max-h-[520px] object-contain"
                 />
                 {!livePreviewUrl && resultImageUrl && (

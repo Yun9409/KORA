@@ -406,7 +406,7 @@ export const DEFAULT_SD_STUDIO_SETTINGS: SdStudioSettings = {
   autoUpscale: false,
   autoUpscaleScale: 2,
   showDiffusionProcess: true,
-  previewStride: 1,
+  previewStride: 2,
   sharedPaths: {
     modelsDir: '',
     vaeDir: '',
@@ -1066,7 +1066,7 @@ export function resolveSdStudioSettings(raw?: Partial<SdStudioSettings>): SdStud
     previewStride:
       typeof raw?.previewStride === 'number' && raw.previewStride >= 1
         ? Math.round(raw.previewStride)
-        : 1,
+        : 2,
     sharedPaths: {
       modelsDir: raw?.sharedPaths?.modelsDir || '',
       vaeDir: raw?.sharedPaths?.vaeDir || '',
