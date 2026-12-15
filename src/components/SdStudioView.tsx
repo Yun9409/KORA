@@ -65,8 +65,10 @@ import {
   buildModelLatestImageMap,
   cleanupUnusedSdVaultFiles,
   collectSdModelVaultPaths,
-  dedupeSdTags,
+  createSdModelConfig,
   findLatestGalleryImageForModel,
+  getMissingRequiredSdComponents,
+  getSdModelDisplayBadges,
   getSelectedSdModelConfig,
   isDitModelCandidate,
   normalizeModelMatchKey,
@@ -190,6 +192,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [nativeSdState, setNativeSdState] = useState<{
     hasBinary: boolean;
     running: boolean;
+    activeBackend?: string;
   } | null>(null);
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
 
@@ -266,6 +269,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   );
 
   // Discover KORA private vault files + native sd-server state
+  const refreshVaultFiles = useCallback(() => {
+    if (!isNativeAndroidApp()) return;
+    KoraOnDevice.listSdVaultFiles()
+      .then((res) => {
+        if (!res) return;
+        setVaultFiles(Array.isArray(res.files) ? res.files : []);
+      })
+      .catch(() => undefined);
+  }, []);
+
   const refreshNativeSdState = useCallback(() => {
     if (!isNativeAndroidApp()) return;
     KoraOnDevice.getEngineStatus({ light: false })
@@ -274,6 +287,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         setNativeSdState({
           hasBinary: Boolean(st.hasSdBinary),
           running: Boolean(st.sdRunning),
+          activeBackend: st.sdActiveBackend || undefined,
         });
       })
       .catch(() => undefined);
@@ -281,18 +295,15 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
-    let active = true;
-    KoraOnDevice.listSdVaultFiles()
-      .then((res) => {
-        if (!active || !res) return;
-        setVaultFiles(Array.isArray(res.files) ? res.files : []);
-      })
-      .catch(() => undefined);
+    refreshVaultFiles();
     refreshNativeSdState();
-    return () => {
-      active = false;
-    };
-  }, [refreshNativeSdState]);
+  }, [refreshVaultFiles, refreshNativeSdState]);
+
+  useEffect(() => {
+    if (pickerOpen && isNativeAndroidApp()) {
+      refreshVaultFiles();
+    }
+  }, [pickerOpen, refreshVaultFiles]);
 
   const refreshServerCatalog = useCallback(async () => {
     setLoadingCatalog(true);
@@ -390,7 +401,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   }, [vaultFiles]);
 
   const handleSelectModel = (model: SdModelConfig) => {
-    const cleanedModel = applyModelSwitchCleanSet(model, combinedCandidateFiles);
+    const cleanedModel = applyModelSwitchCleanSet(model, combinedCandidateFiles, studio.models);
     const existing = studio.models.some((m) => m.id === cleanedModel.id);
     const nextModels = existing
       ? studio.models.map((m) => (m.id === cleanedModel.id ? cleanedModel : m))
@@ -436,6 +447,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       },
     });
     syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+    refreshVaultFiles();
     if (prevModel) {
       void cleanupUnusedSdVaultFiles(
         collectSdModelVaultPaths(prevModel),
@@ -830,29 +842,27 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   <div className="flex flex-wrap items-center gap-1 mt-1">
                     {selectedModel ? (
                       <>
-                        <span className="px-1.5 py-0.5 rounded-md bg-slate-900/[0.06] dark:bg-white/[0.08] text-[10px] font-mono text-slate-600 dark:text-slate-300">
-                          {selectedModel.kind === 'dit' ? 'DiT' : selectedModel.kind}
-                        </span>
-                        {selectedModel.weightType && selectedModel.weightType !== 'default' && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-[10px] font-mono text-violet-600 dark:text-violet-300">
-                            {selectedModel.weightType}
-                          </span>
-                        )}
-                        {dedupeSdTags(selectedModel.tags || [], [
-                          selectedModel.kind,
-                          selectedModel.weightType && selectedModel.weightType !== 'default'
-                            ? selectedModel.weightType
-                            : '',
-                        ])
-                          .slice(0, 3)
-                          .map((t) => (
+                        {getSdModelDisplayBadges(selectedModel, {
+                          activeSdBackend: nativeSdState?.activeBackend,
+                        })
+                          .slice(0, 5)
+                          .map((t, idx) => (
                             <span
                               key={t}
-                              className="px-1.5 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-[10px] text-slate-500 dark:text-slate-400"
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono ${
+                                idx === 0
+                                  ? 'bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                                  : 'bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300'
+                              }`}
                             >
                               {t}
                             </span>
                           ))}
+                        {getMissingRequiredSdComponents(selectedModel).missingLabels.length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                            인코더/VAE 미등록 — 설정 필요
+                          </span>
+                        )}
                       </>
                     ) : (
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -872,20 +882,18 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       setEditingModel(selectedModel);
                     } else {
                       setEditingIsNew(true);
-                      setEditingModel({
-                        id: `sd-model-${Date.now()}`,
-                        name: safeSdModelName || 'Custom SD Model',
-                        kind: isDitModelCandidate({ name: safeSdModelName })
-                          ? 'dit'
-                          : 'checkpoint',
-                        checkpointPath: safeSdModelName || undefined,
-                        weightType: isDitModelCandidate({ name: safeSdModelName })
-                          ? 'q4_0'
-                          : 'default',
-                        tags: [],
-                        runtimeTags: ['downloaded'],
-                        downloaded: true,
-                      });
+                      const isDit = isDitModelCandidate({ name: safeSdModelName });
+                      setEditingModel(
+                        createSdModelConfig({
+                          id: `sd-model-${Date.now()}`,
+                          name: safeSdModelName || 'Custom SD Model',
+                          kind: isDit ? 'dit' : 'checkpoint',
+                          checkpointPath: isDit ? undefined : safeSdModelName || undefined,
+                          diffusionModelPath: isDit ? safeSdModelName || undefined : undefined,
+                          weightType: isDit ? 'q4_0' : 'default',
+                          downloaded: true,
+                        })
+                      );
                     }
                   }}
                   className="kora-btn-glass h-9 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
@@ -3153,10 +3161,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         }
         selectedModelId={studio.selectedModelId}
         selectedModelName={safeSdModelName}
+        activeSdBackend={nativeSdState?.activeBackend}
         galleryLatestByModel={galleryLatestByModel}
         galleryItems={galleryItems}
         loadingServer={loadingCatalog}
         onRefreshServer={() => void refreshServerCatalog()}
+        onVaultFilesUpdated={refreshVaultFiles}
         onSelectModel={handleSelectModel}
         onOpenModelConfig={(m) => {
           setPickerOpen(false);
@@ -3222,6 +3232,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         model={editingModel}
         isNew={editingIsNew}
         sharedPaths={studio.sharedPaths}
+        existingModels={studio.models}
+        vaultFiles={vaultFiles}
+        onVaultFilesUpdated={refreshVaultFiles}
         onClose={() => setEditingModel(null)}
         onSave={handleSaveModelConfig}
         onDelete={handleDeleteModel}

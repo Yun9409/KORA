@@ -25,10 +25,13 @@ import type {
   SdTriState,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
-import { isNativeAndroidApp, KoraOnDevice, type SdVaultCategory } from '../utils/nativeBridge';
+import { isNativeAndroidApp, KoraOnDevice, type SdVaultCategory, type SdVaultFileEntry } from '../utils/nativeBridge';
 import {
   createSdModelConfig,
   dedupeSdTags,
+  detectSdModelFamily,
+  getMissingRequiredSdComponents,
+  getSdFamilyComponentSlots,
   isDitModelCandidate,
   isQuantizedSdWeightType,
   isSdModelConvertibleToGguf,
@@ -56,6 +59,9 @@ interface SdModelConfigModalProps {
   model: SdModelConfig | null;
   isNew?: boolean;
   sharedPaths: SdSharedStoragePaths;
+  existingModels?: SdModelConfig[];
+  vaultFiles?: SdVaultFileEntry[];
+  onVaultFilesUpdated?: () => void;
   onClose: () => void;
   onSave: (updated: SdModelConfig) => void;
   onDelete?: (id: string) => void;
@@ -107,10 +113,16 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   model,
   isNew = false,
   sharedPaths,
+  existingModels,
+  vaultFiles,
+  onVaultFilesUpdated,
   onClose,
   onSave,
   onDelete,
 }) => {
+  void sharedPaths;
+  void existingModels;
+  void vaultFiles;
   useOverlayBackHandler(open, onClose);
 
   const [draft, setDraft] = useState<SdModelConfig | null>(null);
@@ -136,6 +148,10 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   useEffect(() => {
     if (open && model) {
       setDraft({ ...model, tags: [...(model.tags || [])], runtimeTags: [...(model.runtimeTags || [])] });
+      const missing = getMissingRequiredSdComponents(model);
+      if (isDitModelCandidate(model) && (missing.missingTextEncoder || missing.missingTokenizer)) {
+        setOpenSections((prev) => ({ ...prev, encoders: true }));
+      }
     } else if (!open) {
       setDraft(null);
     }
@@ -311,6 +327,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
       const picked = await pickSdFileWithVaultFallback(category);
       if (!picked) return;
       onPicked(picked.path, picked.name);
+      onVaultFilesUpdated?.();
     } catch (err) {
       setPickErrorMsg(
         err instanceof Error ? err.message : '파일을 KORA 비공개 보관함으로 복사하지 못했습니다.'
@@ -348,9 +365,16 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
     key: string,
     icon: React.ReactNode,
     title: string,
-    badge?: string
+    badge?: string,
+    badgeTone: 'info' | 'warn' | 'ok' = 'info'
   ) => {
     const expanded = Boolean(openSections[key]);
+    const badgeCls =
+      badgeTone === 'warn'
+        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+        : badgeTone === 'ok'
+          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+          : 'bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]';
     return (
       <button
         type="button"
@@ -363,7 +387,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
             {title}
           </span>
           {badge && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]">
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${badgeCls}`}>
               {badge}
             </span>
           )}
@@ -376,6 +400,27 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
       </button>
     );
   };
+
+  const draftFamily = detectSdModelFamily(draft);
+  const draftFamilySlots = getSdFamilyComponentSlots(draftFamily);
+  const draftMissing = getMissingRequiredSdComponents(draft);
+  const hasAnyEncoderConfigured = Boolean(
+    draft.clipLPath?.trim() ||
+      draft.clipGPath?.trim() ||
+      draft.t5xxlPath?.trim() ||
+      draft.llmPath?.trim() ||
+      draft.tokenizerPath?.trim()
+  );
+  const encoderHeaderBadge =
+    draft.kind === 'api'
+      ? undefined
+      : draftMissing.missingTextEncoder || draftMissing.missingTokenizer
+        ? '미등록 — 선택 필요'
+        : hasAnyEncoderConfigured
+          ? '연결됨'
+          : undefined;
+  const encoderHeaderTone: 'info' | 'warn' | 'ok' =
+    draftMissing.missingTextEncoder || draftMissing.missingTokenizer ? 'warn' : 'ok';
 
   const inputCls =
     'kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none';
@@ -672,7 +717,11 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                         type="text"
                         value={draft.vaePath || ''}
                         onChange={(e) => patchDraft({ vaePath: e.target.value })}
-                        placeholder="VAE 파일명 또는 보관함 경로"
+                        placeholder={
+                        draftMissing.missingVae
+                          ? '미등록 — 파일 선택 필요'
+                          : '미등록 (선택 사항 · 내장 VAE 사용)'
+                      }
                         className={`${inputCls} flex-1 min-w-0`}
                       />
                       {renderPickButton('vaePath', 'vae', (path) => patchDraft({ vaePath: path }))}
@@ -703,7 +752,9 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
             {renderAccordionHeader(
               'encoders',
               <FileCode2 className="w-4 h-4 text-sky-400 shrink-0" />,
-              '텍스트 · 비전 인코더'
+              '텍스트 · 비전 인코더',
+              encoderHeaderBadge,
+              encoderHeaderTone
             )}
             {openSections.encoders && (
               <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-slate-200/60 dark:border-white/[0.06]">
@@ -717,25 +768,44 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     ['clipVisionPath', 'CLIP vision'],
                     ['tokenizerPath', 'Tokenizer (tokenizer.json)'],
                   ] as const
-                ).map(([field, label]) => (
-                  <div key={field}>
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      {label}
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={draft[field] || ''}
-                        onChange={(e) => patchDraft({ [field]: e.target.value })}
-                        placeholder="기본값 (자동)"
-                        className={`${inputCls} flex-1 min-w-0`}
-                      />
-                      {renderPickButton(field, 'encoders', (path) =>
-                        patchDraft({ [field]: path })
-                      )}
+                ).map(([field, label]) => {
+                  const slotMeta = draftFamilySlots.find((s) => s.field === field);
+                  const isFluxTextNeeded =
+                    draftFamily === 'flux' &&
+                    draftMissing.missingTextEncoder &&
+                    (field === 'llmPath' || field === 'clipLPath' || field === 't5xxlPath');
+                  const isRequiredEmpty =
+                    !(draft[field] || '').trim() &&
+                    (Boolean(slotMeta?.required) ||
+                      isFluxTextNeeded ||
+                      (field === 'tokenizerPath' && draftMissing.missingTokenizer));
+                  return (
+                    <div key={field}>
+                      <label className="flex items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                        <span>{label}</span>
+                        {isRequiredEmpty && (
+                          <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                            필수
+                          </span>
+                        )}
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={draft[field] || ''}
+                          onChange={(e) => patchDraft({ [field]: e.target.value })}
+                          placeholder={
+                            isRequiredEmpty ? '미등록 — 파일 선택 필요' : '미등록 (선택 사항)'
+                          }
+                          className={`${inputCls} flex-1 min-w-0`}
+                        />
+                        {renderPickButton(field, 'encoders', (path) =>
+                          patchDraft({ [field]: path })
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

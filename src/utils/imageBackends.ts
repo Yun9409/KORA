@@ -10,8 +10,11 @@ import type {
   PromptRefineEngineMode,
 } from '../types/studio';
 import {
+  autoPairFamilyEncodersAndVae,
   buildActiveSdPayloadExtensions,
+  detectSdModelFamily,
   getEffectiveActiveSdLoras,
+  getMissingRequiredSdComponents,
   getSelectedSdModelConfig,
   isQuantizedSdWeightType,
   isSdModelConvertibleToGguf,
@@ -3061,8 +3064,14 @@ async function ensureEmbeddedLocalSdServer(
   }
 
   let token = resolveSdToken(settings, rootBase);
-  const selectedModel = getSelectedSdModelConfig(settings);
+  const rawSelectedModel = getSelectedSdModelConfig(settings);
   const sdStudio = resolveSdStudioSettings(settings.sdStudio);
+  const selectedModel = rawSelectedModel
+    ? autoPairFamilyEncodersAndVae(rawSelectedModel, [], {
+        replaceExisting: false,
+        existingModels: sdStudio.models,
+      })
+    : null;
 
   const rawCkpt =
     selectedModel?.checkpointPath ||
@@ -3089,6 +3098,44 @@ async function ensureEmbeddedLocalSdServer(
   );
   const vaePath = resolveSharedSdFilePath(selectedModel?.vaePath, 'vae', sdStudio.sharedPaths);
   const taePath = resolveSharedSdFilePath(selectedModel?.taePath, 'vae', sdStudio.sharedPaths);
+  const clipLPath = resolveSharedSdFilePath(selectedModel?.clipLPath, 'model', sdStudio.sharedPaths);
+  const clipGPath = resolveSharedSdFilePath(selectedModel?.clipGPath, 'model', sdStudio.sharedPaths);
+  const t5xxlPath = resolveSharedSdFilePath(selectedModel?.t5xxlPath, 'model', sdStudio.sharedPaths);
+  const llmPath = resolveSharedSdFilePath(selectedModel?.llmPath, 'model', sdStudio.sharedPaths);
+  const llmVisionPath = resolveSharedSdFilePath(selectedModel?.llmVisionPath, 'model', sdStudio.sharedPaths);
+  const clipVisionPath = resolveSharedSdFilePath(selectedModel?.clipVisionPath, 'model', sdStudio.sharedPaths);
+  const tokenizerPath = resolveSharedSdFilePath(selectedModel?.tokenizerPath, 'model', sdStudio.sharedPaths);
+  const controlNetPath = resolveSharedSdFilePath(selectedModel?.controlNetPath, 'model', sdStudio.sharedPaths);
+
+  if (diffusionModelPath && !checkpointPath && selectedModel) {
+    const missing = getMissingRequiredSdComponents({
+      ...selectedModel,
+      diffusionModelPath,
+      checkpointPath,
+      vaePath,
+      taePath,
+      clipLPath,
+      clipGPath,
+      t5xxlPath,
+      llmPath,
+      tokenizerPath,
+    });
+    if (missing.missingVae || missing.missingTextEncoder) {
+      const requiredMissing: string[] = [];
+      if (missing.missingVae) {
+        requiredMissing.push(missing.missingLabels.find((l) => l.includes('VAE')) || 'VAE(--vae)');
+      }
+      if (missing.missingTextEncoder) {
+        requiredMissing.push(
+          missing.missingLabels.find((l) => !l.includes('VAE') && !l.includes('Tokenizer')) ||
+            '텍스트 인코더'
+        );
+      }
+      throw new Error(
+        `DiT 모델(${selectedModel.name || diffusionModelPath}) 실행에 필요한 파일이 미등록 상태입니다: ${requiredMissing.join(', ')}. [모델 설정 → 모델 파일 / 텍스트 · 비전 인코더]에서 파일을 선택해 주세요.`
+      );
+    }
+  }
 
   const normalizedWeightType = selectedModel?.weightType
     ? normalizeSdWeightType(selectedModel.weightType)
@@ -3118,14 +3165,14 @@ async function ensureEmbeddedLocalSdServer(
       uncondDiffusionModelPath: uncondDiffusionModelPath || undefined,
       vaePath: vaePath || undefined,
       taePath: taePath || undefined,
-      clipLPath: selectedModel?.clipLPath || undefined,
-      clipGPath: selectedModel?.clipGPath || undefined,
-      t5xxlPath: selectedModel?.t5xxlPath || undefined,
-      llmPath: selectedModel?.llmPath || undefined,
-      llmVisionPath: selectedModel?.llmVisionPath || undefined,
-      clipVisionPath: selectedModel?.clipVisionPath || undefined,
-      tokenizerPath: selectedModel?.tokenizerPath || undefined,
-      controlNetPath: selectedModel?.controlNetPath || undefined,
+      clipLPath: clipLPath || undefined,
+      clipGPath: clipGPath || undefined,
+      t5xxlPath: t5xxlPath || undefined,
+      llmPath: llmPath || undefined,
+      llmVisionPath: llmVisionPath || undefined,
+      clipVisionPath: clipVisionPath || undefined,
+      tokenizerPath: tokenizerPath || undefined,
+      controlNetPath: controlNetPath || undefined,
       weightType: normalizedWeightType && normalizedWeightType !== 'default' ? normalizedWeightType : undefined,
       prediction: selectedModel?.prediction || undefined,
       vaeFormat: selectedModel?.vaeFormat || undefined,
@@ -3335,10 +3382,62 @@ async function generateViaLaylaSd(
         `로컬 SD 서버(${actionUrl})에 연결할 수 없습니다.\n원인: ${msg}`
       );
     }
-    if (!msg.includes(rootBase)) {
-      throw new Error(`SD 생성 오류 (${actionUrl}): ${msg}`);
+
+    let diagnosticSuffix = '';
+    if (
+      isNativeAndroidApp() &&
+      isLoopbackHttpUrl(targetBase) &&
+      (/prompt encoding failed/i.test(msg) || /HTTP 500/i.test(msg))
+    ) {
+      const diagParts: string[] = [];
+      const pairedModel = selectedModel
+        ? autoPairFamilyEncodersAndVae(selectedModel, [], {
+            replaceExisting: false,
+            existingModels: sdStudio.models,
+          })
+        : null;
+      const engineStatus = await KoraOnDevice.getEngineStatus({ light: false }).catch(() => null);
+      if (engineStatus?.sdLoadedComponents) {
+        diagParts.push(`로드된 컴포넌트: ${engineStatus.sdLoadedComponents}`);
+      }
+      if (
+        pairedModel &&
+        detectSdModelFamily(pairedModel) === 'moss' &&
+        !pairedModel.tokenizerPath?.trim() &&
+        !/--tokenizer\b/i.test(pairedModel.extraLoadArgs || '')
+      ) {
+        diagParts.push(
+          'MOSS-Image 계열은 Qwen3.5 토크나이저(tokenizer.json) 등록(--tokenizer)이 필요합니다.'
+        );
+      }
+      const activeLoras = getEffectiveActiveSdLoras(settings).filter(
+        (l) => l.enabled !== false && Number.isFinite(l.weight) && l.weight !== 0
+      );
+      if (activeLoras.length > 0) {
+        diagParts.push(`활성 LoRA: ${activeLoras.length}개`);
+      }
+      if (engineStatus?.sdLogTail) {
+        const logLines = engineStatus.sdLogTail
+          .split(' | ')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const errLines = logLines.filter((line) =>
+          /\[error\]|error|failed|tokenizer|encoder|vocab|oom|memory|vulkan|alloc|missing/i.test(line)
+        );
+        const excerpt = (errLines.length > 0 ? errLines.slice(-4) : logLines.slice(-4)).join(' | ');
+        if (excerpt) {
+          diagParts.push(`[네이티브 SD 로그] ${excerpt.slice(-500)}`);
+        }
+      }
+      if (diagParts.length > 0) {
+        diagnosticSuffix = `\n${diagParts.join('\n')}`;
+      }
     }
-    throw err;
+
+    if (!msg.includes(rootBase)) {
+      throw new Error(`SD 생성 오류 (${actionUrl}): ${msg}${diagnosticSuffix}`);
+    }
+    throw new Error(`${msg}${diagnosticSuffix}`);
   }
 }
 

@@ -37,6 +37,9 @@ import {
   dedupeSdTags,
   DEFAULT_SD_API_BODY_TEMPLATES,
   findLatestGalleryImageForModel,
+  getMissingRequiredSdComponents,
+  getSdFamilyComponentSlots,
+  getSdModelDisplayBadges,
   isDitModelCandidate,
   isQuantizedSdWeightType,
   isSdModelConvertibleToGguf,
@@ -48,6 +51,8 @@ import {
   SD_WEIGHT_TYPE_PILLS,
   stripModelFileExtension,
   type SdCandidateFile,
+  type SdEncoderVaeField,
+  type SdFamilyComponentSlot,
 } from '../utils/sdStudioHelpers';
 import { ViewportComboInput, ViewportSelect } from './ViewportDropdown';
 
@@ -61,10 +66,12 @@ interface SdModelPickerSheetProps {
   onUpdateApiBodyTemplatePresets?: (next: SdApiBodyTemplatePreset[]) => void;
   selectedModelId: string;
   selectedModelName: string;
+  activeSdBackend?: string;
   galleryLatestByModel: Map<string, string>;
   galleryItems: GeneratedImageItem[];
   loadingServer: boolean;
   onRefreshServer: () => void;
+  onVaultFilesUpdated?: () => void;
   onSelectModel: (model: SdModelConfig) => void;
   onOpenModelConfig: (model: SdModelConfig) => void;
   onAddModel: (model: SdModelConfig) => void;
@@ -83,10 +90,12 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   onUpdateApiBodyTemplatePresets,
   selectedModelId,
   selectedModelName,
+  activeSdBackend,
   galleryLatestByModel,
   galleryItems,
   loadingServer,
   onRefreshServer,
+  onVaultFilesUpdated,
   onSelectModel,
   onOpenModelConfig,
   onAddModel,
@@ -106,10 +115,9 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   const [addCheckpointArch, setAddCheckpointArch] = useState<SdCheckpointArch>('sdxl');
   const [addName, setAddName] = useState('');
   const [addPath, setAddPath] = useState('');
-  const [addVaePath, setAddVaePath] = useState('');
+  const [addSlotPaths, setAddSlotPaths] = useState<Partial<Record<SdEncoderVaeField, string>>>({});
+  const [pickingSlotKey, setPickingSlotKey] = useState<SdEncoderVaeField | null>(null);
   const [addWeightType, setAddWeightType] = useState('q4_0');
-  const [addTagsText, setAddTagsText] = useState('');
-  const [addRuntimeTags, setAddRuntimeTags] = useState<SdModelRuntimeTag[]>(['downloaded']);
   const [pickingAddFile, setPickingAddFile] = useState(false);
   const [pickAddError, setPickAddError] = useState<string | null>(null);
   const [convertingAddModel, setConvertingAddModel] = useState(false);
@@ -144,6 +152,16 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
     return out;
   }, [vaultFiles]);
 
+  const currentAddFamily = useMemo(() => {
+    if (addKind === 'api') return 'api' as const;
+    return addKind === 'dit' ? addDitArch : addCheckpointArch;
+  }, [addKind, addDitArch, addCheckpointArch]);
+
+  const familySlots = useMemo(
+    () => getSdFamilyComponentSlots(currentAddFamily),
+    [currentAddFamily]
+  );
+
   const autoPairedPreview = useMemo(() => {
     if (addKind === 'api') return {};
     return autoPairFamilyEncodersAndVae(
@@ -154,12 +172,39 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
         checkpointArch: addKind === 'checkpoint' ? addCheckpointArch : undefined,
         diffusionModelPath: addKind === 'dit' ? addPath : undefined,
         checkpointPath: addKind === 'checkpoint' ? addPath : undefined,
-        vaePath: addVaePath || undefined,
+        ...addSlotPaths,
       },
       combinedCandidateFiles,
-      { replaceExisting: false }
+      { replaceExisting: false, existingModels: models }
     );
-  }, [addKind, addDitArch, addCheckpointArch, addName, addPath, addVaePath, combinedCandidateFiles]);
+  }, [addKind, addDitArch, addCheckpointArch, addName, addPath, addSlotPaths, combinedCandidateFiles, models]);
+
+  const missingPreview = useMemo(
+    () =>
+      getMissingRequiredSdComponents({
+        name: addName || addPath,
+        kind: addKind,
+        ditArch: addKind === 'dit' ? addDitArch : undefined,
+        checkpointArch: addKind === 'checkpoint' ? addCheckpointArch : undefined,
+        diffusionModelPath: addKind === 'dit' ? addPath : undefined,
+        checkpointPath: addKind === 'checkpoint' ? addPath : undefined,
+        ...autoPairedPreview,
+      }),
+    [addKind, addDitArch, addCheckpointArch, addName, addPath, autoPairedPreview]
+  );
+
+  const autoTagPreviewBadges = useMemo(() => {
+    const previewModel = createSdModelConfig({
+      name: addName.trim() || addApiModelName.trim() || addPath.trim() || 'Model',
+      kind: addKind,
+      ditArch: addKind === 'dit' ? addDitArch : undefined,
+      checkpointArch: addKind === 'checkpoint' ? addCheckpointArch : undefined,
+      checkpointPath: addKind === 'checkpoint' ? addPath.trim() : undefined,
+      diffusionModelPath: addKind === 'dit' ? addPath.trim() : undefined,
+      weightType: addKind === 'dit' ? addWeightType || 'q4_0' : addWeightType,
+    });
+    return getSdModelDisplayBadges(previewModel, { activeSdBackend });
+  }, [addName, addApiModelName, addPath, addKind, addDitArch, addCheckpointArch, addWeightType, activeSdBackend]);
 
   useEffect(() => {
     if (open) {
@@ -190,8 +235,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
           kind: isDitSrv ? 'dit' : 'checkpoint',
           checkpointPath: isDitSrv ? undefined : srv,
           diffusionModelPath: isDitSrv ? srv : undefined,
-          tags: ['sdapi', 'webui', ...(isDitSrv ? ['dit', 'q4_0'] : ['safetensor'])],
-          runtimeTags: ['downloaded', 'cpu'],
+          tags: ['sdapi', 'webui'],
           downloaded: true,
         })
       );
@@ -259,10 +303,9 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
     setAddCheckpointArch('sdxl');
     setAddName('');
     setAddPath('');
-    setAddVaePath('');
+    setAddSlotPaths({});
+    setPickingSlotKey(null);
     setAddWeightType('q4_0');
-    setAddTagsText('');
-    setAddRuntimeTags(['downloaded']);
     setAddApiKey('');
     setShowAddApiKey(false);
     setAddApiModelName('');
@@ -275,13 +318,14 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   };
 
   const handlePickAddModelFile = async () => {
-    if (pickingAddFile) return;
+    if (pickingAddFile || pickingSlotKey) return;
     setPickAddError(null);
     setPickingAddFile(true);
     try {
       const picked = await pickSdFileWithVaultFallback('checkpoints');
       if (!picked) return;
       setAddPath(picked.path);
+      onVaultFilesUpdated?.();
       if (!addName.trim()) {
         setAddName(stripModelFileExtension(picked.name));
       }
@@ -304,7 +348,6 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
       } else if (addKind === 'api') {
         setAddKind('checkpoint');
       }
-      setAddRuntimeTags((prev) => (prev.includes('downloaded') ? prev : [...prev, 'downloaded']));
     } catch (err) {
       setPickAddError(
         err instanceof Error ? err.message : '파일을 비공개 보관함에 복사하지 못했습니다.'
@@ -314,29 +357,36 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
     }
   };
 
+  const handlePickAddSlotFile = async (slot: SdFamilyComponentSlot) => {
+    if (pickingAddFile || pickingSlotKey) return;
+    setPickAddError(null);
+    setPickingSlotKey(slot.field);
+    try {
+      const picked = await pickSdFileWithVaultFallback(slot.category);
+      if (!picked) return;
+      setAddSlotPaths((prev) => ({ ...prev, [slot.field]: picked.path }));
+      onVaultFilesUpdated?.();
+    } catch (err) {
+      setPickAddError(
+        err instanceof Error ? err.message : '파일을 비공개 보관함에 복사하지 못했습니다.'
+      );
+    } finally {
+      setPickingSlotKey(null);
+    }
+  };
+
   const handleKindChange = (nextKind: SdModelKind) => {
     setAddKind(nextKind);
+    setAddSlotPaths({});
     setApiTemplateError(null);
     if (nextKind === 'dit') {
       if (!addWeightType || addWeightType === 'default') {
         setAddWeightType('q4_0');
       }
-      setAddRuntimeTags((prev) =>
-        prev.filter((t) => t !== 'cloud').includes('downloaded')
-          ? prev.filter((t) => t !== 'cloud')
-          : [...prev.filter((t) => t !== 'cloud'), 'downloaded']
-      );
     } else if (nextKind === 'checkpoint') {
       if (addWeightType === 'q4_0') {
         setAddWeightType('default');
       }
-      setAddRuntimeTags((prev) =>
-        prev.filter((t) => t !== 'cloud').includes('downloaded')
-          ? prev.filter((t) => t !== 'cloud')
-          : [...prev.filter((t) => t !== 'cloud'), 'downloaded']
-      );
-    } else {
-      setAddRuntimeTags(['cloud']);
     }
   };
 
@@ -425,10 +475,12 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
       }
     }
 
-    const extraTags = addTagsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const cleanedSlotPaths: Partial<Record<SdEncoderVaeField, string>> = {};
+    for (const [k, v] of Object.entries(addSlotPaths)) {
+      const trimmed = (v || '').trim();
+      if (trimmed) cleanedSlotPaths[k as SdEncoderVaeField] = trimmed;
+    }
+
     const baseInput = {
       name: cleanName,
       kind: addKind,
@@ -436,22 +488,21 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
       checkpointArch: addKind === 'checkpoint' ? addCheckpointArch : undefined,
       checkpointPath: addKind === 'checkpoint' ? finalModelPath : undefined,
       diffusionModelPath: addKind === 'dit' ? finalModelPath : undefined,
-      vaePath: addKind !== 'api' ? addVaePath.trim() || undefined : undefined,
+      ...(addKind !== 'api' ? cleanedSlotPaths : {}),
       apiEndpoint: addKind === 'api' ? addPath.trim() : undefined,
       apiKey: addKind === 'api' ? addApiKey.trim() || undefined : undefined,
       apiModelName: addKind === 'api' ? addApiModelName.trim() || cleanName : undefined,
       apiBodyTemplate: addKind === 'api' ? addApiBodyTemplate.trim() || undefined : undefined,
       apiBodyTemplatePresetId: addKind === 'api' ? addApiPresetId : undefined,
       weightType: effectiveWeightType,
-      tags: extraTags,
-      runtimeTags: addRuntimeTags,
-      downloaded: addKind === 'api' ? false : addRuntimeTags.includes('downloaded'),
+      downloaded: addKind !== 'api',
     };
     const pairedInput =
       addKind === 'api'
         ? baseInput
         : autoPairFamilyEncodersAndVae(baseInput, combinedCandidateFiles, {
             replaceExisting: false,
+            existingModels: models,
           });
     const created = createSdModelConfig({
       ...pairedInput,
@@ -537,6 +588,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
             {(
               [
                 { id: 'downloaded', label: '다운로드됨', icon: Check },
+                { id: 'gpu', label: 'GPU', icon: Sparkles },
                 { id: 'cpu', label: 'CPU', icon: Cpu },
                 { id: 'npu', label: 'NPU', icon: Zap },
                 { id: 'cloud', label: 'Cloud', icon: Cloud },
@@ -644,12 +696,9 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                   galleryLatestByModel,
                   galleryItems
                 );
-                const cleanTags = dedupeSdTags(m.tags || [], [
-                  m.kind,
-                  m.weightType && m.weightType !== 'default' ? m.weightType : '',
-                ]);
-                const visibleTags = cleanTags.slice(0, 3);
-                const extraCount = Math.max(0, cleanTags.length - 3);
+                const cleanTags = getSdModelDisplayBadges(m, { activeSdBackend });
+                const visibleTags = cleanTags.slice(0, 4);
+                const extraCount = Math.max(0, cleanTags.length - 4);
                 const isDit = isDitModelCandidate(m);
 
                 return (
@@ -825,11 +874,14 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                       label: opt.label,
                       subLabel: opt.desc,
                     }))}
-                    onChange={(val) => setAddDitArch(val as SdDitArch)}
+                    onChange={(val) => {
+                      setAddDitArch(val as SdDitArch);
+                      setAddSlotPaths({});
+                    }}
                     className="kora-input w-full h-9 px-2.5 rounded-xl text-xs text-slate-900 dark:text-white"
                   />
                   <p className="text-[11px] text-violet-600 dark:text-violet-300">
-                    DiT 등록 시 양자화 정밀도(weightType)가 기본 <span className="font-mono font-semibold">q4_0</span>으로 지정되며, 보관함의 같은 계열 인코더·VAE가 자동 연결됩니다. (.safetensors/.ckpt 등록 시 내장 sd-cli가 GGUF로 자동 변환하여 저장·실행합니다.)
+                    DiT 등록 시 양자화 정밀도(weightType)가 기본 <span className="font-mono font-semibold">q4_0</span>으로 지정되며, 이미 등록된 같은 계열의 인코더·VAE가 있으면 자동으로 재사용합니다. (.safetensors/.ckpt 등록 시 내장 sd-cli가 GGUF로 자동 변환합니다.)
                   </p>
                 </div>
               )}
@@ -844,7 +896,10 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setAddCheckpointArch(opt.id)}
+                        onClick={() => {
+                          setAddCheckpointArch(opt.id);
+                          setAddSlotPaths({});
+                        }}
                         className={`px-3 py-2 rounded-xl text-left border transition-colors ${
                           addCheckpointArch === opt.id
                             ? 'bg-[#3B9EFF]/15 border-[#3B9EFF] text-[#1A7FE8] dark:text-[#7CC4FF]'
@@ -917,75 +972,115 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                     )}
                   </div>
 
-                  {/* Auto-paired family encoder & VAE preview */}
-                  <div className="rounded-2xl bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/[0.08] p-3 space-y-1.5">
+                  {/* Truthful per-slot encoder, tokenizer & VAE status + picker */}
+                  <div className="rounded-2xl bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/[0.08] p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                        계열 인코더 · VAE 자동 연결
+                        계열 인코더 · 토크나이저 · VAE
                       </span>
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                        보관함 자동 매칭
-                      </span>
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 space-y-0.5">
-                      <p className="truncate">
-                        VAE: {autoPairedPreview.vaePath ? stripModelFileExtension(autoPairedPreview.vaePath) : '자동 매칭 대기 (기본 내장)'}
-                      </p>
-                      {addKind === 'dit' && (
-                        <>
-                          {autoPairedPreview.llmPath && (
-                            <p className="truncate">LLM: {stripModelFileExtension(autoPairedPreview.llmPath)}</p>
-                          )}
-                          {autoPairedPreview.clipLPath && (
-                            <p className="truncate">CLIP-L: {stripModelFileExtension(autoPairedPreview.clipLPath)}</p>
-                          )}
-                          {autoPairedPreview.clipGPath && (
-                            <p className="truncate">CLIP-G: {stripModelFileExtension(autoPairedPreview.clipGPath)}</p>
-                          )}
-                          {autoPairedPreview.t5xxlPath && (
-                            <p className="truncate">T5-XXL: {stripModelFileExtension(autoPairedPreview.t5xxlPath)}</p>
-                          )}
-                        </>
+                      {missingPreview.missingLabels.length > 0 ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-300">
+                          미등록 — 파일 선택 필요
+                        </span>
+                      ) : addKind === 'checkpoint' && !autoPairedPreview.vaePath ? (
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          내장 VAE 사용 (외부 VAE 미등록)
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                          계열 파일 연결됨
+                        </span>
                       )}
                     </div>
+
+                    <div className="space-y-1.5">
+                      {familySlots.map((slot) => {
+                        const resolvedVal = (autoPairedPreview[slot.field] || '').trim();
+                        const busy = pickingSlotKey === slot.field;
+                        const isManual = Boolean((addSlotPaths[slot.field] || '').trim());
+                        const isFluxTextOptional =
+                          currentAddFamily === 'flux' &&
+                          (slot.field === 'llmPath' || slot.field === 'clipLPath' || slot.field === 't5xxlPath') &&
+                          missingPreview.missingTextEncoder;
+                        const showRequiredMissing = !resolvedVal && (slot.required || isFluxTextOptional);
+                        return (
+                          <div
+                            key={slot.field}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-white/70 dark:bg-black/25 border border-slate-200/60 dark:border-white/[0.06] px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate">
+                                  {slot.label}
+                                </span>
+                                {resolvedVal && !isManual && (
+                                  <span className="px-1.5 py-0.2 rounded text-[9px] font-medium bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF] shrink-0">
+                                    보관함/계열 재사용
+                                  </span>
+                                )}
+                              </div>
+                              {resolvedVal ? (
+                                <p className="text-[10.5px] font-mono text-emerald-600 dark:text-emerald-300 truncate">
+                                  {stripModelFileExtension(resolvedVal)}
+                                </p>
+                              ) : (
+                                <p
+                                  className={`text-[10.5px] truncate ${
+                                    showRequiredMissing
+                                      ? 'font-semibold text-amber-600 dark:text-amber-300'
+                                      : 'text-slate-400'
+                                  }`}
+                                >
+                                  {showRequiredMissing
+                                    ? '미등록 — 파일 선택 필요'
+                                    : '미등록 (선택 사항)'}
+                                </p>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={Boolean(pickingAddFile || pickingSlotKey)}
+                              onClick={() => void handlePickAddSlotFile(slot)}
+                              className="kora-btn-glass h-7 px-2 rounded-lg text-[10.5px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                            >
+                              {busy ? (
+                                <Loader2 className="w-3 h-3 animate-spin text-[#3B9EFF]" />
+                              ) : (
+                                <FolderOpen className="w-3 h-3 text-[#3B9EFF]" />
+                              )}
+                              {busy ? '복사 중…' : resolvedVal ? '변경' : '파일 선택'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
                     <input
                       type="text"
-                      value={addVaePath}
-                      onChange={(e) => setAddVaePath(e.target.value)}
-                      placeholder="수동 VAE 경로 지정 시 입력 (선택 사항)"
+                      value={addSlotPaths.vaePath || ''}
+                      onChange={(e) =>
+                        setAddSlotPaths((prev) => ({ ...prev, vaePath: e.target.value }))
+                      }
+                      placeholder="수동 VAE 경로 직접 입력 시 입력 (선택 사항)"
                       className="kora-input w-full h-8 px-2.5 rounded-lg text-[11px] font-mono text-slate-900 dark:text-white"
                     />
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                          런타임 로드 정밀도 (Weight type)
-                        </label>
-                        <ViewportSelect
-                          ariaLabel="런타임 로드 정밀도 (Weight type)"
-                          value={addWeightType}
-                          options={SD_WEIGHT_TYPE_PILLS.map((wt) => ({
-                            value: wt,
-                            label: wt === 'default' ? '기본값' : wt,
-                          }))}
-                          onChange={setAddWeightType}
-                          className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                          태그 (쉼표 구분)
-                        </label>
-                        <input
-                          type="text"
-                          value={addTagsText}
-                          onChange={(e) => setAddTagsText(e.target.value)}
-                          placeholder={addKind === 'dit' ? 'safetensor, fp8' : 'anime, sdxl'}
-                          className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
-                        />
-                      </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        런타임 로드 정밀도 (Weight type)
+                      </label>
+                      <ViewportSelect
+                        ariaLabel="런타임 로드 정밀도 (Weight type)"
+                        value={addWeightType}
+                        options={SD_WEIGHT_TYPE_PILLS.map((wt) => ({
+                          value: wt,
+                          label: wt === 'default' ? '기본값' : wt,
+                        }))}
+                        onChange={setAddWeightType}
+                        className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
+                      />
                     </div>
                     <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
                       ※ q4_0·q8_0 등 GGUF 양자화 포맷 선택 시 내장 sd-cli가 등록/실행 단계에서 .gguf 파일로 자동 변환합니다. (f16·bf16·default는 런타임 로드 옵션으로 적용됩니다.)
@@ -1129,32 +1224,24 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                 </div>
               )}
 
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                  런타임 태그
-                </label>
+              <div className="rounded-2xl bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/[0.08] p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    자동 분류 태그
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    저장·아키텍처·장치 자동 반영
+                  </span>
+                </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {(['downloaded', 'cpu', 'npu', 'cloud'] as const).map((rt) => {
-                    const active = addRuntimeTags.includes(rt);
-                    return (
-                      <button
-                        key={rt}
-                        type="button"
-                        onClick={() =>
-                          setAddRuntimeTags((prev) =>
-                            prev.includes(rt) ? prev.filter((x) => x !== rt) : [...prev, rt]
-                          )
-                        }
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
-                          active
-                            ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                            : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {rt === 'downloaded' ? '다운로드됨' : rt.toUpperCase()}
-                      </button>
-                    );
-                  })}
+                  {autoTagPreviewBadges.map((tag) => (
+                    <span
+                      key={tag}
+                      className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-white/[0.08] border border-slate-200/70 dark:border-white/[0.1] text-[10.5px] font-mono text-slate-700 dark:text-slate-200"
+                    >
+                      {tag}
+                    </span>
+                  ))}
                 </div>
               </div>
             </div>

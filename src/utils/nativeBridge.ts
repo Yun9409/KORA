@@ -95,6 +95,7 @@ export interface OnDeviceEngineStatus {
   sdLoadedModel?: string;
   sdBaseUrl?: string;
   sdActiveBackend?: string;
+  sdLoadedComponents?: string;
   sdLogTail?: string;
   localSdApiToken?: string;
   freeStorageGB: number;

@@ -541,6 +541,147 @@ export type SdCandidateFile = {
   category?: string;
 };
 
+export type SdEncoderVaeField =
+  | 'vaePath'
+  | 'llmPath'
+  | 'clipLPath'
+  | 'clipGPath'
+  | 't5xxlPath'
+  | 'tokenizerPath'
+  | 'llmVisionPath'
+  | 'clipVisionPath';
+
+export interface SdFamilyComponentSlot {
+  field: SdEncoderVaeField;
+  label: string;
+  category: 'vae' | 'encoders';
+  required: boolean;
+  hint?: string;
+}
+
+export function getSdFamilyComponentSlots(
+  family: SdDitArch | SdCheckpointArch | 'api'
+): SdFamilyComponentSlot[] {
+  switch (family) {
+    case 'moss':
+      return [
+        { field: 'vaePath', label: 'VAE · FLUX.2', category: 'vae', required: true },
+        { field: 'llmPath', label: 'LLM 텍스트 인코더 · Qwen3.5', category: 'encoders', required: true },
+        { field: 'tokenizerPath', label: 'Tokenizer (tokenizer.json)', category: 'encoders', required: true },
+        { field: 'llmVisionPath', label: 'LLM 비전 프로젝터 (mmproj)', category: 'encoders', required: false },
+      ];
+    case 'anima_qwen':
+      return [
+        { field: 'vaePath', label: 'VAE · Qwen Image', category: 'vae', required: true },
+        { field: 'llmPath', label: 'LLM 텍스트 인코더 · Qwen', category: 'encoders', required: true },
+      ];
+    case 'z_image':
+      return [
+        { field: 'vaePath', label: 'VAE · FLUX', category: 'vae', required: true },
+        { field: 'llmPath', label: 'LLM 텍스트 인코더 · Qwen3 4B', category: 'encoders', required: true },
+      ];
+    case 'flux':
+      return [
+        { field: 'vaePath', label: 'VAE · ae / flux2_ae', category: 'vae', required: true },
+        { field: 'llmPath', label: 'LLM · FLUX.2/3 Klein (Qwen/Mistral)', category: 'encoders', required: false },
+        { field: 'clipLPath', label: 'CLIP-L · FLUX.1', category: 'encoders', required: false },
+        { field: 't5xxlPath', label: 'T5-XXL · FLUX.1', category: 'encoders', required: false },
+      ];
+    case 'sd3':
+      return [
+        { field: 'vaePath', label: 'VAE (선택)', category: 'vae', required: false },
+        { field: 'clipLPath', label: 'CLIP-L', category: 'encoders', required: false },
+        { field: 'clipGPath', label: 'CLIP-G', category: 'encoders', required: false },
+        { field: 't5xxlPath', label: 'T5-XXL', category: 'encoders', required: false },
+      ];
+    case 'wan':
+      return [
+        { field: 'vaePath', label: 'VAE · Wan', category: 'vae', required: true },
+        { field: 't5xxlPath', label: 'T5-XXL · UMT5', category: 'encoders', required: true },
+        { field: 'clipVisionPath', label: 'CLIP Vision (I2V 선택)', category: 'encoders', required: false },
+      ];
+    case 'other_dit':
+      return [
+        { field: 'vaePath', label: 'VAE', category: 'vae', required: true },
+        { field: 'llmPath', label: 'LLM 텍스트 인코더', category: 'encoders', required: false },
+        { field: 'clipLPath', label: 'CLIP-L', category: 'encoders', required: false },
+        { field: 't5xxlPath', label: 'T5-XXL', category: 'encoders', required: false },
+      ];
+    case 'sdxl':
+    case 'sd15':
+      return [
+        { field: 'vaePath', label: '외부 VAE (선택 · 미지정 시 내장 VAE)', category: 'vae', required: false },
+      ];
+    case 'api':
+    default:
+      return [];
+  }
+}
+
+export function getMissingRequiredSdComponents(model: Partial<SdModelConfig>): {
+  missingVae: boolean;
+  missingTextEncoder: boolean;
+  missingTokenizer: boolean;
+  missingLabels: string[];
+} {
+  const family = detectSdModelFamily(model);
+  if (family === 'api' || family === 'sdxl' || family === 'sd15') {
+    return { missingVae: false, missingTextEncoder: false, missingTokenizer: false, missingLabels: [] };
+  }
+  const hasCheckpointOnly =
+    model.kind !== 'dit' &&
+    Boolean(model.checkpointPath?.trim()) &&
+    !model.diffusionModelPath?.trim();
+  if (hasCheckpointOnly) {
+    return { missingVae: false, missingTextEncoder: false, missingTokenizer: false, missingLabels: [] };
+  }
+
+  const extra = model.extraLoadArgs || '';
+  const hasVae = Boolean(
+    model.vaePath?.trim() ||
+      model.taePath?.trim() ||
+      /--(?:vae|tae|taesd)\b/i.test(extra)
+  );
+  const hasLlm = Boolean(model.llmPath?.trim() || /--llm\b/i.test(extra));
+  const hasClipL = Boolean(model.clipLPath?.trim() || /--clip_l\b/i.test(extra));
+  const hasT5 = Boolean(model.t5xxlPath?.trim() || /--t5xxl\b/i.test(extra));
+  const hasTokenizer = Boolean(model.tokenizerPath?.trim() || /--tokenizer\b/i.test(extra));
+
+  let missingVae = false;
+  let missingTextEncoder = false;
+  let missingTokenizer = false;
+  const missingLabels: string[] = [];
+
+  if (family === 'moss') {
+    missingVae = !hasVae;
+    missingTextEncoder = !hasLlm;
+    missingTokenizer = !hasTokenizer;
+    if (missingVae) missingLabels.push('VAE(--vae)');
+    if (missingTextEncoder) missingLabels.push('LLM 텍스트 인코더(--llm)');
+    if (missingTokenizer) missingLabels.push('Tokenizer(--tokenizer)');
+  } else if (family === 'anima_qwen' || family === 'z_image') {
+    missingVae = !hasVae;
+    missingTextEncoder = !hasLlm;
+    if (missingVae) missingLabels.push('VAE(--vae)');
+    if (missingTextEncoder) missingLabels.push('LLM 텍스트 인코더(--llm)');
+  } else if (family === 'flux') {
+    missingVae = !hasVae;
+    missingTextEncoder = !(hasLlm || (hasClipL && hasT5));
+    if (missingVae) missingLabels.push('VAE(--vae)');
+    if (missingTextEncoder) missingLabels.push('CLIP-L(--clip_l) + T5-XXL(--t5xxl) 또는 LLM(--llm)');
+  } else if (family === 'wan') {
+    missingVae = !hasVae;
+    missingTextEncoder = !hasT5;
+    if (missingVae) missingLabels.push('VAE(--vae)');
+    if (missingTextEncoder) missingLabels.push('T5-XXL / UMT5(--t5xxl)');
+  } else if (family === 'other_dit') {
+    missingVae = !hasVae;
+    if (missingVae) missingLabels.push('VAE(--vae)');
+  }
+
+  return { missingVae, missingTextEncoder, missingTokenizer, missingLabels };
+}
+
 export function detectSdModelFamily(
   model: Partial<SdModelConfig>
 ): SdDitArch | SdCheckpointArch | 'api' {
@@ -565,35 +706,40 @@ export function detectSdModelFamily(
   return 'sdxl';
 }
 
+type SdModelFamilyHintWithVision = {
+  vae: RegExp[];
+  clipL?: RegExp[];
+  clipG?: RegExp[];
+  t5xxl?: RegExp[];
+  llm?: RegExp[];
+  llmVision?: RegExp[];
+  clipVision?: RegExp[];
+  tokenizer?: RegExp[];
+  foreign: RegExp;
+};
+
 const FAMILY_HINTS: Record<
   SdDitArch | SdCheckpointArch,
-  {
-    vae: RegExp[];
-    clipL?: RegExp[];
-    clipG?: RegExp[];
-    t5xxl?: RegExp[];
-    llm?: RegExp[];
-    llmVision?: RegExp[];
-    foreign: RegExp;
-  }
+  SdModelFamilyHintWithVision
 > = {
   moss: {
-    vae: [/moss.*vae/i, /qwen.*vae/i, /ae\.safetensors/i, /flux.*vae/i],
-    llm: [/qwen.*(2\.5|3|7b|3b|4b|1\.5b|vl|instruct)/i, /moss.*llm/i, /qwen.*\.gguf/i],
+    vae: [/flux2.*(ae|vae)/i, /moss.*vae/i, /ae\.safetensors/i, /qwen.*vae/i],
+    llm: [/qwen.*3\.5/i, /qwen.*(9b|4b|7b|3b|vl|instruct)/i, /moss.*llm/i, /qwen.*\.gguf/i],
+    tokenizer: [/tokenizer.*qwen.*3\.5.*\.json$/i, /qwen.*3\.5.*tokenizer.*\.json$/i, /moss.*tokenizer.*\.json$/i, /tokenizer\.json$/i],
     llmVision: [/mmproj.*qwen/i, /qwen.*mmproj/i, /moss.*vision/i],
-    foreign: /\b(flux|t5xxl|sd3|wan|umt5|sd15|sdxl|clip_g|z-?image)\b/i,
+    foreign: /\b(t5xxl|sd3|wan|umt5|sd15|sdxl|clip_g|z-?image)\b/i,
   },
   anima_qwen: {
-    vae: [/qwen.*vae/i, /anima.*vae/i, /wan.*vae/i, /ae\.safetensors/i],
-    llm: [/qwen.*\.gguf/i, /qwen/i],
-    t5xxl: [/t5xxl/i, /umt5/i],
-    foreign: /\b(flux|sd3|sd15|sdxl|clip_g)\b/i,
+    vae: [/qwen.*vae/i, /anima.*vae/i, /wan.*vae/i],
+    llm: [/qwen.*(0\.?6b|2\.5|3|vl|base|instruct)/i, /qwen.*\.(gguf|safetensors)$/i],
+    foreign: /\b(flux|sd3|sd15|sdxl|clip_g|t5xxl)\b/i,
   },
   flux: {
-    vae: [/\bae\b.*\.(safetensors|sft|gguf)/i, /flux.*vae/i, /ae\.safetensors/i],
+    vae: [/flux2?.*(ae|vae)/i, /\bae\b.*\.(safetensors|sft|gguf)$/i],
     clipL: [/clip_?l/i, /clip-l/i],
-    t5xxl: [/t5xxl/i, /t5-v1_1-xxl/i, /t5.*gguf/i],
-    foreign: /\b(sd3|sd15|sdxl|wan|umt5|moss|qwen)\b/i,
+    t5xxl: [/t5xxl/i, /t5-v1_1-xxl/i, /t5.*\.gguf/i],
+    llm: [/qwen.*(3|vl|4b|8b)/i, /mistral/i],
+    foreign: /\b(sd3|sd15|sdxl|wan|umt5|moss)\b/i,
   },
   sd3: {
     vae: [/sd3.*vae/i, /diffusion_pytorch_model.*sd3/i],
@@ -607,11 +753,11 @@ const FAMILY_HINTS: Record<
     t5xxl: [/umt5/i, /t5xxl/i, /wan.*t5/i],
     clipVision: [/clip_vision/i, /wan.*clip/i],
     foreign: /\b(flux|sd3|sd15|sdxl|moss|qwen)\b/i,
-  } as SdModelFamilyHintWithVision,
+  },
   z_image: {
-    vae: [/z-?image.*vae/i, /ae\.safetensors/i, /flux.*vae/i],
-    llm: [/qwen.*3.*4b/i, /qwen.*\.gguf/i],
-    foreign: /\b(flux|sd3|wan|umt5|sd15|sdxl)\b/i,
+    vae: [/z-?image.*vae/i, /\bae\b.*\.(safetensors|sft|gguf)$/i, /flux.*(ae|vae)/i],
+    llm: [/qwen.*3.*4b/i, /qwen.*\.(gguf|safetensors)$/i],
+    foreign: /\b(sd3|wan|umt5|sd15|sdxl)\b/i,
   },
   other_dit: {
     vae: [/vae/i, /ae\.safetensors/i],
@@ -630,26 +776,19 @@ const FAMILY_HINTS: Record<
   },
 };
 
-type SdModelFamilyHintWithVision = {
-  vae: RegExp[];
-  clipL?: RegExp[];
-  clipG?: RegExp[];
-  t5xxl?: RegExp[];
-  llm?: RegExp[];
-  llmVision?: RegExp[];
-  clipVision?: RegExp[];
-  foreign: RegExp;
-};
-
 function findMatchingCandidate(
   files: SdCandidateFile[],
   patterns: RegExp[] | undefined,
-  preferredCategories: string[]
+  preferredCategories: string[],
+  foreign?: RegExp
 ): string {
   if (!patterns || patterns.length === 0 || files.length === 0) return '';
+  const eligible = foreign && foreign.source !== '^$'
+    ? files.filter((f) => !foreign.test(f.name) && !foreign.test(f.path))
+    : files;
   const prioritized = [
-    ...files.filter((f) => !f.category || preferredCategories.includes(f.category)),
-    ...files.filter((f) => f.category && !preferredCategories.includes(f.category)),
+    ...eligible.filter((f) => !f.category || preferredCategories.includes(f.category)),
+    ...eligible.filter((f) => f.category && !preferredCategories.includes(f.category)),
   ];
   for (const re of patterns) {
     const hit = prioritized.find((f) => re.test(f.name) || re.test(f.path));
@@ -658,32 +797,68 @@ function findMatchingCandidate(
   return '';
 }
 
+function findReusableFamilyFieldFromModels(
+  field: SdEncoderVaeField,
+  family: SdDitArch | SdCheckpointArch,
+  currentId: string | undefined,
+  existingModels: SdModelConfig[] | undefined,
+  candidateFiles: SdCandidateFile[]
+): string {
+  if (!existingModels || existingModels.length === 0) return '';
+  const candidateSet = new Set(
+    candidateFiles.map((f) => f.path.replace(/\\/g, '/'))
+  );
+  for (const other of existingModels) {
+    if (currentId && other.id === currentId) continue;
+    if (detectSdModelFamily(other) !== family) continue;
+    const rawVal = (other[field] || '').trim();
+    if (!rawVal) continue;
+    if (candidateFiles.length > 0 && isSdVaultModelPath(rawVal)) {
+      const norm = rawVal.replace(/\\/g, '/');
+      if (!candidateSet.has(norm)) continue;
+    }
+    return rawVal;
+  }
+  return '';
+}
+
 export function autoPairFamilyEncodersAndVae(
   model: Partial<SdModelConfig>,
   candidateFiles: SdCandidateFile[],
-  options?: { replaceExisting?: boolean }
+  options?: { replaceExisting?: boolean; existingModels?: SdModelConfig[] }
 ): Partial<SdModelConfig> {
   if (model.kind === 'api') return model;
   const family = detectSdModelFamily(model);
   if (family === 'api') return model;
-  const hints = FAMILY_HINTS[family] as SdModelFamilyHintWithVision;
+  const hints = FAMILY_HINTS[family];
   const replace = Boolean(options?.replaceExisting);
 
   const next: Partial<SdModelConfig> = { ...model };
   const assignField = (
-    key: 'vaePath' | 'clipLPath' | 'clipGPath' | 't5xxlPath' | 'llmPath' | 'llmVisionPath' | 'clipVisionPath',
+    key: SdEncoderVaeField,
     patterns: RegExp[] | undefined,
     cats: string[]
   ) => {
     const current = (next[key] || '').trim();
-    const isForeign = Boolean(current && hints.foreign.test(current));
-    if (replace || !current || isForeign) {
-      const matched = findMatchingCandidate(candidateFiles, patterns, cats);
-      if (matched) {
-        next[key] = matched;
-      } else if (isForeign || (replace && !patterns)) {
-        next[key] = undefined;
-      }
+    if (current && !replace) {
+      return;
+    }
+    const reused = findReusableFamilyFieldFromModels(
+      key,
+      family,
+      model.id,
+      options?.existingModels,
+      candidateFiles
+    );
+    if (reused) {
+      next[key] = reused;
+      return;
+    }
+    const matched = findMatchingCandidate(candidateFiles, patterns, cats, hints.foreign);
+    if (matched) {
+      next[key] = matched;
+    } else if (replace && !patterns) {
+      next[key] = undefined;
     }
   };
 
@@ -692,64 +867,187 @@ export function autoPairFamilyEncodersAndVae(
   assignField('clipGPath', hints.clipG, ['encoders']);
   assignField('t5xxlPath', hints.t5xxl, ['encoders']);
   assignField('llmPath', hints.llm, ['encoders']);
+  assignField('tokenizerPath', hints.tokenizer, ['encoders']);
   assignField('llmVisionPath', hints.llmVision, ['encoders']);
   assignField('clipVisionPath', hints.clipVision, ['encoders']);
 
   return next;
 }
 
-export function applyModelSwitchCleanSet(
-  targetModel: SdModelConfig,
-  candidateFiles: SdCandidateFile[]
-): SdModelConfig {
-  if (targetModel.kind === 'api') {
-    return {
-      ...targetModel,
-      tags: dedupeSdTags(targetModel.tags || []),
-    };
+const AUTO_MANAGED_TAG_KEYS = new Set<string>([
+  'downloaded',
+  'cloud',
+  'cpu',
+  'gpu',
+  'npu',
+  'dit',
+  'checkpoint',
+  'api',
+  'moss-image',
+  'anima-qwen',
+  'qwen-image',
+  'anima',
+  'flux',
+  'sd3',
+  'wan',
+  'z-image',
+  'sdxl',
+  'sd15',
+  'custom-dit',
+  'gguf',
+  'safetensors',
+  'safetensor',
+  'ckpt',
+]);
+
+function resolveSdModelFamilyDisplayTag(model: Partial<SdModelConfig>): string {
+  const family = detectSdModelFamily(model);
+  if (family === 'api') return '';
+  if (family === 'moss') return 'moss-image';
+  if (family === 'anima_qwen') {
+    const hay = `${model.name || ''} ${model.diffusionModelPath || ''}`.toLowerCase();
+    return /\banima\b/i.test(hay) ? 'anima' : 'qwen-image';
   }
-  const family = detectSdModelFamily(targetModel);
-  if (family === 'api') return targetModel;
-  const hints = FAMILY_HINTS[family] as SdModelFamilyHintWithVision;
+  if (family === 'flux') return 'flux';
+  if (family === 'sd3') return 'sd3';
+  if (family === 'wan') return 'wan';
+  if (family === 'z_image') return 'z-image';
+  if (family === 'sdxl') return 'sdxl';
+  if (family === 'sd15') return 'sd15';
+  return '';
+}
 
-  // Clear encoder/VAE slots belonging to a different architecture family before auto-pairing.
-  const cleaned: SdModelConfig = { ...targetModel };
-  const encoderKeys = [
-    'vaePath',
-    'clipLPath',
-    'clipGPath',
-    't5xxlPath',
-    'llmPath',
-    'llmVisionPath',
-    'clipVisionPath',
-  ] as const;
+function resolveSdModelAcceleratorTag(
+  model: Partial<SdModelConfig>,
+  activeSdBackend?: string
+): { runtimeTag: 'gpu' | 'cpu' | 'npu'; displayTag: 'GPU' | 'CPU' | 'NPU' } {
+  const backendRaw = (model.backend || '').trim().toLowerCase();
+  const devicesRaw = (model.devices || '').trim().toLowerCase();
+  const combined = `${backendRaw} ${devicesRaw}`.trim();
 
-  for (const key of encoderKeys) {
-    const val = (cleaned[key] || '').trim();
-    if (val && hints.foreign.test(val)) {
-      cleaned[key] = undefined;
+  if (backendRaw === 'npu' || /\b(npu|qnn|hexagon|nnapi)\b/i.test(combined)) {
+    return { runtimeTag: 'npu', displayTag: 'NPU' };
+  }
+  if (backendRaw === 'cpu' || /\bcpu\b/i.test(combined)) {
+    return { runtimeTag: 'cpu', displayTag: 'CPU' };
+  }
+  if (
+    backendRaw === 'vulkan' ||
+    backendRaw === 'cuda' ||
+    backendRaw === 'opencl' ||
+    /\b(cuda|vulkan|gpu|opencl|metal|rocm)\b/i.test(combined)
+  ) {
+    return { runtimeTag: 'gpu', displayTag: 'GPU' };
+  }
+
+  const active = (activeSdBackend || '').trim().toLowerCase();
+  if (active) {
+    if (/\bnpu\b/i.test(active)) return { runtimeTag: 'npu', displayTag: 'NPU' };
+    if (/\bcpu\b/i.test(active) && !/vulkan|gpu|cuda/i.test(active)) {
+      return { runtimeTag: 'cpu', displayTag: 'CPU' };
     }
   }
+  return { runtimeTag: 'gpu', displayTag: 'GPU' };
+}
 
-  const paired = autoPairFamilyEncodersAndVae(cleaned, candidateFiles, {
-    replaceExisting: false,
+export function classifyAndTagSdModel(
+  model: SdModelConfig,
+  options?: { activeSdBackend?: string }
+): SdModelConfig {
+  const isApi = model.kind === 'api';
+  const isDit =
+    !isApi &&
+    isDitModelCandidate({
+      kind: model.kind,
+      name: model.name,
+      diffusionModelPath: model.diffusionModelPath,
+      checkpointPath: model.checkpointPath,
+      tags: model.tags,
+    });
+  const kind: SdModelKind = isApi ? 'api' : isDit ? 'dit' : 'checkpoint';
+  const weightType = model.weightType?.trim()
+    ? normalizeSdWeightType(model.weightType)
+    : kind === 'dit'
+      ? 'q4_0'
+      : 'default';
+
+  const familyTag = resolveSdModelFamilyDisplayTag({ ...model, kind });
+  const kindTag = kind === 'dit' ? 'DiT' : kind === 'api' ? 'API' : 'Checkpoint';
+  const storageTag = isApi ? 'Cloud' : 'downloaded';
+  const accel = isApi
+    ? null
+    : resolveSdModelAcceleratorTag(model, options?.activeSdBackend);
+
+  const primaryPath = (model.diffusionModelPath || model.checkpointPath || '').trim().toLowerCase();
+  const formatTag = isApi
+    ? ''
+    : primaryPath.endsWith('.gguf')
+      ? 'gguf'
+      : /\.(safetensors|sft)$/i.test(primaryPath)
+        ? 'safetensors'
+        : primaryPath.endsWith('.ckpt')
+          ? 'ckpt'
+          : '';
+  const weightTag = !isApi && weightType && weightType !== 'default' ? weightType : '';
+
+  const preservedUserTags = (model.tags || []).filter((t) => {
+    const key = t.trim().toLowerCase();
+    return Boolean(key) && !AUTO_MANAGED_TAG_KEYS.has(key);
   });
+
+  const autoTags = [
+    familyTag,
+    kindTag,
+    storageTag,
+    accel?.displayTag || '',
+    weightTag,
+    formatTag,
+    ...preservedUserTags,
+  ];
+  const tags = dedupeSdTags(autoTags);
+
+  const runtimeTags: SdModelRuntimeTag[] = isApi
+    ? ['cloud']
+    : ['downloaded', ...(accel ? [accel.runtimeTag] : [])];
+
   return {
-    ...cleaned,
-    ...paired,
-    tags: dedupeSdTags(paired.tags || cleaned.tags || []),
+    ...model,
+    kind,
+    weightType,
+    tags,
+    runtimeTags,
+    downloaded: !isApi,
   };
 }
 
+export function getSdModelDisplayBadges(
+  model: SdModelConfig,
+  options?: { activeSdBackend?: string }
+): string[] {
+  return classifyAndTagSdModel(model, options).tags;
+}
+
+export function applyModelSwitchCleanSet(
+  targetModel: SdModelConfig,
+  candidateFiles: SdCandidateFile[],
+  existingModels?: SdModelConfig[]
+): SdModelConfig {
+  if (targetModel.kind === 'api') {
+    return classifyAndTagSdModel(targetModel);
+  }
+  const paired = autoPairFamilyEncodersAndVae(targetModel, candidateFiles, {
+    replaceExisting: false,
+    existingModels,
+  });
+  return classifyAndTagSdModel({
+    ...targetModel,
+    ...paired,
+  });
+}
+
 export function resolveSdStudioSettings(raw?: Partial<SdStudioSettings>): SdStudioSettings {
-    const models: SdModelConfig[] = Array.isArray(raw?.models)
-    ? raw!.models.map((m) => ({
-        ...m,
-        tags: dedupeSdTags(Array.isArray(m.tags) ? m.tags : []),
-        runtimeTags: Array.isArray(m.runtimeTags)
-          ? m.runtimeTags
-          : (['downloaded'] as SdModelRuntimeTag[]),
-      }))
+  const models: SdModelConfig[] = Array.isArray(raw?.models)
+    ? raw!.models.map((m) => classifyAndTagSdModel(m))
     : [];
   const apiBodyTemplatePresets =
     Array.isArray(raw?.apiBodyTemplatePresets) && raw!.apiBodyTemplatePresets.length > 0
@@ -877,7 +1175,7 @@ export function createSdModelConfig(
         ? (['cloud'] as SdModelConfig['runtimeTags'])
         : ([] as SdModelConfig['runtimeTags']);
 
-  return {
+  return classifyAndTagSdModel({
     ...input,
     id:
       input.id?.trim() ||
@@ -901,7 +1199,7 @@ export function createSdModelConfig(
     keepVaeOnCpu: input.keepVaeOnCpu || 'default',
     diffusionFlashAttn: input.diffusionFlashAttn || 'default',
     vaeTilingDefault: input.vaeTilingDefault || 'default',
-  };
+  });
 }
 
 export function resolveSharedSdFilePath(

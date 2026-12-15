@@ -248,6 +248,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String sdLoadedModel = "";
     private volatile String sdLoadedSignature = "";
     private volatile String sdActiveBackend = "";
+    private volatile String sdLoadedComponentsSummary = "";
     private final Deque<String> sdLogRing = new ArrayDeque<>();
     private volatile String localSdApiToken = "";
 
@@ -1516,6 +1517,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("hasAllFilesAccess", hasAllFilesAccess());
                     ret.put("llamaLogTail", getLlamaLogTail());
                     ret.put("sdLogTail", getSdLogTail());
+                    ret.put("sdLoadedComponents", sdAlive ? sdLoadedComponentsSummary : "");
                 } else {
                     File sdBinLight = getNativeBinary("libsd_server.so");
                     File sdCliBinLight = getNativeBinary("libsd_cli.so");
@@ -1528,6 +1530,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("hasAllFilesAccess", true);
                     ret.put("llamaLogTail", "");
                     ret.put("sdLogTail", "");
+                    ret.put("sdLoadedComponents", sdAlive ? sdLoadedComponentsSummary : "");
                 }
                 ret.put("sdRunning", sdAlive);
                 ret.put("sdLoadedModel", sdAlive ? sdLoadedModel : "");
@@ -4023,6 +4026,31 @@ public class KoraOnDevicePlugin extends Plugin {
         });
     }
 
+    private String resolveSdFileInRoot(File rootDir, String trimmed, String preferredSubDir) {
+        if (rootDir == null || !rootDir.isDirectory()) return null;
+        String[] subDirs = new String[] {
+            preferredSubDir,
+            "encoders",
+            "text_encoders",
+            "tokenizers",
+            "vae",
+            "checkpoints",
+            "diffusion_models"
+        };
+        for (String sub : subDirs) {
+            if (sub == null || sub.isEmpty()) continue;
+            File inSub = new File(new File(rootDir, sub), trimmed);
+            if (inSub.isFile() && inSub.canRead()) {
+                return inSub.getAbsolutePath();
+            }
+        }
+        File inRoot = new File(rootDir, trimmed);
+        if (inRoot.isFile() && inRoot.canRead()) {
+            return inRoot.getAbsolutePath();
+        }
+        return null;
+    }
+
     private String resolveSdInputPath(String rawPath, File sdVaultRoot, String subDir, String modelDir) {
         String trimmed = safeTrimStr(rawPath);
         if (trimmed.isEmpty()) return "";
@@ -4040,27 +4068,17 @@ public class KoraOnDevicePlugin extends Plugin {
         if (trimmed.startsWith("/")) {
             return null;
         }
-        if (sdVaultRoot != null) {
-            File inSub = new File(new File(sdVaultRoot, subDir), trimmed);
-            if (inSub.isFile() && inSub.canRead()) {
-                return inSub.getAbsolutePath();
-            }
-            File inRoot = new File(sdVaultRoot, trimmed);
-            if (inRoot.isFile() && inRoot.canRead()) {
-                return inRoot.getAbsolutePath();
-            }
+        String fromVault = resolveSdFileInRoot(sdVaultRoot, trimmed, subDir);
+        if (fromVault != null) {
+            return fromVault;
         }
         if (modelDir != null && !modelDir.isEmpty()) {
-            File inDirSub = new File(new File(modelDir, subDir), trimmed);
-            if (inDirSub.isFile() && inDirSub.canRead()) {
-                return inDirSub.getAbsolutePath();
-            }
-            File inDir = new File(modelDir, trimmed);
-            if (inDir.isFile() && inDir.canRead()) {
-                return inDir.getAbsolutePath();
+            String fromModelDir = resolveSdFileInRoot(new File(modelDir), trimmed, subDir);
+            if (fromModelDir != null) {
+                return fromModelDir;
             }
         }
-        return trimmed;
+        return null;
     }
 
     @PluginMethod
@@ -4536,15 +4554,29 @@ public class KoraOnDevicePlugin extends Plugin {
         cmd.add("--threads");
         cmd.add(String.valueOf(Math.max(1, threads)));
 
+        final boolean isHeavyDitOrLlm = !diffusionModelPath.isEmpty() || !llmPath.isEmpty() || !t5xxlPath.isEmpty();
+        final boolean hasTextEncoderFlag = !llmPath.isEmpty() || !t5xxlPath.isEmpty();
+        List<String> compParts = new ArrayList<>();
+        if (!checkpointPath.isEmpty()) compParts.add("model=" + new File(checkpointPath).getName());
+        if (!diffusionModelPath.isEmpty()) compParts.add("diffusion_model=" + new File(diffusionModelPath).getName());
+        if (!llmPath.isEmpty()) compParts.add("llm=" + new File(llmPath).getName());
+        if (!clipLPath.isEmpty()) compParts.add("clip_l=" + new File(clipLPath).getName());
+        if (!clipGPath.isEmpty()) compParts.add("clip_g=" + new File(clipGPath).getName());
+        if (!t5xxlPath.isEmpty()) compParts.add("t5xxl=" + new File(t5xxlPath).getName());
+        if (!tokenizerPath.isEmpty()) compParts.add("tokenizer=" + new File(tokenizerPath).getName());
+        if (!vaePath.isEmpty()) compParts.add("vae=" + new File(vaePath).getName());
+        if (!taePath.isEmpty()) compParts.add("tae=" + new File(taePath).getName());
+        sdLoadedComponentsSummary = String.join(", ", compParts);
+
         if ("on".equalsIgnoreCase(flashAttn)) cmd.add("--fa");
         if ("on".equalsIgnoreCase(diffusionFlashAttn)) cmd.add("--diffusion-fa");
-        if ("on".equalsIgnoreCase(mmapMode) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(mmapMode))) {
+        if ("on".equalsIgnoreCase(mmapMode) || ((forceSafeMobileOffload || isHeavyDitOrLlm) && !"off".equalsIgnoreCase(mmapMode))) {
             cmd.add("--mmap");
         }
-        if ("on".equalsIgnoreCase(offloadParamsToCpu) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(offloadParamsToCpu))) {
+        if ("on".equalsIgnoreCase(offloadParamsToCpu) || ((forceSafeMobileOffload || isHeavyDitOrLlm) && !"off".equalsIgnoreCase(offloadParamsToCpu))) {
             cmd.add("--offload-to-cpu");
         }
-        if ("on".equalsIgnoreCase(keepClipOnCpu) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(keepClipOnCpu))) {
+        if ("on".equalsIgnoreCase(keepClipOnCpu) || ((forceSafeMobileOffload || hasTextEncoderFlag) && !"off".equalsIgnoreCase(keepClipOnCpu))) {
             cmd.add("--clip-on-cpu");
         }
         if ("on".equalsIgnoreCase(keepControlNetOnCpu)) {
@@ -4553,7 +4585,7 @@ public class KoraOnDevicePlugin extends Plugin {
         if ("on".equalsIgnoreCase(keepVaeOnCpu) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(keepVaeOnCpu))) {
             cmd.add("--vae-on-cpu");
         }
-        if ("on".equalsIgnoreCase(vaeTiling) || (forceSafeMobileOffload && !"off".equalsIgnoreCase(vaeTiling))) {
+        if ("on".equalsIgnoreCase(vaeTiling) || ((forceSafeMobileOffload || isHeavyDitOrLlm) && !"off".equalsIgnoreCase(vaeTiling))) {
             cmd.add("--vae-tiling");
         }
         if (!extraArgs.isEmpty() && !extraArgs.startsWith("{")) {
@@ -4598,6 +4630,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 sdLoadedModel = "";
                 sdLoadedSignature = "";
                 sdActiveBackend = "";
+                sdLoadedComponentsSummary = "";
                 return "내장 sd-server 종료 (exit " + proc.exitValue() + ", 포트 " + port + "): "
                     + (tail.isEmpty() ? "(출력 로그 없음)" : tail);
             }
@@ -4632,6 +4665,7 @@ public class KoraOnDevicePlugin extends Plugin {
         sdLoadedModel = "";
         sdLoadedSignature = "";
         sdActiveBackend = "";
+        sdLoadedComponentsSummary = "";
         synchronized (sdLogRing) {
             sdLogRing.clear();
         }
@@ -4669,20 +4703,40 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
         synchronized (sdLogRing) {
-            if (sdLogRing.size() >= 30) sdLogRing.removeFirst();
+            if (sdLogRing.size() >= 80) sdLogRing.removeFirst();
             sdLogRing.addLast(line);
         }
     }
 
     private String getSdLogTail() {
         synchronized (sdLogRing) {
-            StringBuilder sb = new StringBuilder();
+            StringBuilder errSb = new StringBuilder();
+            StringBuilder tailSb = new StringBuilder();
             for (String s : sdLogRing) {
-                if (sb.length() > 0) sb.append(" | ");
-                sb.append(s);
+                if (s == null || s.isEmpty()) continue;
+                String lower = s.toLowerCase(Locale.ROOT);
+                if (lower.contains("[error]") || lower.contains("error") || lower.contains("failed")) {
+                    if (errSb.length() > 0) errSb.append(" | ");
+                    errSb.append(s);
+                }
+                if (tailSb.length() > 0) tailSb.append(" | ");
+                tailSb.append(s);
             }
-            String full = sb.toString();
-            return full.length() > 900 ? full.substring(full.length() - 900) : full;
+            String tailStr = tailSb.toString();
+            if (tailStr.length() > 1200) {
+                tailStr = tailStr.substring(tailStr.length() - 1200);
+            }
+            String errStr = errSb.toString();
+            if (!errStr.isEmpty()) {
+                if (errStr.length() > 700) {
+                    errStr = errStr.substring(errStr.length() - 700);
+                }
+                if (!tailStr.contains(errStr)) {
+                    String combined = errStr + " || " + tailStr;
+                    return combined.length() > 1800 ? combined.substring(combined.length() - 1800) : combined;
+                }
+            }
+            return tailStr;
         }
     }
 

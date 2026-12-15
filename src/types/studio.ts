@@ -137,7 +137,7 @@ export interface ActiveLoraItem {
 }
 
 export type SdTriState = 'default' | 'on' | 'off';
-export type SdModelRuntimeTag = 'downloaded' | 'cpu' | 'npu' | 'cloud';
+export type SdModelRuntimeTag = 'downloaded' | 'gpu' | 'cpu' | 'npu' | 'cloud';
 export type SdModelKind = 'checkpoint' | 'dit' | 'api';
 export type SdDitArch =
   | 'moss'
