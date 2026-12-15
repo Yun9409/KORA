@@ -368,6 +368,45 @@ jobs:
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
           echo "Latest stable-diffusion.cpp HEAD: $(git -C /tmp/native-build/sdcpp log -1 --oneline)"
+          # Patch sd-server main.cpp with unbuffered stdio + fatal signal crash logger so Android ProcessBuilder gets every log immediately
+          python3 - << 'PY_SD_PATCH'
+          from pathlib import Path
+          srv = Path("/tmp/native-build/sdcpp/examples/server/main.cpp")
+          if srv.is_file():
+              src = srv.read_text(encoding="utf-8")
+              sig = "int main(int argc, const char** argv) {"
+              if "kora_sd_crash_signal_handler" not in src and sig in src:
+                  hdr = (
+                      "#ifndef _WIN32\n"
+                      "#include <cstdio>\n"
+                      "#include <signal.h>\n"
+                      "#include <unistd.h>\n"
+                      "static void kora_sd_crash_signal_handler(int sig) {\n"
+                      "    const char* msg = \"[KORA-CRASH] sd-server fatal signal\\n\";\n"
+                      "    if (sig == SIGSEGV) msg = \"[KORA-CRASH] sd-server SIGSEGV (11)\\n\";\n"
+                      "    else if (sig == SIGBUS) msg = \"[KORA-CRASH] sd-server SIGBUS (7)\\n\";\n"
+                      "    else if (sig == SIGABRT) msg = \"[KORA-CRASH] sd-server SIGABRT (6)\\n\";\n"
+                      "    else if (sig == SIGILL) msg = \"[KORA-CRASH] sd-server SIGILL (4)\\n\";\n"
+                      "    (void)write(STDERR_FILENO, msg, __builtin_strlen(msg));\n"
+                      "    _exit(128 + sig);\n"
+                      "}\n"
+                      "#endif\n"
+                  )
+                  hook = (
+                      "int main(int argc, const char** argv) {\n"
+                      "#ifndef _WIN32\n"
+                      "    setvbuf(stdout, nullptr, _IONBF, 0);\n"
+                      "    setvbuf(stderr, nullptr, _IONBF, 0);\n"
+                      "    signal(SIGSEGV, kora_sd_crash_signal_handler);\n"
+                      "    signal(SIGBUS, kora_sd_crash_signal_handler);\n"
+                      "    signal(SIGABRT, kora_sd_crash_signal_handler);\n"
+                      "    signal(SIGILL, kora_sd_crash_signal_handler);\n"
+                      "#endif\n"
+                  )
+                  src = hdr + src.replace(sig, hook, 1)
+                  srv.write_text(src, encoding="utf-8")
+                  print(f"Patched {srv} with unbuffered stdio + crash signal logger")
+          PY_SD_PATCH
           {
             echo "SDCPP_SHA=$(git -C /tmp/native-build/sdcpp rev-parse HEAD)"
             echo "SDCPP_SHORT=$(git -C /tmp/native-build/sdcpp rev-parse --short HEAD)"
@@ -383,75 +422,46 @@ jobs:
           VK_INC_DIR="/tmp/vk-sdk/include"
           SPIRV_DIR="/tmp/vk-sdk/share/cmake/SPIRV-Headers"
           echo "sd.cpp Host glslc: ${GLSLC_BIN:-NOT_FOUND} | NDK Vulkan lib: $VK_NDK_LIB"
-
-          configure_sdcpp() {
-            local vk_flag="$1"
-            rm -rf /tmp/native-build/sdcpp/build
-            if [ "$vk_flag" = "ON" ]; then
-              cmake -S /tmp/native-build/sdcpp -B /tmp/native-build/sdcpp/build -G Ninja \
-                -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-                -DANDROID_ABI=arm64-v8a \
-                -DANDROID_PLATFORM=android-28 \
-                -DANDROID_STL=c++_static \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
-                -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
-                -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
-                -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
-                -DBUILD_SHARED_LIBS=OFF \
-                -DSD_BUILD_SHARED_LIBS=OFF \
-                -DSD_BUILD_SHARED_GGML_LIB=OFF \
-                -DGGML_STATIC=ON \
-                -DGGML_OPENMP=OFF \
-                -DGGML_NATIVE=OFF \
-                -DSD_OPENSSL=OFF \
-                -DSD_WEBP=OFF \
-                -DSD_WEBM=OFF \
-                -DSD_BUILD_EXAMPLES=ON \
-                -DSD_SERVER_BUILD_FRONTEND=OFF \
-                -DSD_VULKAN=ON \
-                -DGGML_VULKAN=ON \
-                -DGGML_VULKAN_COOPMAT=OFF \
-                -DGGML_VULKAN_COOPMAT2=OFF \
-                -DVulkan_GLSLC_EXECUTABLE="$GLSLC_BIN" \
-                -DVulkan_LIBRARY="$VK_NDK_LIB" \
-                -DVulkan_INCLUDE_DIR="$VK_INC_DIR" \
-                -DSPIRV-Headers_DIR="$SPIRV_DIR" \
-                -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-toolchain.cmake
-            else
-              cmake -S /tmp/native-build/sdcpp -B /tmp/native-build/sdcpp/build -G Ninja \
-                -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-                -DANDROID_ABI=arm64-v8a \
-                -DANDROID_PLATFORM=android-28 \
-                -DANDROID_STL=c++_static \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
-                -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
-                -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
-                -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
-                -DBUILD_SHARED_LIBS=OFF \
-                -DSD_BUILD_SHARED_LIBS=OFF \
-                -DSD_BUILD_SHARED_GGML_LIB=OFF \
-                -DGGML_STATIC=ON \
-                -DGGML_OPENMP=OFF \
-                -DGGML_NATIVE=OFF \
-                -DSD_OPENSSL=OFF \
-                -DSD_WEBP=OFF \
-                -DSD_WEBM=OFF \
-                -DSD_BUILD_EXAMPLES=ON \
-                -DSD_SERVER_BUILD_FRONTEND=OFF \
-                -DSD_VULKAN=OFF \
-                -DGGML_VULKAN=OFF
-            fi
-          }
-
-          if [ -n "$GLSLC_BIN" ] && [ -f "$VK_NDK_LIB" ] && configure_sdcpp ON && cmake --build /tmp/native-build/sdcpp/build --target sd-server sd-cli -j"$(nproc)"; then
-            echo "Static 16KB Vulkan GPU + CPU sd-server & sd-cli build SUCCEEDED!"
-          else
-            echo "WARNING: Vulkan sd-server/sd-cli configure/build failed; retrying CPU-only static build..."
-            configure_sdcpp OFF
-            cmake --build /tmp/native-build/sdcpp/build --target sd-server sd-cli -j"$(nproc)"
+          if [ -z "$GLSLC_BIN" ] || [ ! -f "$VK_NDK_LIB" ]; then
+            echo "ERROR: glslc ($GLSLC_BIN) or NDK libvulkan.so ($VK_NDK_LIB) missing for Vulkan build"
+            exit 1
           fi
+
+          rm -rf /tmp/native-build/sdcpp/build
+          cmake -S /tmp/native-build/sdcpp -B /tmp/native-build/sdcpp/build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+            -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DSD_BUILD_SHARED_LIBS=OFF \
+            -DSD_BUILD_SHARED_GGML_LIB=OFF \
+            -DSD_USE_UPSTREAM_GGML=OFF \
+            -DGGML_STATIC=ON \
+            -DGGML_BACKEND_DL=OFF \
+            -DGGML_OPENMP=OFF \
+            -DGGML_NATIVE=OFF \
+            -DSD_OPENSSL=OFF \
+            -DSD_WEBP=OFF \
+            -DSD_WEBM=OFF \
+            -DSD_BUILD_EXAMPLES=ON \
+            -DSD_SERVER_BUILD_FRONTEND=OFF \
+            -DSD_VULKAN=ON \
+            -DGGML_VULKAN=ON \
+            -DGGML_VULKAN_COOPMAT=OFF \
+            -DGGML_VULKAN_COOPMAT2=OFF \
+            -DVulkan_GLSLC_EXECUTABLE="$GLSLC_BIN" \
+            -DVulkan_LIBRARY="$VK_NDK_LIB" \
+            -DVulkan_INCLUDE_DIR="$VK_INC_DIR" \
+            -DSPIRV-Headers_DIR="$SPIRV_DIR" \
+            -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-toolchain.cmake
+          cmake --build /tmp/native-build/sdcpp/build --target sd-server sd-cli -j"$(nproc)"
+          echo "Static 16KB Vulkan GPU + CPU sd-server & sd-cli build SUCCEEDED!"
 
           SD_BIN=$(find /tmp/native-build/sdcpp/build/bin -maxdepth 2 -type f -name "sd-server" | head -n 1 || true)
           if [ -z "$SD_BIN" ] || [ ! -f "$SD_BIN" ]; then
@@ -477,6 +487,7 @@ jobs:
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so | grep NEEDED || true
           readelf -l android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so | grep -E "LOAD|GNU_RELRO" || true
           ls -lh android/app/src/main/jniLibs/arm64-v8a/libsd_server.so android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep -q "libvulkan.so"
           if readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep -qE "libc\+\+_shared\.so|libOpenCL\.so"; then
             echo "ERROR: libsd_server.so unexpectedly depends on libc++_shared.so or libOpenCL.so"
             exit 1

@@ -11,7 +11,6 @@ import type {
 } from '../types/studio';
 import {
   autoPairFamilyEncodersAndVae,
-  buildActiveSdPayloadExtensions,
   detectSdModelFamily,
   getEffectiveActiveSdLoras,
   getMissingRequiredSdComponents,
@@ -942,8 +941,7 @@ async function generateViaSdApi(
   params: GenerateImageParams,
   backendTag: ImageBackendMode,
   token?: string,
-  extraHeaders?: Record<string, string>,
-  options?: { isSdCppServer?: boolean }
+  extraHeaders?: Record<string, string>
 ): Promise<GenerateImageResult> {
   const clean = normalizeUrl(baseOrFullUrl) || 'http://127.0.0.1:7860';
   const isImg2Img = Boolean(params.initImageDataUrl);
@@ -960,11 +958,6 @@ async function generateViaSdApi(
   const sdStudio = backendTag === 'sd' ? resolveSdStudioSettings(settings.sdStudio) : null;
   const showPreview = backendTag === 'sd' ? (sdStudio?.showDiffusionProcess ?? true) : true;
 
-  const isSdCpp =
-    backendTag === 'sd'
-      ? (options?.isSdCppServer ?? (await detectIsSdCppServer(rootUrl, token, extraHeaders)))
-      : false;
-
   const basePrompt =
     backendTag === 'sd' && settings.imgPromptPrefix?.trim()
       ? combineImagePrompt(settings.imgPromptPrefix.trim(), params.prompt)
@@ -972,7 +965,7 @@ async function generateViaSdApi(
   const effectiveLoras =
     backendTag === 'sd' ? getEffectiveActiveSdLoras(settings) : settings.activeLoras;
   const promptWithLoras =
-    (params.promptOnly && backendTag !== 'sd') || isSdCpp
+    params.promptOnly && backendTag !== 'sd'
       ? basePrompt
       : appendActiveLorasToPrompt(basePrompt, effectiveLoras);
   const samplerName = mapSamplerForBackend(settings.imgSampler, backendTag);
@@ -983,7 +976,7 @@ async function generateViaSdApi(
       backendTag === 'forge'
         ? 'Forge Neo에 프롬프트 전송 중...'
         : backendTag === 'sd'
-          ? '로컬 이미지 (SD)에 프롬프트 전송 중...'
+          ? '원격 SD API에 프롬프트 전송 중...'
           : 'SD API 요청 전송 중...',
   });
 
@@ -1023,53 +1016,11 @@ async function generateViaSdApi(
             : {}),
         };
 
-  if (backendTag === 'sd') {
-    const sdExt = buildActiveSdPayloadExtensions(settings, {
-      controlNetImageDataUrl: params.sdControlNetImageDataUrl,
-      ipAdapterImageDataUrl: params.sdIpAdapterImageDataUrl,
-    });
-    for (const [k, v] of Object.entries(sdExt.topLevel)) {
-      if (v !== null && v !== undefined && v !== '' && v !== 'default') {
-        payload[k] = v;
-      }
-    }
-    const cleanOverrides: Record<string, unknown> = {};
-    if ((settings.sdModelName || '').trim()) {
-      cleanOverrides.sd_model_checkpoint = (settings.sdModelName || '').trim();
-    }
-    for (const [k, v] of Object.entries(sdExt.overrideSettings)) {
-      if (v !== null && v !== undefined && v !== '' && v !== 'default') {
-        cleanOverrides[k] = v;
-      }
-    }
-    if (Object.keys(cleanOverrides).length > 0) {
-      payload.override_settings = cleanOverrides;
-      payload.override_settings_restore_afterwards = false;
-    }
-    if (sdExt.sdcppExt) {
-      payload.sdcpp = sdExt.sdcppExt;
-    }
-    if (isSdCpp) {
-      if (typeof cleanOverrides.CLIP_stop_at_last_layers === 'number') {
-        payload.clip_skip = cleanOverrides.CLIP_stop_at_last_layers;
-      }
-      const activeStructuredLoras = (effectiveLoras || []).filter(
-        (l) => l.enabled !== false && Number.isFinite(l.weight) && l.weight !== 0
-      );
-      if (activeStructuredLoras.length > 0) {
-        payload.lora = await buildSdCppLoraPayloadList(
-          rootUrl,
-          activeStructuredLoras,
-          token,
-          extraHeaders
-        );
-      }
-    }
-    for (const [k, v] of Object.entries(payload)) {
-      if (v === null || v === undefined || v === 'default') {
-        delete payload[k];
-      }
-    }
+  if (backendTag === 'sd' && (settings.sdModelName || '').trim()) {
+    payload.override_settings = {
+      sd_model_checkpoint: (settings.sdModelName || '').trim(),
+    };
+    payload.override_settings_restore_afterwards = false;
   } else if (!params.promptOnly && backendTag === 'forge' && settings.forgeModelName.trim()) {
     payload.override_settings = {
       sd_model_checkpoint: settings.forgeModelName.trim(),
@@ -1207,39 +1158,15 @@ async function generateViaSdApi(
 
   let res: { isBinary: boolean; contentType: string; data?: unknown; bytes?: Uint8Array };
   try {
-    try {
-      res = await resolveRemoteOrJsonCall({
-        targetUrl,
-        method: 'POST',
-        token,
-        extraHeaders,
-        payload,
-        timeoutMs: 0,
-        signal: params.signal,
-      });
-    } catch (postErr) {
-      const errMsg = postErr instanceof Error ? postErr.message : String(postErr);
-      if (
-        backendTag === 'sd' &&
-        payload.sdcpp &&
-        !params.signal?.aborted &&
-        /HTTP (400|422)\b/i.test(errMsg)
-      ) {
-        const compatPayload = { ...payload };
-        delete compatPayload.sdcpp;
-        res = await resolveRemoteOrJsonCall({
-          targetUrl,
-          method: 'POST',
-          token,
-          extraHeaders,
-          payload: compatPayload,
-          timeoutMs: 0,
-          signal: params.signal,
-        });
-      } else {
-        throw postErr;
-      }
-    }
+    res = await resolveRemoteOrJsonCall({
+      targetUrl,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload,
+      timeoutMs: 0,
+      signal: params.signal,
+    });
   } finally {
     pollStopped = true;
     if (progressInterval !== null) {
@@ -1277,7 +1204,7 @@ async function generateViaSdApi(
     backendTag === 'custom_api'
       ? settings.customImageApiModel.trim() || settings.forgeModelName.trim() || 'Custom SD API'
       : backendTag === 'sd'
-        ? selectedSdConfig?.name || settings.sdModelName.trim() || '로컬 이미지 (SD)'
+        ? selectedSdConfig?.name || settings.sdModelName.trim() || '원격 SD API'
         : settings.forgeModelName.trim() || 'SD WebUI / Forge (현재 모델)';
   return {
     dataUrl: ensureDataUrl(firstImg, mime),
@@ -2867,7 +2794,120 @@ export function isDirectImageGenTriggerCommand(input: string): boolean {
   return DIRECT_GEN_CMD_EXACT_RE.test(trimmed) || DIRECT_GEN_CMD_ALT_RE.test(trimmed);
 }
 
-const sdCppCapCache = new Map<string, boolean>();
+const SDCPP_SUPPORTED_SAMPLERS = new Set<string>([
+  'euler',
+  'euler_a',
+  'heun',
+  'dpm2',
+  'dpm++2s_a',
+  'dpm++2m',
+  'dpm++2mv2',
+  'ipndm',
+  'ipndm_v',
+  'lcm',
+  'ddim_trailing',
+  'tcd',
+  'res_multistep',
+  'res_2s',
+  'er_sde',
+  'euler_cfg_pp',
+  'euler_a_cfg_pp',
+  'euler_ge',
+  'dpm++2m_sde',
+  'dpm++2m_sde_bt',
+  'lms',
+]);
+
+const SDCPP_SUPPORTED_SCHEDULERS = new Set<string>([
+  'discrete',
+  'normal',
+  'karras',
+  'exponential',
+  'ays',
+  'gits',
+  'sgm_uniform',
+  'simple',
+  'smoothstep',
+  'kl_optimal',
+  'lcm',
+  'bong_tangent',
+  'ltx2',
+  'logit_normal',
+  'flux2',
+  'flux',
+  'beta',
+  'llada_image',
+]);
+
+const SDCPP_SUPPORTED_CACHE_MODES = new Set<string>([
+  'disabled',
+  'easycache',
+  'ucache',
+  'dbcache',
+  'taylorseer',
+  'cache_dit',
+]);
+
+function normalizeSdCppSampler(rawSampler?: string): string | undefined {
+  const clean = (rawSampler || '').trim().toLowerCase();
+  if (!clean || clean === 'default') return undefined;
+  const mapped = mapSamplerForBackend(clean, 'sd').trim().toLowerCase();
+  if (SDCPP_SUPPORTED_SAMPLERS.has(mapped)) return mapped;
+  if (mapped === 'ddim') return 'ddim_trailing';
+  if (mapped === 'dpm++3m_sde' || mapped === 'dpm++_sde') return 'dpm++2m_sde';
+  return undefined;
+}
+
+function normalizeSdCppScheduler(rawScheduler?: string): string | undefined {
+  const clean = (rawScheduler || '').trim().toLowerCase();
+  if (!clean || clean === 'default' || clean === 'native') return undefined;
+  const mapped = mapSchedulerForBackend(clean, 'sd').trim().toLowerCase();
+  if (SDCPP_SUPPORTED_SCHEDULERS.has(mapped)) return mapped;
+  if (mapped === 'polyexponential') return 'exponential';
+  if (mapped === 'ddim_uniform') return 'discrete';
+  return undefined;
+}
+
+function alignSdDimensions(
+  rawWidth: number,
+  rawHeight: number,
+  selectedModel?: ReturnType<typeof getSelectedSdModelConfig>
+): { width: number; height: number } {
+  const family = selectedModel ? detectSdModelFamily(selectedModel) : 'sdxl';
+  const step =
+    family === 'sdxl' || family === 'sd15'
+      ? 8
+      : 16;
+  const clampAlign = (v: number) => {
+    const safe = Number.isFinite(v) && v > 0 ? v : 1024;
+    const aligned = Math.round(safe / step) * step;
+    return Math.max(64, Math.min(4096, aligned));
+  };
+  return {
+    width: clampAlign(rawWidth),
+    height: clampAlign(rawHeight),
+  };
+}
+
+function parseCustomSigmasList(raw?: string): number[] | undefined {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return undefined;
+  const nums = trimmed
+    .split(/[,\s]+/)
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n >= 0);
+  return nums.length >= 2 ? nums : undefined;
+}
+
+function parseSkipLayersList(raw?: string): number[] | undefined {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return undefined;
+  const nums = trimmed
+    .split(/[,\s]+/)
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isInteger(n) && n >= 0);
+  return nums.length > 0 ? nums : undefined;
+}
 
 function resolveSdToken(settings: EngineSettings, targetUrl: string): string {
   const configured = getEffectiveImageToken(settings, 'sd');
@@ -2878,28 +2918,28 @@ function resolveSdToken(settings: EngineSettings, targetUrl: string): string {
   return '';
 }
 
-async function detectIsSdCppServer(
+async function fetchSdCppCapabilities(
   rootUrl: string,
   token?: string,
   extraHeaders: Record<string, string> = {}
-): Promise<boolean> {
-  const cleanRoot = normalizeUrl(rootUrl).replace(/\/sdapi\/v1.*$/i, '');
-  if (!cleanRoot) return false;
-  if (sdCppCapCache.has(cleanRoot)) {
-    return sdCppCapCache.get(cleanRoot) === true;
-  }
+): Promise<Record<string, unknown> | null> {
+  const cleanRoot = normalizeUrl(rootUrl).replace(/\/(sdapi|sdcpp)\/v1.*$/i, '');
+  if (!cleanRoot) return null;
   try {
-    await resolveRemoteOrJsonCall({
+    const res = await resolveRemoteOrJsonCall({
       targetUrl: `${cleanRoot}/sdcpp/v1/capabilities`,
       method: 'GET',
       token,
       extraHeaders,
-      timeoutMs: 1800,
+      noCache: true,
+      timeoutMs: 3500,
     });
-    sdCppCapCache.set(cleanRoot, true);
-    return true;
+    if (res.data && typeof res.data === 'object' && !Array.isArray(res.data)) {
+      return res.data as Record<string, unknown>;
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -2918,7 +2958,8 @@ async function buildSdCppLoraPayloadList(
   rootUrl: string,
   activeLoras: ActiveLoraItem[],
   token?: string,
-  extraHeaders: Record<string, string> = {}
+  extraHeaders: Record<string, string> = {},
+  preFetchedCaps?: Record<string, unknown> | null
 ): Promise<Array<{ path: string; multiplier: number }>> {
   const serverEntries: Array<{ path: string; displayPath?: string; name?: string }> = [];
   const seenEntryPaths = new Set<string>();
@@ -2938,56 +2979,22 @@ async function buildSdCppLoraPayloadList(
   };
 
   let capsResponded = false;
-  // IMPORTANT: On leejet/stable-diffusion.cpp sd-server, GET /sdcpp/v1/capabilities
-  // refreshes runtime.lora_cache on disk; /sdapi/v1/loras alone does not!
-  try {
-    const capRes = await resolveRemoteOrJsonCall({
-      targetUrl: `${rootUrl}/sdcpp/v1/capabilities`,
-      method: 'GET',
-      token,
-      extraHeaders,
-      timeoutMs: 4000,
-    });
-    const capData = capRes.data as Record<string, unknown> | undefined;
-    if (capData && typeof capData === 'object') {
-      capsResponded = true;
-      sdCppCapCache.set(normalizeUrl(rootUrl).replace(/\/sdapi\/v1.*$/i, ''), true);
-      const rawAvailable = Array.isArray(capData.available_loras)
+  // GET /sdcpp/v1/capabilities refreshes runtime.lora_cache on disk and lists exact relative `path` IDs
+  const capData = preFetchedCaps ?? (await fetchSdCppCapabilities(rootUrl, token, extraHeaders));
+  if (capData && typeof capData === 'object') {
+    capsResponded = true;
+    const rawAvailable = Array.isArray(capData.loras)
+      ? capData.loras
+      : Array.isArray(capData.available_loras)
         ? capData.available_loras
-        : Array.isArray(capData.loras)
-          ? capData.loras
-          : [];
-      for (const item of rawAvailable) {
-        if (typeof item === 'string') {
-          addEntry(item, item, item);
-        } else if (item && typeof item === 'object') {
-          const obj = item as Record<string, unknown>;
-          addEntry(obj.path, obj.display_path ?? obj.displayPath, obj.name);
-        }
+        : [];
+    for (const item of rawAvailable) {
+      if (typeof item === 'string') {
+        addEntry(item, item, item);
+      } else if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        addEntry(obj.path, obj.display_path ?? obj.displayPath, obj.name);
       }
-    }
-  } catch {
-    // Fall through to /sdapi/v1/loras
-  }
-
-  if (serverEntries.length === 0) {
-    try {
-      const res = await resolveRemoteOrJsonCall({
-        targetUrl: `${rootUrl}/sdapi/v1/loras`,
-        method: 'GET',
-        token,
-        extraHeaders,
-        timeoutMs: 3000,
-      });
-      if (Array.isArray(res.data)) {
-        for (const item of res.data as Array<Record<string, unknown>>) {
-          if (item && typeof item === 'object') {
-            addEntry(item.path, item.display_path ?? item.alias, item.name);
-          }
-        }
-      }
-    } catch {
-      // ignore if endpoint unavailable
     }
   }
 
@@ -3051,14 +3058,55 @@ async function buildSdCppLoraPayloadList(
   });
 }
 
+async function resolveSelectedSdModelWithVaultPairing(settings: EngineSettings) {
+  const rawSelectedModel = getSelectedSdModelConfig(settings);
+  const sdStudio = resolveSdStudioSettings(settings.sdStudio);
+  if (!rawSelectedModel) {
+    return { selectedModel: null, sdStudio };
+  }
+
+  let paired = autoPairFamilyEncodersAndVae(rawSelectedModel, [], {
+    replaceExisting: false,
+    existingModels: sdStudio.models,
+  });
+
+  if (isNativeAndroidApp() && (paired.diffusionModelPath || paired.kind === 'dit')) {
+    const missing = getMissingRequiredSdComponents(paired);
+    if (missing.missingVae || missing.missingTextEncoder || missing.missingTokenizer) {
+      const vaultRes = await KoraOnDevice.listSdVaultFiles().catch(() => null);
+      const candidates = Array.isArray(vaultRes?.files)
+        ? vaultRes.files
+            .filter((f) => Boolean(f?.path))
+            .map((f) => ({
+              path: f.path,
+              name: f.name || f.path.split(/[\\/]/).pop() || f.path,
+              category: f.category,
+            }))
+        : [];
+      if (candidates.length > 0) {
+        paired = autoPairFamilyEncodersAndVae(paired, candidates, {
+          replaceExisting: false,
+          existingModels: sdStudio.models,
+        });
+      }
+    }
+  }
+
+  return { selectedModel: paired, sdStudio };
+}
+
 async function ensureEmbeddedLocalSdServer(
   settings: EngineSettings,
   targetBase: string,
   onProgress?: (progress: ImageGenerationProgress) => void,
   onSdModelConverted?: GenerateImageParams['onSdModelConverted'],
   runtimeOverrides?: { vulkanSafeMode?: boolean; forceCpu?: boolean }
-): Promise<{ token: string; isSdCppServer: boolean }> {
-  const rootBase = normalizeUrl(targetBase).replace(/\/sdapi\/v1.*$/i, '');
+): Promise<{
+  token: string;
+  backendLabel?: string;
+  selectedModel: Awaited<ReturnType<typeof resolveSelectedSdModelWithVaultPairing>>['selectedModel'];
+}> {
+  const rootBase = normalizeUrl(targetBase).replace(/\/(sdapi|sdcpp)\/v1.*$/i, '');
   let port = 8081;
   try {
     const u = new URL(rootBase);
@@ -3069,14 +3117,7 @@ async function ensureEmbeddedLocalSdServer(
   }
 
   let token = resolveSdToken(settings, rootBase);
-  const rawSelectedModel = getSelectedSdModelConfig(settings);
-  const sdStudio = resolveSdStudioSettings(settings.sdStudio);
-  const selectedModel = rawSelectedModel
-    ? autoPairFamilyEncodersAndVae(rawSelectedModel, [], {
-        replaceExisting: false,
-        existingModels: sdStudio.models,
-      })
-    : null;
+  const { selectedModel, sdStudio } = await resolveSelectedSdModelWithVaultPairing(settings);
 
   const rawCkpt =
     selectedModel?.checkpointPath ||
@@ -3125,19 +3166,9 @@ async function ensureEmbeddedLocalSdServer(
       llmPath,
       tokenizerPath,
     });
-    if (missing.missingVae || missing.missingTextEncoder) {
-      const requiredMissing: string[] = [];
-      if (missing.missingVae) {
-        requiredMissing.push(missing.missingLabels.find((l) => l.includes('VAE')) || 'VAE(--vae)');
-      }
-      if (missing.missingTextEncoder) {
-        requiredMissing.push(
-          missing.missingLabels.find((l) => !l.includes('VAE') && !l.includes('Tokenizer')) ||
-            '텍스트 인코더'
-        );
-      }
+    if (missing.missingVae || missing.missingTextEncoder || missing.missingTokenizer) {
       throw new Error(
-        `DiT 모델(${selectedModel.name || diffusionModelPath}) 실행에 필요한 파일이 미등록 상태입니다: ${requiredMissing.join(', ')}. [모델 설정 → 모델 파일 / 텍스트 · 비전 인코더]에서 파일을 선택해 주세요.`
+        `DiT 모델(${selectedModel.name || diffusionModelPath}) 실행에 필요한 컴포넌트가 미등록 상태입니다: ${missing.missingLabels.join(', ')}. [모델 설정 → 모델 파일 / 텍스트 · 비전 인코더]에서 파일을 지정해 주세요.`
       );
     }
   }
@@ -3160,80 +3191,74 @@ async function ensureEmbeddedLocalSdServer(
       : `로컬 SD 엔진 (${selectedModel?.name || settings.sdModelName || `포트 ${port}`}) 준비 중...`,
   });
 
-  try {
-    const startRes = await KoraOnDevice.startSdServer({
-      port,
-      modelName: selectedModel?.name || settings.sdModelName || '',
-      checkpointPath: checkpointPath || undefined,
-      diffusionModelPath: diffusionModelPath || undefined,
-      highNoiseDiffusionModelPath: highNoiseDiffusionModelPath || undefined,
-      uncondDiffusionModelPath: uncondDiffusionModelPath || undefined,
-      vaePath: vaePath || undefined,
-      taePath: taePath || undefined,
-      clipLPath: clipLPath || undefined,
-      clipGPath: clipGPath || undefined,
-      t5xxlPath: t5xxlPath || undefined,
-      llmPath: llmPath || undefined,
-      llmVisionPath: llmVisionPath || undefined,
-      clipVisionPath: clipVisionPath || undefined,
-      tokenizerPath: tokenizerPath || undefined,
-      controlNetPath: controlNetPath || undefined,
-      weightType: normalizedWeightType && normalizedWeightType !== 'default' ? normalizedWeightType : undefined,
-      prediction: selectedModel?.prediction || undefined,
-      vaeFormat: selectedModel?.vaeFormat || undefined,
-      rngType: selectedModel?.rngType || undefined,
-      tensorTypeRules: selectedModel?.tensorTypeRules || undefined,
-      loraApplyMode: selectedModel?.loraApplyMode || undefined,
-      backend: runtimeOverrides?.forceCpu ? 'cpu' : (selectedModel?.backend || undefined),
-      modelDir: sdStudio.sharedPaths.modelsDir || undefined,
-      loraModelDir: sdStudio.sharedPaths.lorasDir || undefined,
-      loraPaths: activeLoraPaths.length > 0 ? activeLoraPaths : undefined,
-      extraArgs: selectedModel?.extraLoadArgs || undefined,
-      cpuThreads: selectedModel?.cpuThreads,
-      flashAttn: selectedModel?.flashAttn || undefined,
-      mmap: selectedModel?.mmap || undefined,
-      offloadParamsToCpu: selectedModel?.offloadParamsToCpu || undefined,
-      keepClipOnCpu: selectedModel?.keepClipOnCpu || undefined,
-      keepControlNetOnCpu: selectedModel?.keepControlNetOnCpu || undefined,
-      keepVaeOnCpu: selectedModel?.keepVaeOnCpu || undefined,
-      diffusionFlashAttn: selectedModel?.diffusionFlashAttn || undefined,
-      vaeTiling: selectedModel?.vaeTilingDefault || undefined,
-      vulkanSafeMode: Boolean(runtimeOverrides?.vulkanSafeMode),
-    });
-    if (startRes?.localApiToken) {
-      setLocalSdAuthToken(startRes.localApiToken, startRes.port || port);
-      if (!getEffectiveImageToken(settings, 'sd')) {
-        token = startRes.localApiToken;
-      }
-    }
-    if (startRes?.convertedModelPath && selectedModel?.id && normalizedWeightType) {
-      onSdModelConverted?.({
-        modelId: selectedModel.id,
-        field: startRes.convertedModelField === 'checkpointPath' ? 'checkpointPath' : 'ditModelPath',
-        convertedPath: startRes.convertedModelPath,
-        weightType: normalizedWeightType,
-      });
-    }
-    sdCppCapCache.set(rootBase, true);
-    return { token, isSdCppServer: true };
-  } catch (startErr) {
-    const startMsg = startErr instanceof Error ? startErr.message : String(startErr);
-    // If native binary is not yet in an older APK, check whether an external loopback server is already listening
-    try {
-      await resolveRemoteOrJsonCall({
-        targetUrl: `${rootBase}/sdapi/v1/options`,
-        method: 'GET',
-        token,
-        timeoutMs: 1500,
-      });
-      const isSdCpp = await detectIsSdCppServer(rootBase, token);
-      return { token, isSdCppServer: isSdCpp };
-    } catch {
-      throw new Error(
-        `로컬 SD 서버(${rootBase}, 포트 ${port}) 실행 실패: ${startMsg}`
-      );
+  const startRes = await KoraOnDevice.startSdServer({
+    port,
+    modelName: selectedModel?.name || settings.sdModelName || '',
+    checkpointPath: checkpointPath || undefined,
+    diffusionModelPath: diffusionModelPath || undefined,
+    highNoiseDiffusionModelPath: highNoiseDiffusionModelPath || undefined,
+    uncondDiffusionModelPath: uncondDiffusionModelPath || undefined,
+    vaePath: vaePath || undefined,
+    taePath: taePath || undefined,
+    clipLPath: clipLPath || undefined,
+    clipGPath: clipGPath || undefined,
+    t5xxlPath: t5xxlPath || undefined,
+    llmPath: llmPath || undefined,
+    llmVisionPath: llmVisionPath || undefined,
+    clipVisionPath: clipVisionPath || undefined,
+    tokenizerPath: tokenizerPath || undefined,
+    controlNetPath: controlNetPath || undefined,
+    weightType: normalizedWeightType && normalizedWeightType !== 'default' ? normalizedWeightType : undefined,
+    prediction: selectedModel?.prediction || undefined,
+    vaeFormat: selectedModel?.vaeFormat || undefined,
+    rngType: selectedModel?.rngType || undefined,
+    tensorTypeRules: selectedModel?.tensorTypeRules || undefined,
+    loraApplyMode: selectedModel?.loraApplyMode || undefined,
+    backend: runtimeOverrides?.forceCpu ? 'cpu' : (selectedModel?.backend || undefined),
+    vramBudgetMb: selectedModel?.vramBudgetMb,
+    autoFit: selectedModel?.autoFit || undefined,
+    modelDir: sdStudio.sharedPaths.modelsDir || undefined,
+    loraModelDir: sdStudio.sharedPaths.lorasDir || undefined,
+    loraPaths: activeLoraPaths.length > 0 ? activeLoraPaths : undefined,
+    extraArgs: selectedModel?.extraLoadArgs || undefined,
+    cpuThreads: selectedModel?.cpuThreads,
+    flashAttn: selectedModel?.flashAttn || undefined,
+    mmap: selectedModel?.mmap || undefined,
+    offloadParamsToCpu: selectedModel?.offloadParamsToCpu || undefined,
+    keepClipOnCpu: selectedModel?.keepClipOnCpu || undefined,
+    keepControlNetOnCpu: selectedModel?.keepControlNetOnCpu || undefined,
+    keepVaeOnCpu: selectedModel?.keepVaeOnCpu || undefined,
+    diffusionFlashAttn: selectedModel?.diffusionFlashAttn || undefined,
+    vaeTiling: selectedModel?.vaeTilingDefault || undefined,
+    vulkanSafeMode: Boolean(runtimeOverrides?.vulkanSafeMode),
+  });
+
+  if (startRes?.localApiToken) {
+    setLocalSdAuthToken(startRes.localApiToken, startRes.port || port);
+    if (!getEffectiveImageToken(settings, 'sd')) {
+      token = startRes.localApiToken;
     }
   }
+  if (startRes?.backend) {
+    onProgress?.({
+      accelerator: startRes.backend,
+      phase: `${startRes.backend} 엔진 준비 완료 — 요청 전송 중...`,
+    });
+  }
+  if (startRes?.convertedModelPath && selectedModel?.id && normalizedWeightType) {
+    onSdModelConverted?.({
+      modelId: selectedModel.id,
+      field: startRes.convertedModelField === 'checkpointPath' ? 'checkpointPath' : 'ditModelPath',
+      convertedPath: startRes.convertedModelPath,
+      weightType: normalizedWeightType,
+    });
+  }
+
+  return {
+    token,
+    backendLabel: startRes?.backend,
+    selectedModel,
+  };
 }
 
 function isVulkanDeviceLostOrOomError(msg: string, sdLogTail?: string): boolean {
@@ -3243,8 +3268,489 @@ function isVulkanDeviceLostOrOomError(msg: string, sdLogTail?: string): boolean 
   );
 }
 
+function buildSdCppImgGenPayload(options: {
+  settings: EngineSettings;
+  params: GenerateImageParams;
+  usedSeed: number;
+  selectedModel: ReturnType<typeof getSelectedSdModelConfig>;
+  resolvedLoras: Array<{ path: string; multiplier: number }>;
+}): Record<string, unknown> {
+  const { settings, params, usedSeed, selectedModel, resolvedLoras } = options;
+  const sdStudio = resolveSdStudioSettings(settings.sdStudio);
+  const showPreview = sdStudio.showDiffusionProcess ?? true;
+
+  const basePrompt = settings.imgPromptPrefix?.trim()
+    ? combineImagePrompt(settings.imgPromptPrefix.trim(), params.prompt)
+    : params.prompt.trim();
+  const negPrompt = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
+  const { width, height } = alignSdDimensions(settings.imgWidth, settings.imgHeight, selectedModel);
+  const steps = Math.max(1, Math.min(1000, Math.round(settings.imgSteps || 20)));
+
+  const sampleMethod = normalizeSdCppSampler(settings.imgSampler);
+  const scheduler = normalizeSdCppScheduler(settings.imgScheduler);
+  const adv = sdStudio.advancedSampling;
+  const slg = sdStudio.slg;
+
+  const guidance: Record<string, unknown> = {
+    txt_cfg: Number.isFinite(settings.imgCfgScale) ? settings.imgCfgScale : 7.0,
+  };
+  if (typeof adv.imageCfgScale === 'number' && Number.isFinite(adv.imageCfgScale)) {
+    guidance.img_cfg = adv.imageCfgScale;
+  }
+  if (typeof settings.imgDistilledCfg === 'number' && Number.isFinite(settings.imgDistilledCfg)) {
+    guidance.distilled_guidance = settings.imgDistilledCfg;
+  }
+  if (typeof slg.scale === 'number' && Number.isFinite(slg.scale) && slg.scale > 0) {
+    const slgObj: Record<string, unknown> = { scale: slg.scale };
+    const skipLayers = parseSkipLayersList(slg.skipLayers);
+    if (skipLayers) slgObj.layers = skipLayers;
+    if (typeof slg.layerStart === 'number' && Number.isFinite(slg.layerStart)) {
+      slgObj.layer_start = slg.layerStart;
+    }
+    if (typeof slg.layerEnd === 'number' && Number.isFinite(slg.layerEnd)) {
+      slgObj.layer_end = slg.layerEnd;
+    }
+    guidance.slg = slgObj;
+  }
+
+  const sampleParams: Record<string, unknown> = {
+    sample_steps: steps,
+    guidance,
+  };
+  if (sampleMethod) sampleParams.sample_method = sampleMethod;
+  if (scheduler) sampleParams.scheduler = scheduler;
+  if (typeof adv.eta === 'number' && Number.isFinite(adv.eta)) {
+    sampleParams.eta = adv.eta;
+  }
+  if (typeof adv.timestepShift === 'number' && Number.isFinite(adv.timestepShift)) {
+    sampleParams.shifted_timestep = Math.round(adv.timestepShift);
+  }
+  if (typeof adv.flowShift === 'number' && Number.isFinite(adv.flowShift)) {
+    sampleParams.flow_shift = adv.flowShift;
+  }
+  const customSigmas = parseCustomSigmasList(adv.customSigmas);
+  if (customSigmas) {
+    sampleParams.custom_sigmas = customSigmas;
+  }
+
+  const payload: Record<string, unknown> = {
+    prompt: basePrompt,
+    negative_prompt: negPrompt,
+    width,
+    height,
+    seed: usedSeed,
+    batch_count: Math.max(1, Math.min(8, Math.round(sdStudio.generationOptions.batchCount || 1))),
+    embed_image_metadata: true,
+    output_format: 'png',
+    output_compression: 100,
+    preview: showPreview ? (selectedModel?.taePath?.trim() ? 'tae' : 'proj') : 'none',
+    preview_interval: Math.max(1, Math.round(sdStudio.previewStride || 1)),
+    sample_params: sampleParams,
+  };
+
+  if (
+    typeof sdStudio.generationOptions.clipSkip === 'number' &&
+    Number.isFinite(sdStudio.generationOptions.clipSkip) &&
+    sdStudio.generationOptions.clipSkip >= 1
+  ) {
+    payload.clip_skip = Math.round(sdStudio.generationOptions.clipSkip);
+  }
+
+  if (resolvedLoras.length > 0) {
+    payload.lora = resolvedLoras;
+  }
+
+  // VAE tiling defaults to enabled on mobile unless explicitly set to 'off'
+  const vt = sdStudio.vaeTiling;
+  const vaeTilingEnabled = vt.enabled !== 'off';
+  const vaeTilingParams: Record<string, unknown> = {
+    enabled: vaeTilingEnabled,
+  };
+  if (typeof vt.tileSizeX === 'number' && Number.isFinite(vt.tileSizeX) && vt.tileSizeX > 0) {
+    vaeTilingParams.tile_size_w = Math.round(vt.tileSizeX);
+  }
+  if (typeof vt.tileSizeY === 'number' && Number.isFinite(vt.tileSizeY) && vt.tileSizeY > 0) {
+    vaeTilingParams.tile_size_h = Math.round(vt.tileSizeY);
+  }
+  if (typeof vt.targetOverlap === 'number' && Number.isFinite(vt.targetOverlap) && vt.targetOverlap > 0) {
+    vaeTilingParams.target_overlap = vt.targetOverlap;
+  }
+  if (typeof vt.relSizeX === 'number' && Number.isFinite(vt.relSizeX) && vt.relSizeX > 0) {
+    vaeTilingParams.rel_size_w = vt.relSizeX;
+  }
+  if (typeof vt.relSizeY === 'number' && Number.isFinite(vt.relSizeY) && vt.relSizeY > 0) {
+    vaeTilingParams.rel_size_h = vt.relSizeY;
+  }
+  payload.vae_tiling_params = vaeTilingParams;
+
+  // Hires fix (strict upstream keys)
+  const hr = sdStudio.hiresFix;
+  if (hr.enabled === 'on') {
+    const hiresObj: Record<string, unknown> = { enabled: true };
+    const upscaler = hr.upscalerModel?.trim() || (hr.upscaler && hr.upscaler !== 'default' ? hr.upscaler : '');
+    if (upscaler) hiresObj.upscaler = upscaler;
+    if (typeof hr.scale === 'number' && Number.isFinite(hr.scale) && hr.scale > 0) {
+      hiresObj.scale = hr.scale;
+    }
+    if (typeof hr.width === 'number' && Number.isFinite(hr.width) && hr.width > 0) {
+      hiresObj.target_width = Math.round(hr.width);
+    }
+    if (typeof hr.height === 'number' && Number.isFinite(hr.height) && hr.height > 0) {
+      hiresObj.target_height = Math.round(hr.height);
+    }
+    if (typeof hr.steps === 'number' && Number.isFinite(hr.steps) && hr.steps > 0) {
+      hiresObj.steps = Math.round(hr.steps);
+    }
+    if (typeof hr.denoisingStrength === 'number' && Number.isFinite(hr.denoisingStrength)) {
+      hiresObj.denoising_strength = hr.denoisingStrength;
+    }
+    if (typeof hr.tileSize === 'number' && Number.isFinite(hr.tileSize) && hr.tileSize > 0) {
+      hiresObj.upscale_tile_size = Math.round(hr.tileSize);
+    }
+    const hrSigmas = parseCustomSigmasList(hr.customSigmas);
+    if (hrSigmas) hiresObj.custom_sigmas = hrSigmas;
+    payload.hires = hiresObj;
+  }
+
+  // Step cache (strict upstream keys)
+  const sc = sdStudio.stepCache;
+  if (sc.mode && sc.mode !== 'default' && SDCPP_SUPPORTED_CACHE_MODES.has(sc.mode)) {
+    payload.cache_mode = sc.mode;
+    if (sc.scmMask?.trim()) payload.scm_mask = sc.scmMask.trim();
+    if (sc.scmPolicy === 'dynamic') payload.scm_policy_dynamic = true;
+    else if (sc.scmPolicy === 'static') payload.scm_policy_dynamic = false;
+  }
+
+  // Image inputs (img2img / ControlNet / IP-Adapter)
+  if (params.initImageDataUrl) {
+    payload.init_image = stripDataUrlPrefix(params.initImageDataUrl);
+    payload.strength = Math.max(0, Math.min(1, settings.imgDenoisingStrength ?? 0.75));
+  }
+  if (params.sdControlNetImageDataUrl) {
+    payload.control_image = stripDataUrlPrefix(params.sdControlNetImageDataUrl);
+    if (typeof sdStudio.controlNet.strength === 'number' && Number.isFinite(sdStudio.controlNet.strength)) {
+      payload.control_strength = sdStudio.controlNet.strength;
+    }
+  }
+  if (params.sdIpAdapterImageDataUrl) {
+    payload.ip_adapter_image = stripDataUrlPrefix(params.sdIpAdapterImageDataUrl);
+    if (
+      typeof sdStudio.controlNet.ipAdapterScale === 'number' &&
+      Number.isFinite(sdStudio.controlNet.ipAdapterScale)
+    ) {
+      payload.ip_adapter_strength = sdStudio.controlNet.ipAdapterScale;
+    }
+  }
+
+  return payload;
+}
+
+function formatSdCppStagePhase(
+  stage: string,
+  detail: string,
+  completed: number | null | undefined,
+  total: number | null | undefined
+): string {
+  switch (stage) {
+    case 'queued':
+      return 'SD 작업 대기열 대기 중...';
+    case 'waiting':
+      return 'SD 실행 잠금 대기 중...';
+    case 'preparing':
+      return 'SD 모델 가중치 준비 중...';
+    case 'conditioning':
+      return detail === 'negative_prompt'
+        ? '프롬프트 인코딩 중 (부정 프롬프트)...'
+        : detail === 'image_condition'
+          ? '참조 이미지 조건 인코딩 중...'
+          : '프롬프트 인코딩 중 (텍스트 인코더)...';
+    case 'sampling': {
+      const stagePrefix = detail === 'high_noise' ? 'High-Noise 샘플링' : 'SD 샘플링';
+      if (typeof completed === 'number' && typeof total === 'number' && total > 0) {
+        return `${stagePrefix} 중 (${completed}/${total})`;
+      }
+      return `${stagePrefix} 중...`;
+    }
+    case 'vae_encode':
+      return 'VAE 이미지 인코딩 중...';
+    case 'vae_decode':
+      return 'VAE 이미지 디코딩 중...';
+    case 'upscaling':
+      return '업스케일링 처리 중...';
+    case 'encoding':
+      return '최종 PNG 인코딩 중...';
+    default:
+      return 'SD 이미지 생성 중...';
+  }
+}
+
+async function generateViaNativeSdCpp(options: {
+  rootBase: string;
+  settings: EngineSettings;
+  params: GenerateImageParams;
+  token: string;
+  extraHeaders?: Record<string, string>;
+  capabilities: Record<string, unknown>;
+  isNativeLoopback: boolean;
+  initialBackendLabel?: string;
+}): Promise<GenerateImageResult> {
+  const {
+    rootBase,
+    settings,
+    params,
+    token,
+    extraHeaders = {},
+    capabilities,
+    isNativeLoopback,
+    initialBackendLabel,
+  } = options;
+
+  const selectedModel = getSelectedSdModelConfig(settings);
+  const sdStudio = resolveSdStudioSettings(settings.sdStudio);
+  const showPreview = sdStudio.showDiffusionProcess ?? true;
+  const usedSeed = resolveSeed(settings.imgSeed);
+
+  const activeLoras = getEffectiveActiveSdLoras(settings).filter(
+    (l) => l.enabled !== false && Number.isFinite(l.weight) && l.weight !== 0
+  );
+  const resolvedLoras =
+    activeLoras.length > 0
+      ? await buildSdCppLoraPayloadList(rootBase, activeLoras, token, extraHeaders, capabilities)
+      : [];
+
+  const payload = buildSdCppImgGenPayload({
+    settings,
+    params,
+    usedSeed,
+    selectedModel,
+    resolvedLoras,
+  });
+
+  params.onProgress?.({
+    phase: '내장 SD 서버에 생성 작업 등록 중...',
+    accelerator: initialBackendLabel,
+  });
+
+  const submitRes = await resolveRemoteOrJsonCall({
+    targetUrl: `${rootBase}/sdcpp/v1/img_gen`,
+    method: 'POST',
+    token,
+    extraHeaders,
+    payload,
+    timeoutMs: 15000,
+    signal: params.signal,
+  });
+
+  const submitData = submitRes.data as { id?: string; poll_url?: string } | undefined;
+  const jobId = typeof submitData?.id === 'string' ? submitData.id.trim() : '';
+  if (!jobId) {
+    throw new Error('내장 SD 서버(/sdcpp/v1/img_gen)에서 작업 ID를 반환하지 않았습니다.');
+  }
+
+  const pollUrl = submitData?.poll_url?.startsWith('http')
+    ? submitData.poll_url
+    : `${rootBase}${submitData?.poll_url || `/sdcpp/v1/jobs/${jobId}`}`;
+
+  let cancelSent = false;
+  const onAbortJob = () => {
+    if (cancelSent) return;
+    cancelSent = true;
+    void resolveRemoteOrJsonCall({
+      targetUrl: `${rootBase}/sdcpp/v1/jobs/${jobId}/cancel`,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload: {},
+      timeoutMs: 4000,
+    }).catch(() => {});
+  };
+  if (params.signal) {
+    if (params.signal.aborted) {
+      onAbortJob();
+      throw createAbortError();
+    }
+    params.signal.addEventListener('abort', onAbortJob, { once: true });
+  }
+
+  let lastPreviewDataUrl: string | undefined;
+  let consecutiveHttpErrors = 0;
+
+  try {
+    while (true) {
+      if (params.signal?.aborted) {
+        onAbortJob();
+        throw createAbortError();
+      }
+
+      const [jobOutcome, nativeStatus] = await Promise.all([
+        resolveRemoteOrJsonCall({
+          targetUrl: pollUrl,
+          method: 'GET',
+          token,
+          extraHeaders,
+          noCache: true,
+          timeoutMs: 5000,
+          signal: params.signal,
+        })
+          .then((r) => ({ ok: true as const, data: r.data }))
+          .catch((e) => ({ ok: false as const, err: e })),
+        isNativeLoopback
+          ? KoraOnDevice.getSdServerStatus().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (params.signal?.aborted) {
+        onAbortJob();
+        throw createAbortError();
+      }
+
+      if (nativeStatus && !nativeStatus.running) {
+        const reason =
+          nativeStatus.crashReason ||
+          `내장 sd-server 프로세스가 종료되었습니다 (exit ${nativeStatus.exitCode}).`;
+        const tail = nativeStatus.logTail ? `\n[네이티브 로그] ${nativeStatus.logTail}` : '';
+        throw new Error(`${reason}${tail}`);
+      }
+
+      if (!jobOutcome.ok) {
+        const err = jobOutcome.err;
+        if (err instanceof Error && err.name === 'AbortError') throw err;
+        consecutiveHttpErrors += 1;
+        if (consecutiveHttpErrors >= 4) {
+          throw err instanceof Error ? err : new Error(String(err));
+        }
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      consecutiveHttpErrors = 0;
+
+      const job = jobOutcome.data as {
+        status?: string;
+        progress?: {
+          stage?: string;
+          detail?: string;
+          completed?: number | null;
+          total?: number | null;
+          stage_elapsed_ms?: number;
+          elapsed_ms?: number;
+        };
+        preview?: {
+          step?: number;
+          total_steps?: number;
+          b64_json?: string;
+        } | null;
+        result?: {
+          output_format?: string;
+          images?: Array<{
+            index?: number;
+            b64_json?: string;
+            generation_info?: string;
+          }>;
+        } | null;
+        error?: {
+          code?: string;
+          message?: string;
+        } | null;
+      };
+
+      const status = job?.status || '';
+      if (status === 'completed') {
+        const firstImgObj = job?.result?.images?.[0];
+        const b64 = firstImgObj?.b64_json?.trim() || '';
+        if (!b64) {
+          throw new Error('SD 생성이 완료되었지만 결과 이미지(b64_json)가 비어 있습니다.');
+        }
+        let actualSeed = usedSeed;
+        if (typeof firstImgObj?.generation_info === 'string' && firstImgObj.generation_info) {
+          try {
+            const parsedInfo = JSON.parse(firstImgObj.generation_info) as { seed?: number };
+            if (typeof parsedInfo.seed === 'number') actualSeed = parsedInfo.seed;
+          } catch {
+            // Seed fallback
+          }
+        }
+        const bytes = base64ToUint8(b64);
+        const mime = detectImageMime(bytes);
+        return {
+          dataUrl: ensureDataUrl(b64, mime),
+          seed: actualSeed,
+          model: selectedModel?.name || settings.sdModelName.trim() || '로컬 이미지 (SD)',
+          backend: 'sd',
+        };
+      }
+
+      if (status === 'cancelled') {
+        throw createAbortError();
+      }
+
+      if (status === 'failed') {
+        const errMsg = job?.error?.message || 'SD 이미지 생성에 실패했습니다.';
+        const logTail = nativeStatus?.logTail
+          ? `\n[네이티브 로그] ${nativeStatus.logTail}`
+          : '';
+        throw new Error(`${errMsg}${logTail}`);
+      }
+
+      // Report live progress + preview + native telemetry
+      const prog = job?.progress;
+      const stage = prog?.stage || nativeStatus?.stage || 'queued';
+      const detail = prog?.detail || '';
+      const completed = typeof prog?.completed === 'number' ? prog.completed : undefined;
+      const total =
+        typeof prog?.total === 'number' && prog.total > 0
+          ? prog.total
+          : stage === 'sampling'
+            ? Math.max(1, Math.round(settings.imgSteps || 20))
+            : undefined;
+
+      let percent: number | undefined;
+      if (completed !== undefined && total !== undefined && total > 0) {
+        percent = Math.min(100, Math.max(0, Math.round((completed / total) * 100)));
+      }
+
+      let secPerStep: number | undefined;
+      let etaSeconds: number | undefined;
+      if (
+        stage === 'sampling' &&
+        completed !== undefined &&
+        completed > 0 &&
+        total !== undefined &&
+        total >= completed &&
+        typeof prog?.stage_elapsed_ms === 'number' &&
+        prog.stage_elapsed_ms > 0
+      ) {
+        secPerStep = prog.stage_elapsed_ms / 1000 / completed;
+        etaSeconds = Math.max(0, Math.round((total - completed) * secPerStep));
+      }
+
+      if (showPreview && job?.preview?.b64_json && job.preview.b64_json.trim().length > 64) {
+        lastPreviewDataUrl = ensureDataUrl(job.preview.b64_json, 'image/png');
+      }
+
+      params.onProgress?.({
+        step: completed,
+        totalSteps: total,
+        percent,
+        secPerStep,
+        etaSeconds,
+        phase: formatSdCppStagePhase(stage, detail, completed, total),
+        accelerator: nativeStatus?.backend || initialBackendLabel,
+        previewDataUrl: showPreview ? lastPreviewDataUrl : undefined,
+        lastLog: nativeStatus?.lastLog,
+        logTail: nativeStatus?.logTail,
+      });
+
+      await new Promise((r) => setTimeout(r, 450));
+    }
+  } finally {
+    if (params.signal) {
+      params.signal.removeEventListener('abort', onAbortJob);
+    }
+  }
+}
+
 /**
- * 8. 로컬 이미지 (SD) (`http://127.0.0.1:8081` SDAPI `/sdapi/v1/txt2img` & `/sdapi/v1/img2img`)
+ * 8. 로컬 이미지 (SD) (`http://127.0.0.1:8081` native `/sdcpp/v1/*` async API)
  * Supports custom API model configurations (`kind === 'api'`) with body template JSON overrides.
  */
 async function generateViaLaylaSd(
@@ -3319,15 +3825,9 @@ async function generateViaLaylaSd(
   }
 
   const targetBase = normalizeUrl(settings.sdBaseUrl || 'http://127.0.0.1:8081') || 'http://127.0.0.1:8081';
-  const rootBase = targetBase.replace(/\/sdapi\/v1.*$/i, '');
-  const actionPath = params.initImageDataUrl ? 'img2img' : 'txt2img';
-  const actionUrl = /\/sdapi\/v1\/(txt2img|img2img)$/i.test(targetBase)
-    ? targetBase
-    : `${rootBase}/sdapi/v1/${actionPath}`;
+  const rootBase = targetBase.replace(/\/(sdapi|sdcpp)\/v1.*$/i, '');
   let token = resolveSdToken(settings, targetBase);
-  let isSdCppServer: boolean | undefined;
   const sdStudio = resolveSdStudioSettings(settings.sdStudio);
-
   const isNativeLoopbackSd = isNativeAndroidApp() && isLoopbackHttpUrl(targetBase);
 
   if (isNativeLoopbackSd && !hasActiveLocalImageSlot()) {
@@ -3339,8 +3839,8 @@ async function generateViaLaylaSd(
 
   const runSdGenerationOnce = async (runtimeOverrides?: {
     vulkanSafeMode?: boolean;
-    forceCpu?: boolean;
   }): Promise<GenerateImageResult> => {
+    let backendLabel: string | undefined;
     if (isNativeLoopbackSd) {
       const ensured = await ensureEmbeddedLocalSdServer(
         settings,
@@ -3350,18 +3850,29 @@ async function generateViaLaylaSd(
         runtimeOverrides
       );
       token = ensured.token;
-      isSdCppServer = ensured.isSdCppServer;
+      backendLabel = ensured.backendLabel;
     }
 
-    let result = await generateViaSdApi(
-      targetBase,
-      settings,
-      params,
-      'sd',
-      token,
-      undefined,
-      isSdCppServer !== undefined ? { isSdCppServer } : undefined
-    );
+    const caps = await fetchSdCppCapabilities(rootBase, token);
+    let result: GenerateImageResult;
+    if (caps) {
+      result = await generateViaNativeSdCpp({
+        rootBase,
+        settings,
+        params,
+        token,
+        capabilities: caps,
+        isNativeLoopback: isNativeLoopbackSd,
+        initialBackendLabel: backendLabel,
+      });
+    } else if (isNativeLoopbackSd) {
+      throw new Error(
+        `내장 SD 서버(${rootBase})의 /sdcpp/v1/capabilities 응답을 받지 못했습니다.`
+      );
+    } else {
+      result = await generateViaSdApi(targetBase, settings, params, 'sd', token);
+    }
+
     if (sdStudio.autoUpscale && !params.signal?.aborted) {
       try {
         params.onProgress?.({
@@ -3408,30 +3919,16 @@ async function generateViaLaylaSd(
       if (!isNativeLoopbackSd || params.signal?.aborted) {
         throw firstErr;
       }
-      const st = await KoraOnDevice.getEngineStatus({ light: false }).catch(() => null);
-      if (!isVulkanDeviceLostOrOomError(firstMsg, st?.sdLogTail)) {
+      const st = await KoraOnDevice.getSdServerStatus().catch(() => null);
+      if (!isVulkanDeviceLostOrOomError(firstMsg, st?.logTail)) {
         throw firstErr;
       }
       if (selectedModel?.backend?.toLowerCase() !== 'cpu') {
         params.onProgress?.({
-          phase: 'Vulkan GPU 오류(ErrorDeviceLost) 감지 — 안전 Vulkan 모드로 재시도 중...',
+          phase: 'Vulkan GPU 오류(ErrorDeviceLost) 감지 — Vulkan 안전 모드로 재시도 중...',
         });
         await KoraOnDevice.stopSdServer().catch(() => {});
-        try {
-          return await runSdGenerationOnce({ vulkanSafeMode: true });
-        } catch (safeErr) {
-          if (safeErr instanceof Error && safeErr.name === 'AbortError') throw safeErr;
-          const safeMsg = safeErr instanceof Error ? safeErr.message : String(safeErr);
-          const safeSt = await KoraOnDevice.getEngineStatus({ light: false }).catch(() => null);
-          if (!isVulkanDeviceLostOrOomError(safeMsg, safeSt?.sdLogTail) || params.signal?.aborted) {
-            throw safeErr;
-          }
-          params.onProgress?.({
-            phase: 'Vulkan 안전 모드 실패 — 로컬 CPU 안전 모드로 전환 중...',
-          });
-          await KoraOnDevice.stopSdServer().catch(() => {});
-          return await runSdGenerationOnce({ vulkanSafeMode: true, forceCpu: true });
-        }
+        return await runSdGenerationOnce({ vulkanSafeMode: true });
       }
       throw firstErr;
     }
@@ -3439,68 +3936,34 @@ async function generateViaLaylaSd(
     if (err instanceof Error && err.name === 'AbortError') throw err;
     const msg = err instanceof Error ? err.message : String(err);
     if (/409/.test(msg)) {
-      throw new Error(`SD 엔진(${actionUrl})이 현재 다른 이미지를 생성 중입니다 (HTTP 409). 잠시 후 다시 시도해 주세요.`);
+      throw new Error(`SD 엔진(${rootBase})이 현재 다른 이미지를 생성 중입니다 (HTTP 409). 잠시 후 다시 시도해 주세요.`);
     }
     if (/failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)) {
       throw new Error(
-        `로컬 SD 서버(${actionUrl})에 연결할 수 없습니다.\n원인: ${msg}`
+        `로컬 SD 서버(${rootBase})에 연결할 수 없습니다.\n원인: ${msg}`
       );
     }
 
-    let diagnosticSuffix = '';
-    if (
-      isNativeLoopbackSd &&
-      (/prompt encoding failed/i.test(msg) || /HTTP 500/i.test(msg) || /ErrorDeviceLost|device lost|vulkan/i.test(msg))
-    ) {
+    if (isNativeLoopbackSd) {
+      const sdSt = await KoraOnDevice.getSdServerStatus().catch(() => null);
       const diagParts: string[] = [];
-      const pairedModel = selectedModel
-        ? autoPairFamilyEncodersAndVae(selectedModel, [], {
-            replaceExisting: false,
-            existingModels: sdStudio.models,
-          })
-        : null;
-      const engineStatus = await KoraOnDevice.getEngineStatus({ light: false }).catch(() => null);
-      if (engineStatus?.sdLoadedComponents) {
-        diagParts.push(`로드된 컴포넌트: ${engineStatus.sdLoadedComponents}`);
+      if (sdSt?.loadedComponents) {
+        diagParts.push(`로드된 컴포넌트: ${sdSt.loadedComponents}`);
       }
-      if (
-        pairedModel &&
-        detectSdModelFamily(pairedModel) === 'moss' &&
-        !pairedModel.tokenizerPath?.trim() &&
-        !/--tokenizer\b/i.test(pairedModel.extraLoadArgs || '')
-      ) {
-        diagParts.push(
-          'MOSS-Image 계열은 Qwen3.5 토크나이저(tokenizer.json) 등록(--tokenizer)이 필요합니다.'
-        );
+      if (sdSt?.backend) {
+        diagParts.push(`활성 장치: ${sdSt.backend}`);
       }
-      const activeLoras = getEffectiveActiveSdLoras(settings).filter(
-        (l) => l.enabled !== false && Number.isFinite(l.weight) && l.weight !== 0
-      );
-      if (activeLoras.length > 0) {
-        diagParts.push(`활성 LoRA: ${activeLoras.length}개`);
+      if (sdSt?.crashReason && !msg.includes(sdSt.crashReason)) {
+        diagParts.push(`종료 원인: ${sdSt.crashReason}`);
       }
-      if (engineStatus?.sdLogTail) {
-        const logLines = engineStatus.sdLogTail
-          .split(' | ')
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const errLines = logLines.filter((line) =>
-          /\[error\]|error|failed|tokenizer|encoder|vocab|oom|memory|vulkan|alloc|missing/i.test(line)
-        );
-        const excerpt = (errLines.length > 0 ? errLines.slice(-4) : logLines.slice(-4)).join(' | ');
-        if (excerpt) {
-          diagParts.push(`[네이티브 SD 로그] ${excerpt.slice(-500)}`);
-        }
+      if (sdSt?.logTail && !msg.includes(sdSt.logTail.slice(-120))) {
+        diagParts.push(`[네이티브 SD 로그] ${sdSt.logTail.slice(-600)}`);
       }
       if (diagParts.length > 0) {
-        diagnosticSuffix = `\n${diagParts.join('\n')}`;
+        throw new Error(`${msg}\n${diagParts.join('\n')}`);
       }
     }
-
-    if (!msg.includes(rootBase)) {
-      throw new Error(`SD 생성 오류 (${actionUrl}): ${msg}${diagnosticSuffix}`);
-    }
-    throw new Error(`${msg}${diagnosticSuffix}`);
+    throw err instanceof Error ? err : new Error(msg);
   }
 }
 
@@ -3512,10 +3975,32 @@ export async function fetchSdBackendCatalog(settings: EngineSettings): Promise<{
   schedulers: string[];
 }> {
   const base = normalizeUrl(settings.sdBaseUrl || 'http://127.0.0.1:8081').replace(
-    /\/sdapi\/v1.*$/i,
+    /\/(sdapi|sdcpp)\/v1.*$/i,
     ''
   );
   const token = resolveSdToken(settings, base);
+
+  const caps = await fetchSdCppCapabilities(base, token);
+  if (caps) {
+    const modelObj = caps.model as { name?: string; stem?: string } | undefined;
+    const models = modelObj?.name || modelObj?.stem ? [modelObj.name || modelObj.stem || ''] : [];
+    const loras = Array.isArray(caps.loras)
+      ? (caps.loras as Array<{ name?: string; path?: string; display_path?: string }>)
+          .map((l) => l.name || l.display_path || l.path || '')
+          .filter(Boolean)
+      : [];
+    const upscalers = Array.isArray(caps.upscalers)
+      ? (caps.upscalers as Array<{ name?: string }>).map((u) => u.name || '').filter(Boolean)
+      : [];
+    const samplers = Array.isArray(caps.samplers)
+      ? (caps.samplers as unknown[]).map((s) => (typeof s === 'string' ? s : '')).filter(Boolean)
+      : [];
+    const schedulers = Array.isArray(caps.schedulers)
+      ? (caps.schedulers as unknown[]).map((s) => (typeof s === 'string' ? s : '')).filter(Boolean)
+      : [];
+    return { models, loras, upscalers, samplers, schedulers };
+  }
+
   const [modelsRes, lorasRes, upscalersRes, samplersRes, schedulersRes] = await Promise.all([
     resolveRemoteOrJsonCall({
       targetUrl: `${base}/sdapi/v1/sd-models`,
@@ -3691,11 +4176,23 @@ export async function testImageBackendConnection(
   try {
     if (backend === 'sd') {
       const base = normalizeUrl(settings.sdBaseUrl || 'http://127.0.0.1:8081').replace(
-        /\/sdapi\/v1.*$/i,
+        /\/(sdapi|sdcpp)\/v1.*$/i,
         ''
       );
       const token = resolveSdToken(settings, base);
       try {
+        const caps = await fetchSdCppCapabilities(base, token, extraHeaders);
+        if (caps) {
+          const cat = await fetchSdBackendCatalog(settings);
+          return {
+            ok: true,
+            latencyMs: Math.round(performance.now() - start),
+            message: `내장 SD (sdcpp API) 연결 성공 (${base}) · 모델 ${cat.models.length}개 · 샘플러 ${cat.samplers.length}개`,
+            models: cat.models,
+            samplers: cat.samplers,
+            schedulers: cat.schedulers,
+          };
+        }
         const [modelsRes, samplersRes, schedulersRes] = await Promise.all([
           resolveRemoteOrJsonCall({
             targetUrl: `${base}/sdapi/v1/sd-models`,
@@ -3768,7 +4265,7 @@ export async function testImageBackendConnection(
         return {
           ok: false,
           latencyMs: Math.round(performance.now() - start),
-          message: `연결 실패 (${base}/sdapi/v1/sd-models): ${errMsg}`,
+          message: `연결 실패 (${base}/sdcpp/v1/capabilities): ${errMsg}`,
         };
       }
     }

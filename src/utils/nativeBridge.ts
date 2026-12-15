@@ -96,6 +96,10 @@ export interface OnDeviceEngineStatus {
   sdBaseUrl?: string;
   sdActiveBackend?: string;
   sdLoadedComponents?: string;
+  sdStage?: string;
+  sdLastLog?: string;
+  sdExitCode?: number;
+  sdCrashReason?: string;
   sdLogTail?: string;
   localSdApiToken?: string;
   freeStorageGB: number;
@@ -470,6 +474,8 @@ export interface StartSdServerParams {
   tensorTypeRules?: string;
   loraApplyMode?: string;
   backend?: string;
+  vramBudgetMb?: number;
+  autoFit?: string;
   modelDir?: string;
   loraModelDir?: string;
   extraArgs?: string;
@@ -498,6 +504,20 @@ export interface StartSdServerResult {
   convertedModelPath?: string;
   convertedModelField?: 'ditModelPath' | 'checkpointPath' | '';
   modelConverted?: boolean;
+}
+
+export interface SdServerRuntimeStatus {
+  running: boolean;
+  exitCode: number;
+  crashReason: string;
+  port: number;
+  baseUrl: string;
+  backend: string;
+  modelName: string;
+  loadedComponents: string;
+  stage: string;
+  lastLog: string;
+  logTail: string;
 }
 
 export interface ConvertSdModelParams {
@@ -662,6 +682,7 @@ export interface KoraOnDevicePlugin {
   stopLlamaServer(): Promise<{ ok: boolean }>;
   startSdServer(options: StartSdServerParams): Promise<StartSdServerResult>;
   stopSdServer(): Promise<{ ok: boolean }>;
+  getSdServerStatus(): Promise<SdServerRuntimeStatus>;
   convertSdModel(options: ConvertSdModelParams): Promise<ConvertSdModelResult>;
   unloadAllLocalEngines(options?: {
     excludeAiCore?: boolean;
