@@ -13,8 +13,11 @@ import {
   buildActiveSdPayloadExtensions,
   getEffectiveActiveSdLoras,
   getSelectedSdModelConfig,
+  isQuantizedSdWeightType,
+  isSdModelConvertibleToGguf,
   isSdVaultModelPath,
   normalizeModelMatchKey,
+  normalizeSdWeightType,
   resolveSdStudioSettings,
   resolveSharedSdFilePath,
 } from './sdStudioHelpers';
@@ -89,6 +92,12 @@ export interface GenerateImageParams {
   sdIpAdapterImageDataUrl?: string;
   signal?: AbortSignal;
   onProgress?: (progress: ImageGenerationProgress) => void;
+  onSdModelConverted?: (info: {
+    modelId: string;
+    field: 'ditModelPath' | 'checkpointPath';
+    convertedPath: string;
+    weightType: string;
+  }) => void;
 }
 
 export interface GenerateImageResult {
@@ -2887,47 +2896,149 @@ async function detectIsSdCppServer(
   }
 }
 
+function normalizeLooseLoraKey(raw?: string): string {
+  const base = String(raw || '')
+    .trim()
+    .split(/[\\/]/)
+    .pop() || '';
+  return base
+    .replace(/\.(safetensors|ckpt|pt|pth|bin|gguf)$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9가-힣]+/g, '');
+}
+
 async function buildSdCppLoraPayloadList(
   rootUrl: string,
   activeLoras: ActiveLoraItem[],
   token?: string,
   extraHeaders: Record<string, string> = {}
 ): Promise<Array<{ path: string; multiplier: number }>> {
-  let serverEntries: Array<{ name?: string; path?: string }> = [];
+  const serverEntries: Array<{ path: string; displayPath?: string; name?: string }> = [];
+  const seenEntryPaths = new Set<string>();
+  const addEntry = (pathVal?: unknown, displayVal?: unknown, nameVal?: unknown) => {
+    const p = typeof pathVal === 'string' ? pathVal.trim() : '';
+    const d = typeof displayVal === 'string' ? displayVal.trim() : '';
+    const n = typeof nameVal === 'string' ? nameVal.trim() : '';
+    if (!p && !d && !n) return;
+    const key = p || d || n;
+    if (seenEntryPaths.has(key)) return;
+    seenEntryPaths.add(key);
+    serverEntries.push({
+      path: p || d || n,
+      displayPath: d || undefined,
+      name: n || undefined,
+    });
+  };
+
+  let capsResponded = false;
+  // IMPORTANT: On leejet/stable-diffusion.cpp sd-server, GET /sdcpp/v1/capabilities
+  // refreshes runtime.lora_cache on disk; /sdapi/v1/loras alone does not!
   try {
-    const res = await resolveRemoteOrJsonCall({
-      targetUrl: `${rootUrl}/sdapi/v1/loras`,
+    const capRes = await resolveRemoteOrJsonCall({
+      targetUrl: `${rootUrl}/sdcpp/v1/capabilities`,
       method: 'GET',
       token,
       extraHeaders,
-      timeoutMs: 3000,
+      timeoutMs: 4000,
     });
-    if (Array.isArray(res.data)) {
-      serverEntries = res.data as Array<{ name?: string; path?: string }>;
+    const capData = capRes.data as Record<string, unknown> | undefined;
+    if (capData && typeof capData === 'object') {
+      capsResponded = true;
+      sdCppCapCache.set(normalizeUrl(rootUrl).replace(/\/sdapi\/v1.*$/i, ''), true);
+      const rawAvailable = Array.isArray(capData.available_loras)
+        ? capData.available_loras
+        : Array.isArray(capData.loras)
+          ? capData.loras
+          : [];
+      for (const item of rawAvailable) {
+        if (typeof item === 'string') {
+          addEntry(item, item, item);
+        } else if (item && typeof item === 'object') {
+          const obj = item as Record<string, unknown>;
+          addEntry(obj.path, obj.display_path ?? obj.displayPath, obj.name);
+        }
+      }
     }
   } catch {
-    // Fall back to relative filenames when /sdapi/v1/loras is unavailable
+    // Fall through to /sdapi/v1/loras
+  }
+
+  if (serverEntries.length === 0) {
+    try {
+      const res = await resolveRemoteOrJsonCall({
+        targetUrl: `${rootUrl}/sdapi/v1/loras`,
+        method: 'GET',
+        token,
+        extraHeaders,
+        timeoutMs: 3000,
+      });
+      if (Array.isArray(res.data)) {
+        for (const item of res.data as Array<Record<string, unknown>>) {
+          if (item && typeof item === 'object') {
+            addEntry(item.path, item.display_path ?? item.alias, item.name);
+          }
+        }
+      }
+    } catch {
+      // ignore if endpoint unavailable
+    }
   }
 
   return activeLoras.map((l) => {
     const rawSource = (l.filePath || l.name || '').trim();
     const baseName = rawSource.split(/[\\/]/).pop() || rawSource;
-    const wantedKey = normalizeModelMatchKey(l.filePath || l.name);
+    const wantedKey = normalizeModelMatchKey(rawSource);
+    const wantedLoose = normalizeLooseLoraKey(rawSource);
+    const wantedNameKey = normalizeModelMatchKey(l.name);
+    const wantedNameLoose = normalizeLooseLoraKey(l.name);
+
     const matched = serverEntries.find((entry) => {
-      const entryPath = (entry.path || '').trim();
-      const entryName = (entry.name || '').trim();
-      if (!entryPath && !entryName) return false;
-      if (entryPath && (entryPath === baseName || entryPath === rawSource)) return true;
-      return (
-        normalizeModelMatchKey(entryPath) === wantedKey ||
-        normalizeModelMatchKey(entryName) === wantedKey
+      const candidates = [entry.path, entry.displayPath, entry.name].filter(
+        (v): v is string => Boolean(v && v.trim())
       );
+      for (const c of candidates) {
+        const cTrim = c.trim();
+        const cBase = cTrim.split(/[\\/]/).pop() || cTrim;
+        if (cTrim === rawSource || cTrim === baseName || cBase === baseName) {
+          return true;
+        }
+        const cKey = normalizeModelMatchKey(cTrim);
+        if (cKey && (cKey === wantedKey || (wantedNameKey && cKey === wantedNameKey))) {
+          return true;
+        }
+        const cLoose = normalizeLooseLoraKey(cTrim);
+        if (cLoose && (cLoose === wantedLoose || (wantedNameLoose && cLoose === wantedNameLoose))) {
+          return true;
+        }
+      }
+      return false;
     });
+
+    if (matched?.path) {
+      return {
+        path: matched.path,
+        multiplier: Number(l.weight),
+      };
+    }
+
+    if (capsResponded || serverEntries.length > 0) {
+      const preview = serverEntries
+        .slice(0, 6)
+        .map((e) => e.path)
+        .join(', ');
+      throw new Error(
+        `로컬 SD 서버(--lora-model-dir)에서 LoRA를 찾을 수 없습니다: "${l.name || baseName}" ` +
+          `(요청 파일명: "${baseName}", 서버 LoRA 캐시 ${serverEntries.length}개` +
+          `${preview ? `: ${preview}` : ''}). ` +
+          `LoRA 파일이 Vault loras 디렉터리에 있는지 확인하거나 다시 선택해 주세요.`
+      );
+    }
+
     const fallbackPath = /\.(safetensors|ckpt|pt|gguf)$/i.test(baseName)
       ? baseName
       : l.name.trim();
     return {
-      path: (matched?.path || fallbackPath).trim(),
+      path: fallbackPath.trim(),
       multiplier: Number(l.weight),
     };
   });
@@ -2936,7 +3047,8 @@ async function buildSdCppLoraPayloadList(
 async function ensureEmbeddedLocalSdServer(
   settings: EngineSettings,
   targetBase: string,
-  onProgress?: (progress: ImageGenerationProgress) => void
+  onProgress?: (progress: ImageGenerationProgress) => void,
+  onSdModelConverted?: GenerateImageParams['onSdModelConverted']
 ): Promise<{ token: string; isSdCppServer: boolean }> {
   const rootBase = normalizeUrl(targetBase).replace(/\/sdapi\/v1.*$/i, '');
   let port = 8081;
@@ -2978,8 +3090,22 @@ async function ensureEmbeddedLocalSdServer(
   const vaePath = resolveSharedSdFilePath(selectedModel?.vaePath, 'vae', sdStudio.sharedPaths);
   const taePath = resolveSharedSdFilePath(selectedModel?.taePath, 'vae', sdStudio.sharedPaths);
 
+  const normalizedWeightType = selectedModel?.weightType
+    ? normalizeSdWeightType(selectedModel.weightType)
+    : undefined;
+  const activeLoraPaths = getEffectiveActiveSdLoras(settings)
+    .filter((l) => l.enabled !== false && Number.isFinite(l.weight) && l.weight !== 0)
+    .map((l) => resolveSharedSdFilePath(l.filePath || l.name, 'lora', sdStudio.sharedPaths))
+    .filter(Boolean);
+
+  const needsAutoQuant =
+    Boolean(normalizedWeightType && isQuantizedSdWeightType(normalizedWeightType)) &&
+    (isSdModelConvertibleToGguf(diffusionModelPath) || isSdModelConvertibleToGguf(checkpointPath));
+
   onProgress?.({
-    phase: `로컬 SD 엔진 (${selectedModel?.name || settings.sdModelName || `포트 ${port}`}) 준비 중...`,
+    phase: needsAutoQuant
+      ? `로컬 SD 모델 GGUF (${normalizedWeightType}) 변환 및 엔진 준비 중...`
+      : `로컬 SD 엔진 (${selectedModel?.name || settings.sdModelName || `포트 ${port}`}) 준비 중...`,
   });
 
   try {
@@ -3000,7 +3126,7 @@ async function ensureEmbeddedLocalSdServer(
       clipVisionPath: selectedModel?.clipVisionPath || undefined,
       tokenizerPath: selectedModel?.tokenizerPath || undefined,
       controlNetPath: selectedModel?.controlNetPath || undefined,
-      weightType: selectedModel?.weightType || undefined,
+      weightType: normalizedWeightType && normalizedWeightType !== 'default' ? normalizedWeightType : undefined,
       prediction: selectedModel?.prediction || undefined,
       vaeFormat: selectedModel?.vaeFormat || undefined,
       rngType: selectedModel?.rngType || undefined,
@@ -3009,6 +3135,7 @@ async function ensureEmbeddedLocalSdServer(
       backend: selectedModel?.backend || undefined,
       modelDir: sdStudio.sharedPaths.modelsDir || undefined,
       loraModelDir: sdStudio.sharedPaths.lorasDir || undefined,
+      loraPaths: activeLoraPaths.length > 0 ? activeLoraPaths : undefined,
       extraArgs: selectedModel?.extraLoadArgs || undefined,
       cpuThreads: selectedModel?.cpuThreads,
       flashAttn: selectedModel?.flashAttn || undefined,
@@ -3025,6 +3152,14 @@ async function ensureEmbeddedLocalSdServer(
       if (!getEffectiveImageToken(settings, 'sd')) {
         token = startRes.localApiToken;
       }
+    }
+    if (startRes?.convertedModelPath && selectedModel?.id && normalizedWeightType) {
+      onSdModelConverted?.({
+        modelId: selectedModel.id,
+        field: startRes.convertedModelField === 'checkpointPath' ? 'checkpointPath' : 'ditModelPath',
+        convertedPath: startRes.convertedModelPath,
+        weightType: normalizedWeightType,
+      });
     }
     sdCppCapCache.set(rootBase, true);
     return { token, isSdCppServer: true };
@@ -3134,7 +3269,12 @@ async function generateViaLaylaSd(
   const sdStudio = resolveSdStudioSettings(settings.sdStudio);
 
   if (isNativeAndroidApp() && isLoopbackHttpUrl(targetBase)) {
-    const ensured = await ensureEmbeddedLocalSdServer(settings, targetBase, params.onProgress);
+    const ensured = await ensureEmbeddedLocalSdServer(
+      settings,
+      targetBase,
+      params.onProgress,
+      params.onSdModelConverted
+    );
     token = ensured.token;
     isSdCppServer = ensured.isSdCppServer;
   }

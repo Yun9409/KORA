@@ -278,18 +278,75 @@ export const SD_WEIGHT_TYPE_PILLS: string[] = [
   'f16',
   'bf16',
   'q8_0',
-  'q6_k',
-  'q5_k',
+  'q6_K',
+  'q5_K',
   'q5_0',
-  'q4_k',
+  'q4_K',
   'q4_0',
-  'q3_k',
-  'q2_k',
+  'q3_K',
+  'q2_K',
   'iq4_xs',
   'iq4_nl',
   'fp8_e4m3',
   'fp8_e5m2',
 ];
+
+const SD_GGML_WEIGHT_TYPE_MAP: Record<string, string> = {
+  default: 'default',
+  f32: 'f32',
+  fp32: 'f32',
+  f16: 'f16',
+  fp16: 'f16',
+  bf16: 'bf16',
+  q8_0: 'q8_0',
+  q8: 'q8_0',
+  q6_k: 'q6_K',
+  q5_k: 'q5_K',
+  q5_1: 'q5_1',
+  q5_0: 'q5_0',
+  q4_k: 'q4_K',
+  q4_1: 'q4_1',
+  q4_0: 'q4_0',
+  q4: 'q4_0',
+  q3_k: 'q3_K',
+  q2_k: 'q2_K',
+  iq4_xs: 'iq4_xs',
+  iq4_nl: 'iq4_nl',
+  fp8_e4m3: 'fp8_e4m3',
+  fp8_e5m2: 'fp8_e5m2',
+};
+
+const SD_QUANTIZED_GGUF_TYPES = new Set<string>([
+  'q4_0',
+  'q4_1',
+  'q5_0',
+  'q5_1',
+  'q8_0',
+  'q2_K',
+  'q3_K',
+  'q4_K',
+  'q5_K',
+  'q6_K',
+  'iq4_xs',
+  'iq4_nl',
+]);
+
+export function normalizeSdWeightType(raw?: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return 'default';
+  return SD_GGML_WEIGHT_TYPE_MAP[trimmed.toLowerCase()] || trimmed;
+}
+
+export function isQuantizedSdWeightType(weightType?: string): boolean {
+  const norm = normalizeSdWeightType(weightType);
+  return SD_QUANTIZED_GGUF_TYPES.has(norm);
+}
+
+export function isSdModelConvertibleToGguf(filePath?: string): boolean {
+  const lower = String(filePath || '').trim().toLowerCase();
+  if (!lower || lower.endsWith('.gguf')) return false;
+  return /\.(safetensors|ckpt|pt|pth|bin)$/i.test(lower);
+}
 
 export const SD_PREDICTION_PILLS: string[] = [
   'default',
@@ -789,7 +846,7 @@ export function createSdModelConfig(
     });
   const kind: SdModelKind = input.kind || (isDit ? 'dit' : 'checkpoint');
 
-  let weightType = input.weightType?.trim();
+  let weightType = input.weightType?.trim() ? normalizeSdWeightType(input.weightType) : undefined;
   if (kind === 'dit' && (!weightType || weightType === 'default')) {
     weightType = 'q4_0';
   }
@@ -1073,8 +1130,9 @@ export function buildActiveSdPayloadExtensions(
     putIfDefined(loadExt, 'autoFit', triToBool(model.autoFit));
     putIfDefined(loadExt, 'cpuThreads', model.cpuThreads);
     if (model.weightType && model.weightType !== 'default') {
-      loadExt.weightType = model.weightType;
-      loadExt.weight_type = model.weightType;
+      const normalizedWt = normalizeSdWeightType(model.weightType);
+      loadExt.weightType = normalizedWt;
+      loadExt.weight_type = normalizedWt;
     }
     if (model.prediction && model.prediction !== 'default') loadExt.prediction = model.prediction;
     if (model.vaeFormat && model.vaeFormat !== 'default') loadExt.vaeFormat = model.vaeFormat;

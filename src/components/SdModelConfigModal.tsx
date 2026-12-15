@@ -25,11 +25,14 @@ import type {
   SdTriState,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
-import type { SdVaultCategory } from '../utils/nativeBridge';
+import { isNativeAndroidApp, KoraOnDevice, type SdVaultCategory } from '../utils/nativeBridge';
 import {
   createSdModelConfig,
   dedupeSdTags,
   isDitModelCandidate,
+  isQuantizedSdWeightType,
+  isSdModelConvertibleToGguf,
+  normalizeSdWeightType,
   pickSdFilesWithVaultFallback,
   pickSdFileWithVaultFallback,
   SD_CHECKPOINT_ARCH_OPTIONS,
@@ -127,6 +130,8 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   const [newEmbPath, setNewEmbPath] = useState('');
   const [pickingFieldKey, setPickingFieldKey] = useState<string | null>(null);
   const [pickErrorMsg, setPickErrorMsg] = useState<string | null>(null);
+  const [convertingModel, setConvertingModel] = useState(false);
+  const [convertNotice, setConvertNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (open && model) {
@@ -162,11 +167,102 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   };
 
   const isDit = isDitModelCandidate(draft);
+  const primaryModelField: 'diffusionModelPath' | 'checkpointPath' =
+    isDit || Boolean(draft.diffusionModelPath?.trim())
+      ? 'diffusionModelPath'
+      : 'checkpointPath';
+  const primaryModelPath = (
+    draft[primaryModelField] ||
+    draft.diffusionModelPath ||
+    draft.checkpointPath ||
+    ''
+  ).trim();
+  const normalizedDraftWeightType = normalizeSdWeightType(draft.weightType);
 
-  const handleSave = () => {
+  const handleConvertNow = async () => {
+    if (convertingModel || !primaryModelPath) return;
+    const wt =
+      normalizedDraftWeightType !== 'default' ? normalizedDraftWeightType : 'q4_0';
+    setPickErrorMsg(null);
+    setConvertNotice(null);
+    setConvertingModel(true);
+    try {
+      const res = await KoraOnDevice.convertSdModel({
+        modelPath: primaryModelPath,
+        weightType: wt,
+        tensorTypeRules: draft.tensorTypeRules || undefined,
+        cpuThreads: draft.cpuThreads,
+        overwrite: true,
+      });
+      if (res?.ok && res.outputPath) {
+        patchDraft({
+          [primaryModelField]: res.outputPath,
+          weightType: wt,
+        });
+        setConvertNotice(`GGUF(${wt}) 변환 완료: ${res.outputPath}`);
+      }
+    } catch (err) {
+      setPickErrorMsg(
+        err instanceof Error ? `GGUF 변환 실패: ${err.message}` : 'GGUF 변환 실패'
+      );
+    } finally {
+      setConvertingModel(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (convertingModel) return;
+    let nextDraft: SdModelConfig = { ...draft };
+    const wt = normalizeSdWeightType(nextDraft.weightType);
+    const srcPath = (
+      nextDraft[primaryModelField] ||
+      nextDraft.diffusionModelPath ||
+      nextDraft.checkpointPath ||
+      ''
+    ).trim();
+
+    if (
+      nextDraft.kind !== 'api' &&
+      isNativeAndroidApp() &&
+      srcPath &&
+      isQuantizedSdWeightType(wt) &&
+      isSdModelConvertibleToGguf(srcPath)
+    ) {
+      try {
+        const status = await KoraOnDevice.getEngineStatus({ light: true }).catch(() => null);
+        if (status?.hasSdCliBinary) {
+          setPickErrorMsg(null);
+          setConvertingModel(true);
+          setConvertNotice(`모델을 ${wt} GGUF 포맷으로 변환 중입니다...`);
+          const conv = await KoraOnDevice.convertSdModel({
+            modelPath: srcPath,
+            weightType: wt,
+            tensorTypeRules: nextDraft.tensorTypeRules || undefined,
+            cpuThreads: nextDraft.cpuThreads,
+          });
+          if (conv?.ok && conv.outputPath) {
+            nextDraft = {
+              ...nextDraft,
+              [primaryModelField]: conv.outputPath,
+              weightType: wt,
+            };
+          }
+        }
+      } catch (err) {
+        setPickErrorMsg(
+          err instanceof Error ? `GGUF 양자화 변환 실패: ${err.message}` : 'GGUF 양자화 변환 실패'
+        );
+        setConvertingModel(false);
+        setConvertNotice(null);
+        return;
+      } finally {
+        setConvertingModel(false);
+      }
+    }
+
     const finalized = createSdModelConfig({
-      ...draft,
-      tags: dedupeSdTags(draft.tags || []),
+      ...nextDraft,
+      tags: dedupeSdTags(nextDraft.tags || []),
     });
     onSave(finalized);
     onClose();
@@ -1060,17 +1156,17 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      Weight type (런타임 로드 정밀도 · 양자화)
+                      Weight type (GGUF 양자화 · 로드 정밀도)
                     </label>
                     {isDit && (
                       <span className="text-[10px] text-violet-500 dark:text-violet-300">
-                        DiT 기본값 q4_0 (파일 변환 아님)
+                        DiT 기본값 q4_0 (자동 GGUF 변환 지원)
                       </span>
                     )}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {SD_WEIGHT_TYPE_PILLS.map((wt) => {
-                      const active = (draft.weightType || 'default') === wt;
+                      const active = normalizeSdWeightType(draft.weightType) === wt;
                       return (
                         <button
                           key={wt}
@@ -1088,8 +1184,39 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     })}
                   </div>
                   <p className="mt-1.5 text-[10.5px] text-slate-500 dark:text-slate-400">
-                    ※ 모델 파일을 직접 변환·재양자화하지 않으며, 연결된 SD 엔진(sd.cpp 등)에 런타임 로드 옵션(weightType)으로 전달됩니다.
+                    ※ .safetensors/.ckpt 모델에 q4_0·q8_0 등 양자화 포맷을 선택하면 저장·실행 시 내장 sd-cli가 실제 .gguf 파일로 변환해 로드합니다.
                   </p>
+                  {isNativeAndroidApp() &&
+                    draft.kind !== 'api' &&
+                    primaryModelPath &&
+                    isSdModelConvertibleToGguf(primaryModelPath) && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={convertingModel}
+                          onClick={() => { void handleConvertNow(); }}
+                          className="kora-btn-glass h-8 px-3 rounded-xl text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1.5 disabled:opacity-45"
+                        >
+                          {convertingModel ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Cpu className="w-3.5 h-3.5" />
+                          )}
+                          {convertingModel
+                            ? 'GGUF 변환 중…'
+                            : `지금 ${
+                                normalizedDraftWeightType !== 'default'
+                                  ? normalizedDraftWeightType
+                                  : 'q4_0'
+                              } GGUF 변환`}
+                        </button>
+                        {convertNotice && (
+                          <span className="text-[10.5px] text-emerald-600 dark:text-emerald-300 break-all">
+                            {convertNotice}
+                          </span>
+                        )}
+                      </div>
+                    )}
                 </div>
 
                 <div>
@@ -1247,17 +1374,20 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={convertingModel}
               onClick={onClose}
-              className="kora-btn-glass h-9 px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+              className="kora-btn-glass h-9 px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-45"
             >
               취소
             </button>
             <button
               type="button"
-              onClick={handleSave}
-              className="kora-btn-primary h-9 px-5 rounded-xl text-xs font-semibold"
+              disabled={convertingModel}
+              onClick={() => { void handleSave(); }}
+              className="kora-btn-primary h-9 px-5 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45"
             >
-              설정 저장
+              {convertingModel && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {convertingModel ? 'GGUF 변환 중…' : '설정 저장'}
             </button>
           </div>
         </div>

@@ -29,7 +29,7 @@ import type {
   SdModelRuntimeTag,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
-import type { SdVaultFileEntry } from '../utils/nativeBridge';
+import { isNativeAndroidApp, KoraOnDevice, type SdVaultFileEntry } from '../utils/nativeBridge';
 import { validateSdApiBodyTemplate } from '../utils/imageBackends';
 import {
   autoPairFamilyEncodersAndVae,
@@ -38,7 +38,10 @@ import {
   DEFAULT_SD_API_BODY_TEMPLATES,
   findLatestGalleryImageForModel,
   isDitModelCandidate,
+  isQuantizedSdWeightType,
+  isSdModelConvertibleToGguf,
   normalizeModelMatchKey,
+  normalizeSdWeightType,
   pickSdFileWithVaultFallback,
   SD_CHECKPOINT_ARCH_OPTIONS,
   SD_DIT_ARCH_OPTIONS,
@@ -109,6 +112,8 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   const [addRuntimeTags, setAddRuntimeTags] = useState<SdModelRuntimeTag[]>(['downloaded']);
   const [pickingAddFile, setPickingAddFile] = useState(false);
   const [pickAddError, setPickAddError] = useState<string | null>(null);
+  const [convertingAddModel, setConvertingAddModel] = useState(false);
+  const [convertAddProgress, setConvertAddProgress] = useState<string | null>(null);
   // API tab fields
   const [addApiKey, setAddApiKey] = useState('');
   const [showAddApiKey, setShowAddApiKey] = useState(false);
@@ -365,7 +370,8 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
     }
   };
 
-  const handleSubmitAdd = () => {
+  const handleSubmitAdd = async () => {
+    if (convertingAddModel) return;
     const cleanName = addName.trim() || addApiModelName.trim() || addPath.trim();
     if (!cleanName) return;
     if (addKind === 'api' && addApiBodyTemplate.trim()) {
@@ -376,6 +382,49 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
       }
       setApiTemplateError(null);
     }
+
+    let finalModelPath = addPath.trim() || cleanName;
+    const effectiveWeightType = normalizeSdWeightType(
+      addKind === 'dit' ? addWeightType || 'q4_0' : addWeightType
+    );
+
+    if (
+      addKind !== 'api' &&
+      isNativeAndroidApp() &&
+      addPath.trim() &&
+      isQuantizedSdWeightType(effectiveWeightType) &&
+      isSdModelConvertibleToGguf(addPath.trim())
+    ) {
+      try {
+        const status = await KoraOnDevice.getEngineStatus({ light: true }).catch(() => null);
+        if (status?.hasSdCliBinary) {
+          setPickAddError(null);
+          setConvertingAddModel(true);
+          setConvertAddProgress(
+            `선택한 모델을 ${effectiveWeightType} GGUF 포맷으로 변환 중입니다... (크기에 따라 수십 초~수 분 소요)`
+          );
+          const conv = await KoraOnDevice.convertSdModel({
+            modelPath: addPath.trim(),
+            weightType: effectiveWeightType,
+          });
+          if (conv?.ok && conv.outputPath) {
+            finalModelPath = conv.outputPath;
+            setAddPath(conv.outputPath);
+          }
+        }
+      } catch (err) {
+        setPickAddError(
+          err instanceof Error
+            ? `GGUF 양자화 변환 실패: ${err.message}`
+            : 'GGUF 양자화 변환 중 오류가 발생했습니다.'
+        );
+        return;
+      } finally {
+        setConvertingAddModel(false);
+        setConvertAddProgress(null);
+      }
+    }
+
     const extraTags = addTagsText
       .split(',')
       .map((s) => s.trim())
@@ -385,15 +434,15 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
       kind: addKind,
       ditArch: addKind === 'dit' ? addDitArch : undefined,
       checkpointArch: addKind === 'checkpoint' ? addCheckpointArch : undefined,
-      checkpointPath: addKind === 'checkpoint' ? addPath.trim() || cleanName : undefined,
-      diffusionModelPath: addKind === 'dit' ? addPath.trim() || cleanName : undefined,
+      checkpointPath: addKind === 'checkpoint' ? finalModelPath : undefined,
+      diffusionModelPath: addKind === 'dit' ? finalModelPath : undefined,
       vaePath: addKind !== 'api' ? addVaePath.trim() || undefined : undefined,
       apiEndpoint: addKind === 'api' ? addPath.trim() : undefined,
       apiKey: addKind === 'api' ? addApiKey.trim() || undefined : undefined,
       apiModelName: addKind === 'api' ? addApiModelName.trim() || cleanName : undefined,
       apiBodyTemplate: addKind === 'api' ? addApiBodyTemplate.trim() || undefined : undefined,
       apiBodyTemplatePresetId: addKind === 'api' ? addApiPresetId : undefined,
-      weightType: addKind === 'dit' ? addWeightType || 'q4_0' : addWeightType,
+      weightType: effectiveWeightType,
       tags: extraTags,
       runtimeTags: addRuntimeTags,
       downloaded: addKind === 'api' ? false : addRuntimeTags.includes('downloaded'),
@@ -780,7 +829,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                     className="kora-input w-full h-9 px-2.5 rounded-xl text-xs text-slate-900 dark:text-white"
                   />
                   <p className="text-[11px] text-violet-600 dark:text-violet-300">
-                    DiT 등록 시 런타임 로드 정밀도(weightType)가 기본 <span className="font-mono font-semibold">q4_0</span>으로 지정되며, 보관함의 같은 계열 인코더·VAE가 자동 연결됩니다. (원본 모델 파일을 직접 변환·재양자화하지 않으며, 연결된 SD 엔진이 지원할 때 로드 시 적용됩니다.)
+                    DiT 등록 시 양자화 정밀도(weightType)가 기본 <span className="font-mono font-semibold">q4_0</span>으로 지정되며, 보관함의 같은 계열 인코더·VAE가 자동 연결됩니다. (.safetensors/.ckpt 등록 시 내장 sd-cli가 GGUF로 자동 변환하여 저장·실행합니다.)
                   </p>
                 </div>
               )}
@@ -939,8 +988,14 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                       </div>
                     </div>
                     <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                      ※ 파일 자체를 재양자화하지 않고, 연결된 SD 엔진(sd.cpp 등)에 로드 옵션으로 전달됩니다.
+                      ※ q4_0·q8_0 등 GGUF 양자화 포맷 선택 시 내장 sd-cli가 등록/실행 단계에서 .gguf 파일로 자동 변환합니다. (f16·bf16·default는 런타임 로드 옵션으로 적용됩니다.)
                     </p>
+                    {convertAddProgress && (
+                      <div className="flex items-center gap-2 rounded-xl border border-[#3B9EFF]/35 bg-[#3B9EFF]/10 px-3 py-2 text-[11px] text-[#1A7FE8] dark:text-[#7CC4FF]">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span>{convertAddProgress}</span>
+                      </div>
+                    )}
                   </div>
                 </>
               ) : (
@@ -1108,18 +1163,20 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
             <div className="bg-slate-50 dark:bg-[#141821] px-4 py-3 border-t border-slate-200 dark:border-white/[0.08] flex justify-end gap-2 shrink-0">
               <button
                 type="button"
+                disabled={convertingAddModel}
                 onClick={() => setShowAddForm(false)}
-                className="kora-btn-glass h-9 px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+                className="kora-btn-glass h-9 px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-45"
               >
                 취소
               </button>
               <button
                 type="button"
-                disabled={!addName.trim() && !addPath.trim() && !addApiModelName.trim()}
-                onClick={handleSubmitAdd}
-                className="kora-btn-primary h-9 px-5 rounded-xl text-xs font-semibold disabled:opacity-45"
+                disabled={convertingAddModel || (!addName.trim() && !addPath.trim() && !addApiModelName.trim())}
+                onClick={() => { void handleSubmitAdd(); }}
+                className="kora-btn-primary h-9 px-5 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45"
               >
-                등록 및 선택
+                {convertingAddModel && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {convertingAddModel ? 'GGUF 변환 중…' : '등록 및 선택'}
               </button>
             </div>
           </div>

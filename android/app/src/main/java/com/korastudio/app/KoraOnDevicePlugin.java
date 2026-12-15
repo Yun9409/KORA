@@ -1505,20 +1505,25 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (!light) {
                     File llamaBin = getNativeBinary("libllama_server.so");
                     File sdBin = getNativeBinary("libsd_server.so");
+                    File sdCliBin = getNativeBinary("libsd_cli.so");
                     ret.put("hasLlamaBinary", llamaBin.exists() && llamaBin.canExecute());
                     ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
                     ret.put("hasSdBinary", sdBin.exists() && sdBin.canExecute());
                     ret.put("sdBinaryPath", sdBin.getAbsolutePath());
+                    ret.put("hasSdCliBinary", sdCliBin.exists() && sdCliBin.canExecute());
+                    ret.put("sdCliBinaryPath", sdCliBin.getAbsolutePath());
                     ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
                     ret.put("hasAllFilesAccess", hasAllFilesAccess());
                     ret.put("llamaLogTail", getLlamaLogTail());
                     ret.put("sdLogTail", getSdLogTail());
                 } else {
                     File sdBinLight = getNativeBinary("libsd_server.so");
+                    File sdCliBinLight = getNativeBinary("libsd_cli.so");
                     ret.put("hasLlamaBinary", llamaAlive);
                     ret.put("llamaBinaryPath", "");
                     ret.put("hasSdBinary", sdAlive || (sdBinLight.exists() && sdBinLight.canExecute()));
                     ret.put("sdBinaryPath", "");
+                    ret.put("hasSdCliBinary", sdCliBinLight.exists() && sdCliBinLight.canExecute());
                     ret.put("nativeLibDir", "");
                     ret.put("hasAllFilesAccess", true);
                     ret.put("llamaLogTail", "");
@@ -3577,6 +3582,447 @@ public class KoraOnDevicePlugin extends Plugin {
         return s != null ? s.trim() : "";
     }
 
+    private static String normalizeSdGgmlWeightType(String raw) {
+        String trimmed = safeTrimStr(raw);
+        if (trimmed.isEmpty() || "default".equalsIgnoreCase(trimmed)) {
+            return "";
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        switch (lower) {
+            case "f32":
+            case "fp32":
+                return "f32";
+            case "f16":
+            case "fp16":
+                return "f16";
+            case "bf16":
+                return "bf16";
+            case "q8_0":
+            case "q8":
+                return "q8_0";
+            case "q6_k":
+                return "q6_K";
+            case "q5_k":
+                return "q5_K";
+            case "q5_1":
+                return "q5_1";
+            case "q5_0":
+                return "q5_0";
+            case "q4_k":
+                return "q4_K";
+            case "q4_1":
+                return "q4_1";
+            case "q4_0":
+            case "q4":
+                return "q4_0";
+            case "q3_k":
+                return "q3_K";
+            case "q2_k":
+                return "q2_K";
+            case "iq4_xs":
+                return "iq4_xs";
+            case "iq4_nl":
+                return "iq4_nl";
+            case "fp8_e4m3":
+                return "fp8_e4m3";
+            case "fp8_e5m2":
+                return "fp8_e5m2";
+            default:
+                return trimmed;
+        }
+    }
+
+    private static boolean isQuantizedGgufWeightType(String normalizedWeightType) {
+        if (normalizedWeightType == null || normalizedWeightType.isEmpty()) return false;
+        switch (normalizedWeightType) {
+            case "q4_0":
+            case "q4_1":
+            case "q5_0":
+            case "q5_1":
+            case "q8_0":
+            case "q2_K":
+            case "q3_K":
+            case "q4_K":
+            case "q5_K":
+            case "q6_K":
+            case "iq4_xs":
+            case "iq4_nl":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean isSupportedSdConvertWeightType(String normalizedWeightType) {
+        if (isQuantizedGgufWeightType(normalizedWeightType)) return true;
+        return "f16".equals(normalizedWeightType)
+            || "bf16".equals(normalizedWeightType)
+            || "f32".equals(normalizedWeightType);
+    }
+
+    private static boolean isConvertibleSourceModelPath(String path) {
+        String lower = safeTrimStr(path).toLowerCase(Locale.ROOT);
+        if (lower.isEmpty() || lower.endsWith(".gguf")) return false;
+        return lower.endsWith(".safetensors")
+            || lower.endsWith(".ckpt")
+            || lower.endsWith(".pt")
+            || lower.endsWith(".pth")
+            || lower.endsWith(".bin");
+    }
+
+    private static String canonicalPathOrAbs(File file) {
+        if (file == null) return "";
+        try {
+            return file.getCanonicalPath();
+        } catch (IOException e) {
+            return file.getAbsolutePath();
+        }
+    }
+
+    private static void copyFileWithTempAtomic(File src, File dst) throws IOException {
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            parent.mkdirs();
+        }
+        File tmp = new File(parent, "." + dst.getName() + ".part");
+        if (tmp.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+        }
+        byte[] buf = new byte[256 * 1024];
+        try (InputStream in = new BufferedInputStream(new FileInputStream(src), buf.length);
+             OutputStream out = new BufferedOutputStream(new FileOutputStream(tmp), buf.length)) {
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+        } catch (IOException ex) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw ex;
+        }
+        if (dst.exists() && !dst.delete()) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new IOException("기존 대상 파일 덮어쓰기 실패: " + dst.getAbsolutePath());
+        }
+        if (!tmp.renameTo(dst)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new IOException("임시 파일 이름 변경 실패: " + dst.getAbsolutePath());
+        }
+    }
+
+    private static File buildConvertedGgufTargetFile(File srcFile, String normalizedWeightType, File sdVaultRoot) {
+        String name = srcFile.getName();
+        int dot = name.lastIndexOf('.');
+        String stem = dot > 0 ? name.substring(0, dot) : name;
+        String suffix = "-" + normalizedWeightType + ".gguf";
+        String outName = sanitizeVaultModelFileName(stem + suffix, "model" + suffix);
+
+        File parent = srcFile.getParentFile();
+        if (parent != null && parent.isDirectory() && parent.canWrite()) {
+            return new File(parent, outName);
+        }
+        if (sdVaultRoot != null) {
+            File ckptDir = new File(sdVaultRoot, "checkpoints");
+            if (!ckptDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                ckptDir.mkdirs();
+            }
+            return new File(ckptDir, outName);
+        }
+        return new File(parent != null ? parent : srcFile, outName);
+    }
+
+    private List<String> stageSdLoraFilesIntoDir(JSArray loraPaths, File sdVaultRoot, String effLoraDir) {
+        List<String> staged = new ArrayList<>();
+        if (loraPaths == null || loraPaths.length() == 0 || effLoraDir == null || effLoraDir.isEmpty()) {
+            return staged;
+        }
+        File loraDirFile = new File(effLoraDir);
+        if (!loraDirFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            loraDirFile.mkdirs();
+        }
+        ensureNoMediaFile(loraDirFile, false);
+        String canonicalLoraRoot = canonicalPathOrAbs(loraDirFile);
+
+        for (int i = 0; i < loraPaths.length(); i++) {
+            String raw = "";
+            try {
+                raw = safeTrimStr(loraPaths.getString(i));
+            } catch (Exception ignored) {
+                continue;
+            }
+            if (raw.isEmpty()) continue;
+
+            String resolved = resolveSdInputPath(raw, sdVaultRoot, "loras", effLoraDir);
+            if (resolved == null || resolved.isEmpty()) continue;
+            File srcFile = new File(resolved);
+            if (!srcFile.isFile() || !srcFile.canRead()) continue;
+
+            String canonicalSrc = canonicalPathOrAbs(srcFile);
+            if (canonicalSrc.equals(canonicalLoraRoot) || canonicalSrc.startsWith(canonicalLoraRoot + File.separator)) {
+                staged.add(canonicalSrc);
+                continue;
+            }
+
+            String safeName = sanitizeVaultModelFileName(srcFile.getName(), "lora_" + i + ".safetensors");
+            File destFile = new File(loraDirFile, safeName);
+            try {
+                if (!destFile.isFile() || destFile.length() != srcFile.length()) {
+                    copyFileWithTempAtomic(srcFile, destFile);
+                }
+                staged.add(canonicalPathOrAbs(destFile));
+            } catch (Exception ignored) {
+                // keep going so other LoRAs or already-staged vault files still work
+            }
+        }
+        return staged;
+    }
+
+    private static final class SdConvertOutcome {
+        final File outputFile;
+        final boolean skipped;
+        final String logTail;
+
+        SdConvertOutcome(File outputFile, boolean skipped, String logTail) {
+            this.outputFile = outputFile;
+            this.skipped = skipped;
+            this.logTail = logTail;
+        }
+    }
+
+    private SdConvertOutcome convertSdModelInternal(
+        File sdCliBin,
+        File inputFile,
+        File outputFile,
+        String normalizedWeightType,
+        String tensorTypeRules,
+        int threads,
+        boolean overwrite
+    ) throws Exception {
+        if (!isSupportedSdConvertWeightType(normalizedWeightType)) {
+            throw new IllegalArgumentException("GGUF 변환에 지원되지 않는 양자화 포맷입니다: " + normalizedWeightType);
+        }
+        if (!overwrite && outputFile.isFile() && outputFile.length() > (1024L * 1024L)) {
+            return new SdConvertOutcome(outputFile, true, "기존 변환 GGUF 파일 재사용: " + outputFile.getAbsolutePath());
+        }
+        if (sdCliBin == null || !sdCliBin.exists() || !sdCliBin.canExecute()) {
+            throw new IllegalStateException("내장 GGUF 변환 바이너리(libsd_cli.so)가 현재 APK에 포함되어 있지 않습니다.");
+        }
+        File outParent = outputFile.getParentFile();
+        if (outParent != null && !outParent.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            outParent.mkdirs();
+        }
+        if (outParent != null) {
+            ensureNoMediaFile(outParent, false);
+        }
+
+        final String tmpName = ".kora_convert_" + System.currentTimeMillis() + "_" + outputFile.getName();
+        final File tmpOut = new File(outParent != null ? outParent : getContext().getCacheDir(),
+            tmpName.toLowerCase(Locale.ROOT).endsWith(".gguf") ? tmpName : (tmpName + ".gguf"));
+        if (tmpOut.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            tmpOut.delete();
+        }
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(sdCliBin.getAbsolutePath());
+        cmd.add("-M");
+        cmd.add("convert");
+        cmd.add("-m");
+        cmd.add(canonicalPathOrAbs(inputFile));
+        cmd.add("--type");
+        cmd.add(normalizedWeightType);
+        cmd.add("-o");
+        cmd.add(tmpOut.getAbsolutePath());
+        cmd.add("-t");
+        cmd.add(String.valueOf(Math.max(1, threads)));
+        if (tensorTypeRules != null && !tensorTypeRules.trim().isEmpty()) {
+            cmd.add("--tensor-type-rules");
+            cmd.add(tensorTypeRules.trim());
+        }
+
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        configureNativeAcceleratorEnv(pb, "cpu", 1, false);
+        pb.redirectErrorStream(true);
+        pb.directory(getContext().getCacheDir());
+
+        final Process proc = pb.start();
+        final List<String> logs = Collections.synchronizedList(new ArrayList<>());
+        final CountDownLatch logDone = new CountDownLatch(1);
+        IO_EXECUTOR.execute(() -> {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (!line.isEmpty()) {
+                        synchronized (logs) {
+                            if (logs.size() >= 120) {
+                                logs.remove(0);
+                            }
+                            logs.add(line);
+                        }
+                        if (line.contains("%") || line.contains("convert") || line.contains("tensor") || line.contains("error") || line.contains("WARN")) {
+                            try {
+                                JSObject evt = new JSObject();
+                                evt.put("line", line);
+                                evt.put("weightType", normalizedWeightType);
+                                evt.put("inputPath", inputFile.getAbsolutePath());
+                                notifyListeners("sdModelConvertProgress", evt);
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // closed on exit
+            } finally {
+                logDone.countDown();
+            }
+        });
+
+        boolean finished = proc.waitFor(1_200_000L, TimeUnit.MILLISECONDS);
+        if (!finished) {
+            try { proc.destroyForcibly(); } catch (Throwable ignored) {}
+            //noinspection ResultOfMethodCallIgnored
+            tmpOut.delete();
+            throw new IllegalStateException("GGUF 양자화 변환 시간이 20분을 초과하여 중단되었습니다.");
+        }
+        try {
+            logDone.await(2000L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        StringBuilder tailSb = new StringBuilder();
+        synchronized (logs) {
+            int start = Math.max(0, logs.size() - 25);
+            for (int i = start; i < logs.size(); i++) {
+                if (tailSb.length() > 0) tailSb.append('\n');
+                tailSb.append(logs.get(i));
+            }
+        }
+        String logTail = tailSb.toString();
+
+        int exit = proc.exitValue();
+        if (exit != 0 || !tmpOut.isFile() || tmpOut.length() <= 0L) {
+            //noinspection ResultOfMethodCallIgnored
+            tmpOut.delete();
+            throw new IllegalStateException("sd-cli GGUF 변환 실패 (exit " + exit + "): " + (logTail.isEmpty() ? "(출력 없음)" : logTail));
+        }
+
+        if (outputFile.exists() && !outputFile.delete()) {
+            //noinspection ResultOfMethodCallIgnored
+            tmpOut.delete();
+            throw new IOException("기존 출력 GGUF 파일을 삭제할 수 없습니다: " + outputFile.getAbsolutePath());
+        }
+        if (!tmpOut.renameTo(outputFile)) {
+            try {
+                copyFileWithTempAtomic(tmpOut, outputFile);
+                //noinspection ResultOfMethodCallIgnored
+                tmpOut.delete();
+            } catch (IOException ex) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpOut.delete();
+                throw ex;
+            }
+        }
+        return new SdConvertOutcome(outputFile, false, logTail);
+    }
+
+    @PluginMethod
+    public void convertSdModel(PluginCall call) {
+        final String rawModelPath = safeTrimStr(call.getString("modelPath", ""));
+        if (rawModelPath.isEmpty()) {
+            call.reject("변환할 모델 파일 경로(modelPath)가 비어 있습니다.");
+            return;
+        }
+        final String rawWeightType = safeTrimStr(call.getString("weightType", "q4_0"));
+        final String rawOutputPath = safeTrimStr(call.getString("outputPath", ""));
+        final String tensorTypeRules = safeTrimStr(call.getString("tensorTypeRules", ""));
+        final int requestedThreads = safeInt(call, "cpuThreads", 0);
+        final boolean overwrite = safeBool(call, "overwrite", false);
+
+        IO_EXECUTOR.execute(() -> {
+            synchronized (engineSwitchLock) {
+                try {
+                    Context ctx = getContext();
+                    File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
+                    String effModelDir = sdVaultRoot != null ? canonicalPathOrAbs(sdVaultRoot) : "";
+                    String resolvedInput = resolveSdInputPath(rawModelPath, sdVaultRoot, "checkpoints", effModelDir);
+                    if (resolvedInput == null || resolvedInput.isEmpty()) {
+                        call.reject("변환할 모델 파일을 찾을 수 없습니다: " + rawModelPath);
+                        return;
+                    }
+                    File inputFile = new File(resolvedInput);
+                    if (!inputFile.isFile() || !inputFile.canRead()) {
+                        call.reject("변환할 모델 파일을 읽을 수 없습니다: " + resolvedInput);
+                        return;
+                    }
+                    String normType = normalizeSdGgmlWeightType(rawWeightType.isEmpty() ? "q4_0" : rawWeightType);
+                    if (normType.isEmpty()) {
+                        normType = "q4_0";
+                    }
+                    if (!isSupportedSdConvertWeightType(normType)) {
+                        call.reject("GGUF 변환에 지원되지 않는 weightType입니다: " + normType);
+                        return;
+                    }
+
+                    File outFile = !rawOutputPath.isEmpty()
+                        ? new File(rawOutputPath)
+                        : buildConvertedGgufTargetFile(inputFile, normType, sdVaultRoot);
+
+                    if (inputFile.getName().toLowerCase(Locale.ROOT).endsWith(".gguf") && !overwrite) {
+                        JSObject sameRet = new JSObject();
+                        sameRet.put("ok", true);
+                        sameRet.put("converted", false);
+                        sameRet.put("skipped", true);
+                        sameRet.put("inputPath", canonicalPathOrAbs(inputFile));
+                        sameRet.put("outputPath", canonicalPathOrAbs(inputFile));
+                        sameRet.put("weightType", normType);
+                        sameRet.put("sizeBytes", inputFile.length());
+                        sameRet.put("logTail", "이미 GGUF 포맷 모델입니다.");
+                        call.resolve(sameRet);
+                        return;
+                    }
+
+                    ensureAllLocalEnginesUnloadedInternal("convertSdModel", false, false, null);
+
+                    int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
+                    int effThreads = requestedThreads > 0
+                        ? Math.max(1, Math.min(availCores, requestedThreads))
+                        : detectPerformanceCoreCount();
+
+                    File sdCliBin = getNativeBinary("libsd_cli.so");
+                    SdConvertOutcome outcome = convertSdModelInternal(
+                        sdCliBin,
+                        inputFile,
+                        outFile,
+                        normType,
+                        tensorTypeRules,
+                        effThreads,
+                        overwrite
+                    );
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("converted", !outcome.skipped);
+                    ret.put("skipped", outcome.skipped);
+                    ret.put("inputPath", canonicalPathOrAbs(inputFile));
+                    ret.put("outputPath", canonicalPathOrAbs(outcome.outputFile));
+                    ret.put("weightType", normType);
+                    ret.put("sizeBytes", outcome.outputFile.length());
+                    ret.put("logTail", outcome.logTail);
+                    call.resolve(ret);
+                } catch (Exception e) {
+                    call.reject("SD 모델 GGUF 변환 실패: " + (e.getMessage() != null ? e.getMessage() : e.toString()));
+                }
+            }
+        });
+    }
+
     private String resolveSdInputPath(String rawPath, File sdVaultRoot, String subDir, String modelDir) {
         String trimmed = safeTrimStr(rawPath);
         if (trimmed.isEmpty()) return "";
@@ -3651,6 +4097,7 @@ public class KoraOnDevicePlugin extends Plugin {
         final String customModelDir = safeTrimStr(call.getString("modelDir", ""));
         final String customLoraDir = safeTrimStr(call.getString("loraModelDir", ""));
         final String extraArgs = safeTrimStr(call.getString("extraArgs", ""));
+        final JSArray loraPathsRaw = call.getArray("loraPaths");
         final int requestedThreads = safeInt(call, "cpuThreads", 0);
         final String flashAttn = safeTrimStr(call.getString("flashAttn", "default"));
         final String mmapMode = safeTrimStr(call.getString("mmap", "default"));
@@ -3676,12 +4123,20 @@ public class KoraOnDevicePlugin extends Plugin {
                         ensureNoMediaFile(lorasSub, false);
                     }
 
-                    String effModelDir = !customModelDir.isEmpty()
+                    String rawEffModelDir = !customModelDir.isEmpty()
                         ? customModelDir
                         : (sdVaultRoot != null ? sdVaultRoot.getAbsolutePath() : "");
-                    String effLoraDir = !customLoraDir.isEmpty()
+                    String effModelDir = rawEffModelDir.isEmpty()
+                        ? ""
+                        : canonicalPathOrAbs(new File(rawEffModelDir));
+                    String rawEffLoraDir = !customLoraDir.isEmpty()
                         ? customLoraDir
                         : (sdVaultRoot != null ? new File(sdVaultRoot, "loras").getAbsolutePath() : "");
+                    String effLoraDir = rawEffLoraDir.isEmpty()
+                        ? ""
+                        : canonicalPathOrAbs(new File(rawEffLoraDir));
+
+                    stageSdLoraFilesIntoDir(loraPathsRaw, sdVaultRoot, effLoraDir);
 
                     String resCkpt = resolveSdInputPath(checkpointPath, sdVaultRoot, "checkpoints", effModelDir);
                     if (resCkpt == null) {
@@ -3759,16 +4214,49 @@ public class KoraOnDevicePlugin extends Plugin {
                         return;
                     }
 
+                    final String normWeightType = normalizeSdGgmlWeightType(weightType);
+                    final File sdCliBin = getNativeBinary("libsd_cli.so");
+                    final boolean hasSdCli = sdCliBin.exists() && sdCliBin.canExecute();
+
+                    String effCkpt = resCkpt;
+                    String effDiff = resDiff;
+                    String convertedModelPath = "";
+                    String convertedModelField = "";
+                    boolean modelConverted = false;
+
+                    // If a pre-converted GGUF already exists for the requested quantized weightType, reuse it immediately
+                    if (isQuantizedGgufWeightType(normWeightType)) {
+                        if (!effDiff.isEmpty() && isConvertibleSourceModelPath(effDiff)) {
+                            File existingGguf = buildConvertedGgufTargetFile(new File(effDiff), normWeightType, sdVaultRoot);
+                            if (existingGguf.isFile() && existingGguf.length() > (1024L * 1024L)) {
+                                effDiff = canonicalPathOrAbs(existingGguf);
+                                convertedModelPath = effDiff;
+                                convertedModelField = "ditModelPath";
+                            }
+                        } else if (!effCkpt.isEmpty() && isConvertibleSourceModelPath(effCkpt)) {
+                            File existingGguf = buildConvertedGgufTargetFile(new File(effCkpt), normWeightType, sdVaultRoot);
+                            if (existingGguf.isFile() && existingGguf.length() > (1024L * 1024L)) {
+                                effCkpt = canonicalPathOrAbs(existingGguf);
+                                convertedModelPath = effCkpt;
+                                convertedModelField = "checkpointPath";
+                            }
+                        }
+                    }
+
+                    boolean primaryIsGguf = (!effDiff.isEmpty() && effDiff.toLowerCase(Locale.ROOT).endsWith(".gguf"))
+                        || (!effCkpt.isEmpty() && effCkpt.toLowerCase(Locale.ROOT).endsWith(".gguf"));
+                    String effServerWeightType = primaryIsGguf ? "" : normWeightType;
+
                     String effDisplayName = !modelName.isEmpty()
                         ? modelName
-                        : (!resDiff.isEmpty() ? new File(resDiff).getName() : (!resCkpt.isEmpty() ? new File(resCkpt).getName() : "sd-server"));
+                        : (!effDiff.isEmpty() ? new File(effDiff).getName() : (!effCkpt.isEmpty() ? new File(effCkpt).getName() : "sd-server"));
 
                     String reqSignature = String.join("|",
                         String.valueOf(port),
-                        resCkpt, resDiff, resHighNoise, resUncond,
+                        effCkpt, effDiff, resHighNoise, resUncond,
                         resVae, resTae, resClipL, resClipG, resT5,
                         resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
-                        weightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
+                        effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
                         requestedBackend, effModelDir, effLoraDir, extraArgs,
                         String.valueOf(requestedThreads), flashAttn, mmapMode,
                         offloadParamsToCpu, keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
@@ -3786,6 +4274,9 @@ public class KoraOnDevicePlugin extends Plugin {
                             reusedRet.put("backend", sdActiveBackend);
                             reusedRet.put("modelName", sdLoadedModel);
                             reusedRet.put("loraModelDir", effLoraDir);
+                            reusedRet.put("convertedModelPath", convertedModelPath);
+                            reusedRet.put("convertedModelField", convertedModelField);
+                            reusedRet.put("modelConverted", false);
                             call.resolve(reusedRet);
                             return;
                         }
@@ -3798,13 +4289,51 @@ public class KoraOnDevicePlugin extends Plugin {
                         ? Math.max(1, Math.min(availCores, requestedThreads))
                         : detectPerformanceCoreCount();
 
+                    if (hasSdCli && isQuantizedGgufWeightType(normWeightType)) {
+                        if (!effDiff.isEmpty() && isConvertibleSourceModelPath(effDiff)) {
+                            File srcFile = new File(effDiff);
+                            File outFile = buildConvertedGgufTargetFile(srcFile, normWeightType, sdVaultRoot);
+                            SdConvertOutcome outcome = convertSdModelInternal(
+                                sdCliBin, srcFile, outFile, normWeightType, tensorTypeRules, effThreads, false
+                            );
+                            effDiff = canonicalPathOrAbs(outcome.outputFile);
+                            convertedModelPath = effDiff;
+                            convertedModelField = "ditModelPath";
+                            modelConverted = !outcome.skipped;
+                        } else if (!effCkpt.isEmpty() && isConvertibleSourceModelPath(effCkpt)) {
+                            File srcFile = new File(effCkpt);
+                            File outFile = buildConvertedGgufTargetFile(srcFile, normWeightType, sdVaultRoot);
+                            SdConvertOutcome outcome = convertSdModelInternal(
+                                sdCliBin, srcFile, outFile, normWeightType, tensorTypeRules, effThreads, false
+                            );
+                            effCkpt = canonicalPathOrAbs(outcome.outputFile);
+                            convertedModelPath = effCkpt;
+                            convertedModelField = "checkpointPath";
+                            modelConverted = !outcome.skipped;
+                        }
+                        primaryIsGguf = (!effDiff.isEmpty() && effDiff.toLowerCase(Locale.ROOT).endsWith(".gguf"))
+                            || (!effCkpt.isEmpty() && effCkpt.toLowerCase(Locale.ROOT).endsWith(".gguf"));
+                        effServerWeightType = primaryIsGguf ? "" : normWeightType;
+                        reqSignature = String.join("|",
+                            String.valueOf(port),
+                            effCkpt, effDiff, resHighNoise, resUncond,
+                            resVae, resTae, resClipL, resClipG, resT5,
+                            resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
+                            effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
+                            requestedBackend, effModelDir, effLoraDir, extraArgs,
+                            String.valueOf(requestedThreads), flashAttn, mmapMode,
+                            offloadParamsToCpu, keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
+                            diffusionFlashAttn, vaeTiling
+                        );
+                    }
+
                     boolean forceCpu = "cpu".equalsIgnoreCase(requestedBackend);
                     String firstErr = launchSdAttempt(
                         sdBin, port, effDisplayName, effModelDir, effLoraDir,
-                        resCkpt, resDiff, resHighNoise, resUncond,
+                        effCkpt, effDiff, resHighNoise, resUncond,
                         resVae, resTae, resClipL, resClipG, resT5,
                         resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
-                        weightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
+                        effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
                         effThreads, flashAttn, mmapMode, offloadParamsToCpu,
                         keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
                         diffusionFlashAttn, vaeTiling, extraArgs, forceCpu, false
@@ -3815,10 +4344,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         System.gc();
                         String cpuRetryErr = launchSdAttempt(
                             sdBin, port, effDisplayName, effModelDir, effLoraDir,
-                            resCkpt, resDiff, resHighNoise, resUncond,
+                            effCkpt, effDiff, resHighNoise, resUncond,
                             resVae, resTae, resClipL, resClipG, resT5,
                             resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
-                            weightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
+                            effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
                             effThreads, flashAttn, mmapMode, offloadParamsToCpu,
                             keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
                             diffusionFlashAttn, vaeTiling, extraArgs, true, true
@@ -3846,6 +4375,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("backend", sdActiveBackend);
                     ret.put("modelName", sdLoadedModel);
                     ret.put("loraModelDir", effLoraDir);
+                    ret.put("convertedModelPath", convertedModelPath);
+                    ret.put("convertedModelField", convertedModelField);
+                    ret.put("modelConverted", modelConverted);
                     call.resolve(ret);
                 } catch (Exception e) {
                     stopSdInternal();

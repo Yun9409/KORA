@@ -594,6 +594,28 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   : undefined,
               }));
             },
+            onSdModelConverted: ({ modelId, field, convertedPath, weightType }) => {
+              const targetField = field === 'checkpointPath' ? 'checkpointPath' : 'diffusionModelPath';
+              const nextModels = studio.models.map((m) =>
+                m.id === modelId
+                  ? {
+                      ...m,
+                      [targetField]: convertedPath,
+                      weightType,
+                    }
+                  : m
+              );
+              onUpdateSettings({
+                ...(studio.selectedModelId === modelId || !studio.selectedModelId
+                  ? { sdModelName: convertedPath }
+                  : {}),
+                sdStudio: {
+                  ...studio,
+                  models: nextModels,
+                },
+              });
+              syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+            },
           }),
         {
           signal: controller.signal,

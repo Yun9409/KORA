@@ -89,6 +89,8 @@ export interface OnDeviceEngineStatus {
   localApiToken?: string;
   hasSdBinary?: boolean;
   sdBinaryPath?: string;
+  hasSdCliBinary?: boolean;
+  sdCliBinaryPath?: string;
   sdRunning?: boolean;
   sdLoadedModel?: string;
   sdBaseUrl?: string;
@@ -470,6 +472,7 @@ export interface StartSdServerParams {
   modelDir?: string;
   loraModelDir?: string;
   extraArgs?: string;
+  loraPaths?: string[];
   cpuThreads?: number;
   flashAttn?: string;
   mmap?: string;
@@ -490,6 +493,29 @@ export interface StartSdServerResult {
   backend?: string;
   modelName?: string;
   loraModelDir?: string;
+  convertedModelPath?: string;
+  convertedModelField?: 'ditModelPath' | 'checkpointPath' | '';
+  modelConverted?: boolean;
+}
+
+export interface ConvertSdModelParams {
+  modelPath: string;
+  weightType?: string;
+  outputPath?: string;
+  tensorTypeRules?: string;
+  cpuThreads?: number;
+  overwrite?: boolean;
+}
+
+export interface ConvertSdModelResult {
+  ok: boolean;
+  converted: boolean;
+  skipped: boolean;
+  inputPath: string;
+  outputPath: string;
+  weightType: string;
+  sizeBytes?: number;
+  logTail?: string;
 }
 
 export interface RisuOtaStatus {
@@ -634,6 +660,7 @@ export interface KoraOnDevicePlugin {
   stopLlamaServer(): Promise<{ ok: boolean }>;
   startSdServer(options: StartSdServerParams): Promise<StartSdServerResult>;
   stopSdServer(): Promise<{ ok: boolean }>;
+  convertSdModel(options: ConvertSdModelParams): Promise<ConvertSdModelResult>;
   unloadAllLocalEngines(options?: {
     excludeAiCore?: boolean;
     excludeSd?: boolean;

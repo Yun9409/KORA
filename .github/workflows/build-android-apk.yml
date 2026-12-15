@@ -363,7 +363,7 @@ jobs:
           sudo rm -rf /tmp/native-build/llamacpp /tmp/ocl-sdk || true
           df -h /
 
-      - name: Cross-compile ARM64 stable-diffusion.cpp (sd-server) with Vulkan GPU + CPU (static 16KB-aligned)
+      - name: Cross-compile ARM64 stable-diffusion.cpp (sd-server & sd-cli) with Vulkan GPU + CPU (static 16KB-aligned)
         run: |
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
@@ -445,12 +445,12 @@ jobs:
             fi
           }
 
-          if [ -n "$GLSLC_BIN" ] && [ -f "$VK_NDK_LIB" ] && configure_sdcpp ON && cmake --build /tmp/native-build/sdcpp/build --target sd-server -j"$(nproc)"; then
-            echo "Static 16KB Vulkan GPU + CPU sd-server build SUCCEEDED!"
+          if [ -n "$GLSLC_BIN" ] && [ -f "$VK_NDK_LIB" ] && configure_sdcpp ON && cmake --build /tmp/native-build/sdcpp/build --target sd-server sd-cli -j"$(nproc)"; then
+            echo "Static 16KB Vulkan GPU + CPU sd-server & sd-cli build SUCCEEDED!"
           else
-            echo "WARNING: Vulkan sd-server configure/build failed; retrying CPU-only static build..."
+            echo "WARNING: Vulkan sd-server/sd-cli configure/build failed; retrying CPU-only static build..."
             configure_sdcpp OFF
-            cmake --build /tmp/native-build/sdcpp/build --target sd-server -j"$(nproc)"
+            cmake --build /tmp/native-build/sdcpp/build --target sd-server sd-cli -j"$(nproc)"
           fi
 
           SD_BIN=$(find /tmp/native-build/sdcpp/build/bin -maxdepth 2 -type f -name "sd-server" | head -n 1 || true)
@@ -458,18 +458,31 @@ jobs:
             echo "ERROR: sd-server binary not found after build"
             exit 1
           fi
+          SD_CLI_BIN=$(find /tmp/native-build/sdcpp/build/bin -maxdepth 2 -type f \( -name "sd-cli" -o -name "sd" \) | head -n 1 || true)
+          if [ -z "$SD_CLI_BIN" ] || [ ! -f "$SD_CLI_BIN" ]; then
+            echo "ERROR: sd-cli binary not found after build"
+            exit 1
+          fi
           cp "$SD_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so
+          cp "$SD_CLI_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so
 
           STRIP_BIN=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-strip | head -n 1)
           if [ -n "$STRIP_BIN" ]; then
             "$STRIP_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so || true
+            "$STRIP_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so || true
           fi
           echo "=== Verifying stable-diffusion.cpp static ELF dynamic links & 16KB page alignment ==="
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep NEEDED || true
           readelf -l android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep -E "LOAD|GNU_RELRO" || true
-          ls -lh android/app/src/main/jniLibs/arm64-v8a/libsd_server.so
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so | grep NEEDED || true
+          readelf -l android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so | grep -E "LOAD|GNU_RELRO" || true
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/libsd_server.so android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so
           if readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep -qE "libc\+\+_shared\.so|libOpenCL\.so"; then
             echo "ERROR: libsd_server.so unexpectedly depends on libc++_shared.so or libOpenCL.so"
+            exit 1
+          fi
+          if readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so | grep -qE "libc\+\+_shared\.so|libOpenCL\.so"; then
+            echo "ERROR: libsd_cli.so unexpectedly depends on libc++_shared.so or libOpenCL.so"
             exit 1
           fi
           sudo rm -rf /tmp/native-build /tmp/vk-sdk /tmp/ocl-sdk || true
@@ -711,9 +724,10 @@ jobs:
 
       - name: Verify embedded ARM64 native LLM & RisuAI inside APK
         run: |
-          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -E "libllama_server\.so|libsd_server\.so|libggml.*\.so|assets/kora_ime_bridge(64)?\.exe|litert|assets/public/risu/index\.html"
+          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -E "libllama_server\.so|libsd_server\.so|libsd_cli\.so|libggml.*\.so|assets/kora_ime_bridge(64)?\.exe|litert|assets/public/risu/index\.html"
           test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libllama_server.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libsd_server.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libsd_cli.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "assets/kora_ime_bridge64.exe") -ge 1
           test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "assets/kora_ime_bridge.exe") -ge 1
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
