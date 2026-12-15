@@ -259,8 +259,11 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String sdCurrentStage = "idle";
     private volatile String sdLastLogLine = "";
     private volatile int sdLastExitCode = -1;
+    private volatile int sdLastAttemptRawExit = Integer.MIN_VALUE;
+    private volatile boolean sdLastAttemptWasAlive = false;
     private volatile String sdLastCrashReason = "";
     private final Deque<String> sdLogRing = new ArrayDeque<>();
+    private final Deque<String> sdProcessRawLines = new ArrayDeque<>();
     private volatile String localSdApiToken = "";
 
     private synchronized String getOrCreateLocalLlmApiToken() {
@@ -1642,6 +1645,9 @@ public class KoraOnDevicePlugin extends Plugin {
             "/system/vendor/lib64/libOpenCL.so",
             "/system/lib64/libOpenCL.so",
             "/vendor/lib64/libOpenCL_adreno.so",
+            "/system/vendor/lib64/libOpenCL_adreno.so",
+            "/vendor/lib64/libCB.so",
+            "/system/vendor/lib64/libCB.so",
             "/vendor/lib64/libOpenCL-pixel.so",
             "/vendor/lib64/egl/libGLES_mali.so",
             "/vendor/lib64/libPVROCL.so"
@@ -1703,10 +1709,27 @@ public class KoraOnDevicePlugin extends Plugin {
         return sb.toString().trim().toUpperCase(Locale.ROOT);
     }
 
-    private boolean isFlagshipAdrenoGpu(double totalGiB) {
+    private static boolean containsSocToken(String paddedUpperSoc, String token) {
+        return paddedUpperSoc.contains(" " + token + " ");
+    }
+
+    private boolean isUltraFlagshipAdrenoGpu() {
         String soc = getDetectedSocUpper();
-        if (soc.contains("SM8550") || soc.contains("SM8650") || soc.contains("SM8750")
-                || soc.contains("SM8845") || soc.contains("SM8850") || soc.contains("SM8975")) {
+        String padded = " " + soc.replace('-', ' ').replace('_', ' ') + " ";
+        // Snapdragon 8 Elite (SM8750 / SUN, Adreno 830) & Snapdragon 8 Elite Gen 5+ (SM8850 / CANOE, Adreno 840+)
+        return soc.contains("SM8750") || soc.contains("SM8845") || soc.contains("SM8850")
+            || soc.contains("SM8950") || soc.contains("SM8975")
+            || containsSocToken(padded, "CANOE") || containsSocToken(padded, "SUN");
+    }
+
+    private boolean isFlagshipAdrenoGpu(double totalGiB) {
+        if (isUltraFlagshipAdrenoGpu()) {
+            return true;
+        }
+        String soc = getDetectedSocUpper();
+        String padded = " " + soc.replace('-', ' ').replace('_', ' ') + " ";
+        if (soc.contains("SM8550") || soc.contains("SM8650")
+                || containsSocToken(padded, "KALAMA") || containsSocToken(padded, "PINEAPPLE")) {
             return true;
         }
         if (soc.contains("SM7") || soc.contains("SM6") || soc.contains("SM8450")
@@ -1717,10 +1740,14 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private boolean isAdrenoXmemSdpaSafeSoc() {
+        if (isUltraFlagshipAdrenoGpu()) {
+            return true;
+        }
         String soc = getDetectedSocUpper();
+        String padded = " " + soc.replace('-', ' ').replace('_', ' ') + " ";
         // Full flagship Adreno 740/750/830/840+ support xmem SDPA; exclude s-tier 735 (SM8635) & 825 (SM8735) workgroup limits
-        return soc.contains("SM8550") || soc.contains("SM8650") || soc.contains("SM8750")
-            || soc.contains("SM8845") || soc.contains("SM8850") || soc.contains("SM8975");
+        return soc.contains("SM8550") || soc.contains("SM8650")
+            || containsSocToken(padded, "KALAMA") || containsSocToken(padded, "PINEAPPLE");
     }
 
     private static long fileLengthOrZero(String path) {
@@ -4294,28 +4321,119 @@ public class KoraOnDevicePlugin extends Plugin {
         return "";
     }
 
-    private String extractOpenClFailureReason(String logTail, int exitCode) {
-        if (logTail != null && !logTail.isEmpty()) {
-            String[] lines = logTail.split("\\r?\\n");
-            for (String rawLine : lines) {
+    private String formatSdRawExitCode(int exitCode, boolean wasAlive) {
+        if (wasAlive) {
+            return "alive(HTTP검증실패)";
+        }
+        if (exitCode == Integer.MIN_VALUE) {
+            return "unknown";
+        }
+        if (exitCode == 139 || exitCode == -11) {
+            return exitCode + "(SIGSEGV)";
+        }
+        if (exitCode == 134 || exitCode == -6) {
+            return exitCode + "(SIGABRT)";
+        }
+        if (exitCode == 135 || exitCode == -7) {
+            return exitCode + "(SIGBUS)";
+        }
+        if (exitCode == 132 || exitCode == -4) {
+            return exitCode + "(SIGILL)";
+        }
+        if (exitCode == 137 || exitCode == -9) {
+            return exitCode + "(SIGKILL/OOM)";
+        }
+        if (exitCode > 128 && exitCode <= 192) {
+            return exitCode + "(signal " + (exitCode - 128) + ")";
+        }
+        if (exitCode < 0) {
+            return exitCode + "(signal/status " + exitCode + ")";
+        }
+        return String.valueOf(exitCode);
+    }
+
+    private List<String> getRawSdStderrSnapshot(int maxLines) {
+        List<String> allRaw = new ArrayList<>();
+        synchronized (sdProcessRawLines) {
+            for (String s : sdProcessRawLines) {
+                if (s != null && !s.trim().isEmpty()) {
+                    allRaw.add(s.trim());
+                }
+            }
+        }
+        List<String> picked = new ArrayList<>();
+        if (allRaw.isEmpty()) {
+            picked.add("(sd-server stderr 출력 없음)");
+            return picked;
+        }
+        // If sd-server printed a CLI/validation error followed by an 80-line "Usage:" help dump,
+        // cut off the Usage dump so the real pre-Usage stderr lines are never pushed out.
+        int effectiveEnd = allRaw.size();
+        for (int i = 0; i < allRaw.size(); i++) {
+            String line = allRaw.get(i);
+            if (line.startsWith("Usage:") || line.equals("Svr Options:") || line.equals("Context Options:")) {
+                effectiveEnd = Math.max(1, i);
+                break;
+            }
+        }
+        int cap = Math.max(3, Math.min(5, maxLines));
+        int tailStart = Math.max(0, effectiveEnd - cap);
+        // Preserve up to 2 high-priority native/OpenCL/linker error lines that occurred before tailStart
+        for (int i = 0; i < tailStart && picked.size() < 2; i++) {
+            String cand = allRaw.get(i);
+            String lower = cand.toLowerCase(Locale.ROOT);
+            if (lower.contains("cannot link") || lower.contains("dlopen") || lower.contains("[kora-opencl]")
+                    || lower.contains("[kora-crash]") || lower.contains("[error]") || lower.contains("error:")
+                    || lower.contains("ggml_opencl") || lower.contains("failed")) {
+                picked.add(cand);
+            }
+        }
+        int remainingSlots = Math.max(1, cap - picked.size());
+        int finalStart = Math.max(0, effectiveEnd - remainingSlots);
+        for (int i = finalStart; i < effectiveEnd; i++) {
+            String cand = allRaw.get(i);
+            if (!picked.contains(cand)) {
+                picked.add(cand);
+            }
+        }
+        return picked;
+    }
+
+    private String extractOpenClFailureReason(List<String> rawLines, String logTail, int exitCode, boolean wasAlive) {
+        String exitDesc = formatSdRawExitCode(exitCode, wasAlive);
+        if (rawLines != null) {
+            for (String rawLine : rawLines) {
                 String line = rawLine != null ? rawLine.trim() : "";
+                if (line.isEmpty() || line.startsWith("(sd-server stderr")) continue;
                 String lower = line.toLowerCase(Locale.ROOT);
-                if (lower.contains("[kora-opencl]") && (lower.contains("failed") || lower.contains("no usable"))) {
-                    return line.replace("[KORA-OPENCL]", "").trim();
+                if (lower.contains("cannot link executable") || lower.contains("dlopen")) {
+                    String shortLine = line.length() > 140 ? line.substring(0, 140) : line;
+                    return "exit=" + exitDesc + " · " + shortLine;
+                }
+                if (lower.contains("[kora-opencl]") && (lower.contains("failed") || lower.contains("no usable") || lower.contains("err="))) {
+                    String shortLine = line.replace("[KORA-OPENCL]", "").trim();
+                    if (shortLine.length() > 140) shortLine = shortLine.substring(0, 140);
+                    return "exit=" + exitDesc + " · " + shortLine;
                 }
                 if (lower.contains("unsupported gpu") || lower.contains("cl_invalid_work_group_size")
                         || lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure")
                         || lower.contains("platform ids not available") || lower.contains("could find any opencl devices")
-                        || lower.contains("backend 'gpuopencl' was not found")) {
-                    return line.length() > 120 ? line.substring(0, 120) : line;
+                        || lower.contains("backend 'gpuopencl' was not found") || lower.contains("[kora-crash]")
+                        || lower.contains("[error]") || lower.contains("error:")) {
+                    String shortLine = line.length() > 140 ? line.substring(0, 140) : line;
+                    return "exit=" + exitDesc + " · " + shortLine;
                 }
             }
         }
-        return diagnoseSdCrashFromExitAndLogs(exitCode, logTail);
+        String baseDiag = diagnoseSdCrashFromExitAndLogs(exitCode, logTail);
+        return "exit=" + exitDesc + " · " + baseDiag;
     }
 
     private String diagnoseSdCrashFromExitAndLogs(int exitCode, String logTail) {
         String lower = logTail != null ? logTail.toLowerCase(Locale.ROOT) : "";
+        if (lower.contains("cannot link executable")) {
+            return "Android linker64 동적 링크 실패 (CANNOT LINK EXECUTABLE)";
+        }
         if (lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("ggml_opencl: error") || lower.contains("opencl error")) {
             return "OpenCL GPU 실행 오류(메모리 부족 또는 커널 비호환)";
         }
@@ -4328,25 +4446,25 @@ public class KoraOnDevicePlugin extends Plugin {
         if (lower.contains("outofdevicememory") || lower.contains("out of device memory") || lower.contains("failed to allocate")) {
             return "GPU 메모리 부족(OutOfDeviceMemory)";
         }
-        if (exitCode == 137) {
-            return "프로세스 강제 종료 (exit 137 · Android OOM Kill 또는 SIGKILL)";
+        if (exitCode == 137 || exitCode == -9) {
+            return "프로세스 강제 종료 (exit " + exitCode + " · Android OOM Kill 또는 SIGKILL)";
         }
-        if (exitCode == 139) {
-            return "네이티브 메모리 접근 오류 (exit 139 · SIGSEGV)";
+        if (exitCode == 139 || exitCode == -11) {
+            return "네이티브 메모리 접근 오류 (exit " + exitCode + " · SIGSEGV)";
         }
-        if (exitCode == 134) {
-            return "네이티브 비정상 종료 (exit 134 · SIGABRT)";
+        if (exitCode == 134 || exitCode == -6) {
+            return "네이티브 비정상 종료 (exit " + exitCode + " · SIGABRT)";
         }
-        if (exitCode == 135) {
-            return "네이티브 버스 오류 (exit 135 · SIGBUS)";
+        if (exitCode == 135 || exitCode == -7) {
+            return "네이티브 버스 오류 (exit " + exitCode + " · SIGBUS)";
         }
         if (exitCode == 0) {
             return "sd-server 프로세스 정상 종료 (exit 0)";
         }
-        if (exitCode > 0) {
+        if (exitCode != Integer.MIN_VALUE) {
             return "sd-server 프로세스 비정상 종료 (exit " + exitCode + ")";
         }
-        return "sd-server 프로세스 종료";
+        return "sd-server 프로세스 종료 (exit 미수집)";
     }
 
     private List<String> resolveSdExecutionModes(String requestedBackend) {
@@ -4699,6 +4817,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     List<String> modeOrder = resolveSdExecutionModes(requestedBackend);
                     String launchErr = null;
                     String openClFailDetail = "";
+                    List<String> openClRawStderrLines = new ArrayList<>();
                     for (int mi = 0; mi < modeOrder.size(); mi++) {
                         String candidateMode = modeOrder.get(mi);
                         int modeThreads = requestedThreads > 0
@@ -4720,18 +4839,33 @@ public class KoraOnDevicePlugin extends Plugin {
                             if (!openClFailDetail.isEmpty() && !"opencl".equals(candidateMode)) {
                                 sdFallbackReason = openClFailDetail;
                                 sdActiveBackend = sdActiveBackend + " · OpenCL 폴백(" + openClFailDetail + ")";
-                                String fbLine = "[KORA-SD-FALLBACK] OpenCL 실패 → " + candidateMode.toUpperCase(Locale.ROOT)
-                                    + " 폴백 | 사유: " + openClFailDetail;
-                                sdDiagnosticSummary = fbLine + "\n" + sdDiagnosticSummary;
+                                StringBuilder fbSb = new StringBuilder();
+                                fbSb.append("[KORA-SD-FALLBACK] OpenCL 실패 → ")
+                                    .append(candidateMode.toUpperCase(Locale.ROOT))
+                                    .append(" 폴백 | 사유: ")
+                                    .append(openClFailDetail);
+                                for (String rawErrLine : openClRawStderrLines) {
+                                    fbSb.append("\n  stderr> ").append(rawErrLine);
+                                }
+                                String fbBlock = fbSb.toString();
+                                sdDiagnosticSummary = fbBlock + "\n" + sdDiagnosticSummary;
                                 synchronized (sdLogRing) {
-                                    sdLogRing.addFirst(fbLine);
+                                    for (int ri = openClRawStderrLines.size() - 1; ri >= 0; ri--) {
+                                        sdLogRing.addFirst("  stderr> " + openClRawStderrLines.get(ri));
+                                    }
+                                    sdLogRing.addFirst("[KORA-SD-FALLBACK] OpenCL 실패 → "
+                                        + candidateMode.toUpperCase(Locale.ROOT)
+                                        + " 폴백 | 사유: " + openClFailDetail);
                                 }
                             }
                             break;
                         }
                         if ("opencl".equals(candidateMode)) {
                             sdOpenClRuntimeFailed = true;
-                            openClFailDetail = extractOpenClFailureReason(getSdLogTail(), sdLastExitCode);
+                            openClRawStderrLines = getRawSdStderrSnapshot(5);
+                            openClFailDetail = extractOpenClFailureReason(
+                                openClRawStderrLines, getSdLogTail(), sdLastAttemptRawExit, sdLastAttemptWasAlive
+                            );
                         }
                         stopSdInternal();
                     }
@@ -4822,11 +4956,16 @@ public class KoraOnDevicePlugin extends Plugin {
         sdCurrentStage = "loading";
         sdLastLogLine = "";
         sdLastExitCode = -1;
+        sdLastAttemptRawExit = Integer.MIN_VALUE;
+        sdLastAttemptWasAlive = false;
         sdLastCrashReason = "";
         sdVulkanCompatLevel = effCompat;
         sdVulkanSafeActive = isSafeOrCompat;
         synchronized (sdLogRing) {
             sdLogRing.clear();
+        }
+        synchronized (sdProcessRawLines) {
+            sdProcessRawLines.clear();
         }
 
         File sdOutputDir = new File(getContext().getCacheDir(), "sd_output");
@@ -5039,7 +5178,9 @@ public class KoraOnDevicePlugin extends Plugin {
         } else if (useOpenCl) {
             List<String> backendOverrides = new ArrayList<>();
             List<String> suffixParts = new ArrayList<>();
-            backendOverrides.add("diffusion=GPUOpenCL");
+            // Set GPUOpenCL as the default runtime device (matching Vulkan0,te=cpu,vae=cpu) so diffusion and any
+            // unlisted module stay on GPUOpenCL and never resolve to Vulkan0 in multi-backend static builds.
+            backendOverrides.add("GPUOpenCL");
             if (!"off".equalsIgnoreCase(keepClipOnCpu)) {
                 backendOverrides.add("te=CPU");
                 suffixParts.add("TE:CPU");
@@ -5189,10 +5330,14 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         String oclTuningDiag = "";
         if (useOpenCl) {
-            String nativeDir = getContext().getApplicationInfo().nativeLibraryDir;
-            // Put /system/lib64 BEFORE /vendor/lib64 (matching Nightmare BackendProcess.kt) so system Bionic/libc++
-            // are never shadowed while /vendor/lib64/libOpenCL.so resolves libCB.so / libgsl.so cleanly in child process
-            sdEnv.put("LD_LIBRARY_PATH", nativeDir + ":/system/lib64:/vendor/lib64:/vendor/lib64/egl");
+            // CRITICAL (1:1 parity with llama-server OpenCL in configureNativeAcceleratorEnv):
+            // 1) NEVER set LD_LIBRARY_PATH to /system/lib64:/vendor/lib64 on libsd_server.so (which links DT_NEEDED: libvulkan.so).
+            //    Android 14-16 /system/bin/linker64 aborts before main() if LD_LIBRARY_PATH crosses APEX/system/vendor namespaces.
+            // 2) NEVER set OCL_ICD_VENDORS to cache/opencl_icd/vendor.icd (/vendor/lib64/libOpenCL.so): libsd_server.so uses
+            //    kora_opencl_android.c direct dlopen/sphal loading, and pointing OCL_ICD_VENDORS at libOpenCL.so causes
+            //    Qualcomm's system ICD loader libOpenCL.so to hijack /vendor/etc/khronos/opencl/vendors/ and load itself (0 platforms).
+            sdEnv.remove("LD_LIBRARY_PATH");
+            sdEnv.remove("OCL_ICD_VENDORS");
             String vendorOclPath = findVendorOpenClPath();
             if (vendorOclPath != null) {
                 sdEnv.put("KORA_OPENCL_LIB", vendorOclPath);
@@ -5203,11 +5348,16 @@ public class KoraOnDevicePlugin extends Plugin {
                 oclCacheDir.mkdirs();
             }
             sdEnv.put("GGML_OPENCL_KERNEL_CACHE_DIR", oclCacheDir.getAbsolutePath());
-            // Time-sliced 10ms screen yield: keeps 60/120Hz Android UI smooth without 3,000x per-node clFinish stalls
+
+            boolean ultraFlagshipAdreno = isUltraFlagshipAdrenoGpu();
+            boolean flagshipAdreno = ultraFlagshipAdreno || isFlagshipAdrenoGpu(totalGiB);
+            String yieldSliceUs = ultraFlagshipAdreno ? "12000" : "10000";
+            String faSplitHeads = ultraFlagshipAdreno ? "8" : "4";
+            // Time-sliced screen yield: keeps 60/120Hz Android UI smooth without 3,000x per-node clFinish stalls
             sdEnv.put("GGML_OPENCL_YIELD_EVERY", "1");
-            sdEnv.put("GGML_OPENCL_YIELD_SLICE_US", "10000");
+            sdEnv.put("GGML_OPENCL_YIELD_SLICE_US", yieldSliceUs);
             sdEnv.put("GGML_OPENCL_YIELD_US", "350");
-            sdEnv.put("GGML_OPENCL_FA_SPLIT_HEADS", "4");
+            sdEnv.put("GGML_OPENCL_FA_SPLIT_HEADS", faSplitHeads);
 
             // Enable hardware-gated Dense DP4A GEMM across all quantized GGUF formats (ggml verifies has_integer_dot)
             sdEnv.put("GGML_OPENCL_Q4_0_DENSE_DP4A", "1");
@@ -5222,14 +5372,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 || modelHintLower.contains("z_image")
                 || modelHintLower.contains("zimage")
                 || modelHintLower.contains("nitrofusion");
-            boolean flagshipAdreno = isFlagshipAdrenoGpu(totalGiB);
-            String mmMaxGflop = flagshipAdreno ? "16" : "12";
+            String mmMaxGflop = ultraFlagshipAdreno ? "24" : (flagshipAdreno ? "16" : "12");
             String faSplitQ = flagshipAdreno ? "1024" : "512";
             String xmemSdpa = (!isZImage && isAdrenoXmemSdpaSafeSoc()) ? "1" : "0";
             sdEnv.put("GGML_OPENCL_MM_MAX_GFLOP", mmMaxGflop);
             sdEnv.put("GGML_OPENCL_FA_SPLIT_Q", faSplitQ);
             sdEnv.put("GGML_OPENCL_XMEM_SDPA", xmemSdpa);
-            oclTuningDiag = " | ocl(mm=" + mmMaxGflop + "G,faQ=" + faSplitQ + ",slice=10ms,dp4a=1,xmem=" + xmemSdpa + ")";
+            String tierTag = ultraFlagshipAdreno ? "ultra" : (flagshipAdreno ? "flagship" : "std");
+            oclTuningDiag = " | ocl(" + tierTag + ",mm=" + mmMaxGflop + "G,faQ=" + faSplitQ + ",faH=" + faSplitHeads + ",dp4a=1,xmem=" + xmemSdpa + ")";
         } else {
             sdEnv.put("KORA_OPENCL_DISABLE", "1");
             if (!useCpuOnly) {
@@ -5368,7 +5518,7 @@ public class KoraOnDevicePlugin extends Plugin {
         while (System.currentTimeMillis() < deadline) {
             if (!proc.isAlive()) {
                 try {
-                    logDoneLatch.await(1500L, TimeUnit.MILLISECONDS);
+                    logDoneLatch.await(2000L, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 }
@@ -5376,6 +5526,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 String tail = getSdLogTail();
                 String reason = diagnoseSdCrashFromExitAndLogs(exit, tail);
                 sdLastExitCode = exit;
+                sdLastAttemptRawExit = exit;
+                sdLastAttemptWasAlive = false;
                 sdLastCrashReason = reason;
                 sdCurrentStage = "error";
                 sdProcess = null;
@@ -5392,7 +5544,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (bootLower.contains("[kora-opencl] no usable vendor opencl")
                             || bootLower.contains("backend 'gpuopencl' was not found")
                             || bootLower.contains("platform ids not available")) {
-                        String oclReason = extractOpenClFailureReason(bootTail, -1);
+                        sdLastAttemptWasAlive = true;
+                        String oclReason = extractOpenClFailureReason(getRawSdStderrSnapshot(5), bootTail, -1, true);
                         sdLastCrashReason = "OpenCL 초기화 실패: " + oclReason;
                         sdCurrentStage = "error";
                         return "OpenCL 초기화 실패 (" + oclReason + "): " + bootTail;
@@ -5405,6 +5558,10 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         String timeoutTail = getSdLogTail();
+        sdLastAttemptWasAlive = proc.isAlive();
+        if (!sdLastAttemptWasAlive) {
+            try { sdLastAttemptRawExit = proc.exitValue(); } catch (Throwable ignored) {}
+        }
         stopSdInternal();
         return "내장 sd-server 시작 시간 초과 (120초, 포트 " + port + "): " + timeoutTail;
     }
@@ -5549,6 +5706,10 @@ public class KoraOnDevicePlugin extends Plugin {
         synchronized (sdLogRing) {
             if (sdLogRing.size() >= 100) sdLogRing.removeFirst();
             sdLogRing.addLast(line);
+        }
+        synchronized (sdProcessRawLines) {
+            if (sdProcessRawLines.size() >= 80) sdProcessRawLines.removeFirst();
+            sdProcessRawLines.addLast(line);
         }
     }
 

@@ -387,11 +387,13 @@ jobs:
           #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
           #define CL_USE_DEPRECATED_OPENCL_2_0_APIS
           #include <CL/cl.h>
+          #include <dirent.h>
           #include <dlfcn.h>
           #include <pthread.h>
           #include <stdio.h>
           #include <stdlib.h>
           #include <string.h>
+          #include <sys/stat.h>
           #include <unistd.h>
 
           #ifndef CL_PLATFORM_NOT_FOUND_KHR
@@ -460,11 +462,139 @@ jobs:
               return s;
           }
 
+          typedef void * (*pfn_android_load_sphal_library)(const char *, int);
+
+          static void * kora_try_sphal_dlopen(const char * path) {
+              static int vndk_probed = 0;
+              static pfn_android_load_sphal_library fn_sphal = NULL;
+              if (!vndk_probed) {
+                  vndk_probed = 1;
+                  void * vndk = dlopen("libvndksupport.so", RTLD_NOW | RTLD_LOCAL);
+                  if (!vndk) {
+                      vndk = dlopen("/system/lib64/libvndksupport.so", RTLD_NOW | RTLD_LOCAL);
+                  }
+                  if (vndk) {
+                      fn_sphal = (pfn_android_load_sphal_library) dlsym(vndk, "android_load_sphal_library");
+                  }
+              }
+              if (!fn_sphal || !path || !path[0]) {
+                  return NULL;
+              }
+              void * h = fn_sphal(path, RTLD_NOW | RTLD_LOCAL);
+              if (!h) {
+                  const char * slash = strrchr(path, '/');
+                  if (slash && slash[1]) {
+                      h = fn_sphal(slash + 1, RTLD_NOW | RTLD_LOCAL);
+                  }
+              }
+              return h;
+          }
+
+          static void kora_preload_vendor_opencl_deps(void) {
+              static int preloaded = 0;
+              if (preloaded) return;
+              preloaded = 1;
+              // Never preload libc.so / libc++.so / libvulkan.so; only preload vendor-exclusive Adreno OpenCL support libs
+              const char * deps[] = {
+                  "/vendor/lib64/libadreno_utils.so",
+                  "/vendor/lib64/libgsl.so",
+                  "/vendor/lib64/libllvm-qcom.so",
+                  "/vendor/lib64/libCB.so",
+                  "/vendor/lib64/libOpenCL_adreno.so"
+              };
+              for (size_t i = 0; i < sizeof(deps) / sizeof(deps[0]); ++i) {
+                  if (access(deps[i], F_OK) == 0) {
+                      void * dh = dlopen(deps[i], RTLD_NOW | RTLD_GLOBAL);
+                      if (!dh) {
+                          (void) kora_try_sphal_dlopen(deps[i]);
+                      }
+                  }
+              }
+          }
+
+          static int kora_stage_resolved_system_icd_dir(char * out_dir, size_t out_sz) {
+              const char * sys_icd_dirs[] = {
+                  "/vendor/etc/khronos/opencl/vendors",
+                  "/system/vendor/etc/khronos/opencl/vendors",
+                  "/vendor/etc/opencl/vendors",
+                  "/system/vendor/etc/opencl/vendors"
+              };
+              const char * stage_dir = "./kora_resolved_icd";
+              mkdir(stage_dir, 0700);
+              int written = 0;
+              for (size_t d = 0; d < sizeof(sys_icd_dirs) / sizeof(sys_icd_dirs[0]); ++d) {
+                  DIR * dir = opendir(sys_icd_dirs[d]);
+                  if (!dir) continue;
+                  struct dirent * ent;
+                  while ((ent = readdir(dir)) != NULL) {
+                      const char * nm = ent->d_name;
+                      size_t nlen = strlen(nm);
+                      if (nlen < 5 || strcmp(nm + nlen - 4, ".icd") != 0) continue;
+                      char src_path[512];
+                      snprintf(src_path, sizeof(src_path), "%s/%s", sys_icd_dirs[d], nm);
+                      FILE * fp = fopen(src_path, "r");
+                      if (!fp) continue;
+                      char line[384];
+                      if (fgets(line, sizeof(line), fp)) {
+                          fclose(fp);
+                          size_t l = strlen(line);
+                          while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ' || line[l - 1] == '\t')) {
+                              line[--l] = '\0';
+                          }
+                          // Prevent self-recursion into libOpenCL.so ICD loader wrapper
+                          if (l == 0 || strcmp(line, "libOpenCL.so") == 0
+                                  || (l >= 13 && strcmp(line + l - 13, "/libOpenCL.so") == 0)) {
+                              continue;
+                          }
+                          char resolved[448];
+                          resolved[0] = '\0';
+                          if (line[0] == '/') {
+                              if (access(line, F_OK) == 0) {
+                                  snprintf(resolved, sizeof(resolved), "%s", line);
+                              }
+                          } else {
+                              char cand1[448];
+                              char cand2[448];
+                              snprintf(cand1, sizeof(cand1), "/vendor/lib64/%s", line);
+                              snprintf(cand2, sizeof(cand2), "/system/vendor/lib64/%s", line);
+                              if (access(cand1, F_OK) == 0) {
+                                  snprintf(resolved, sizeof(resolved), "%s", cand1);
+                              } else if (access(cand2, F_OK) == 0) {
+                                  snprintf(resolved, sizeof(resolved), "%s", cand2);
+                              }
+                          }
+                          if (resolved[0]) {
+                              char dst_path[512];
+                              snprintf(dst_path, sizeof(dst_path), "%s/kora_%d_%s", stage_dir, written, nm);
+                              FILE * out = fopen(dst_path, "w");
+                              if (out) {
+                                  fprintf(out, "%s\n", resolved);
+                                  fclose(out);
+                                  written++;
+                              }
+                          }
+                      } else {
+                          fclose(fp);
+                      }
+                  }
+                  closedir(dir);
+                  if (written > 0) break;
+              }
+              if (written > 0) {
+                  snprintf(out_dir, out_sz, "%s", stage_dir);
+              }
+              return written;
+          }
+
           static void kora_ocl_init_once(void) {
               const char * dis = getenv("KORA_OPENCL_DISABLE");
               if (dis && dis[0] == '1') {
                   return;
               }
+              // Clear OCL_ICD_VENDORS so Qualcomm/Android's /vendor/lib64/libOpenCL.so ICD loader
+              // uses /vendor/etc/khronos/opencl/vendors/*.icd instead of recursively loading itself.
+              unsetenv("OCL_ICD_VENDORS");
+
               const char * env_lib = getenv("KORA_OPENCL_LIB");
               const char * candidates[] = {
                   (env_lib && env_lib[0]) ? env_lib : NULL,
@@ -472,7 +602,9 @@ jobs:
                   "/system/vendor/lib64/libOpenCL.so",
                   "/system/lib64/libOpenCL.so",
                   "/vendor/lib64/libOpenCL_adreno.so",
+                  "/system/vendor/lib64/libOpenCL_adreno.so",
                   "/vendor/lib64/libCB.so",
+                  "/system/vendor/lib64/libCB.so",
                   "/vendor/lib64/libOpenCL-pixel.so",
                   "/vendor/lib64/egl/libGLES_mali.so",
                   "/vendor/lib64/libPVROCL.so",
@@ -483,20 +615,46 @@ jobs:
               for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
                   const char * path = candidates[i];
                   if (!path || !path[0]) continue;
+                  int dup = 0;
+                  for (size_t k = 0; k < i; ++k) {
+                      if (candidates[k] && strcmp(candidates[k], path) == 0) {
+                          dup = 1;
+                          break;
+                      }
+                  }
+                  if (dup) continue;
+
                   dlerror();
+                  const char * load_via = "dlopen";
                   void * h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
                   if (!h) {
                       h = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
                   }
                   if (!h) {
-                      const char * e = dlerror();
-                      if (e && e[0]) {
-                          snprintf(last_err, sizeof(last_err), "%s: %s", path, e);
-                          if (path[0] == '/' && access(path, F_OK) == 0) {
-                              fprintf(stderr, "[KORA-OPENCL] dlopen(%s) failed: %s\n", path, e);
+                      const char * e1 = dlerror();
+                      void * sh = kora_try_sphal_dlopen(path);
+                      if (sh) {
+                          h = sh;
+                          load_via = "sphal";
+                      } else if (path[0] == '/' && access(path, F_OK) == 0) {
+                          kora_preload_vendor_opencl_deps();
+                          dlerror();
+                          h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+                          if (h) {
+                              load_via = "dlopen+preload";
+                          } else {
+                              const char * e2 = dlerror();
+                              const char * eff_err = (e2 && e2[0]) ? e2 : ((e1 && e1[0]) ? e1 : "unknown dlopen error");
+                              snprintf(last_err, sizeof(last_err), "%s: %s", path, eff_err);
+                              fprintf(stderr, "[KORA-OPENCL] dlopen(%s) failed: %s\n", path, eff_err);
+                              continue;
                           }
+                      } else {
+                          if (e1 && e1[0]) {
+                              snprintf(last_err, sizeof(last_err), "%s: %s", path, e1);
+                          }
+                          continue;
                       }
-                      continue;
                   }
                   typedef void (*pfn_enable_ocl)(void);
                   pfn_enable_ocl en = (pfn_enable_ocl) dlsym(h, "enableOpenCL");
@@ -504,13 +662,60 @@ jobs:
                       en();
                   }
                   pfn_kora_load_ptr loader = (pfn_kora_load_ptr) dlsym(h, "LoadOpenCLPointer");
-                  void * probe_plat = kora_resolve_sym(h, loader, "clGetPlatformIDs");
-                  void * probe_ctx  = kora_resolve_sym(h, loader, "clCreateContext");
+                  __typeof__(clGetPlatformIDs) * probe_plat =
+                      (__typeof__(clGetPlatformIDs) *) kora_resolve_sym(h, loader, "clGetPlatformIDs");
+                  void * probe_ctx = kora_resolve_sym(h, loader, "clCreateContext");
                   if (!probe_plat || !probe_ctx) {
                       snprintf(last_err, sizeof(last_err), "%s: missing clGetPlatformIDs/clCreateContext", path);
-                      dlclose(h);
+                      fprintf(stderr, "[KORA-OPENCL] %s loaded via %s but missing clGetPlatformIDs/clCreateContext\n", path, load_via);
                       continue;
                   }
+
+                  // Verify live OpenCL platform discovery using the exact signature ggml-opencl uses
+                  cl_platform_id probe_ids[16];
+                  cl_uint n_plat = 0;
+                  cl_int perr = probe_plat(16, probe_ids, &n_plat);
+                  if ((perr != CL_SUCCESS || n_plat == 0) && strstr(path, "libOpenCL.so") != NULL) {
+                      kora_preload_vendor_opencl_deps();
+                      char staged_icd[256];
+                      staged_icd[0] = '\0';
+                      if (kora_stage_resolved_system_icd_dir(staged_icd, sizeof(staged_icd)) > 0) {
+                          setenv("OCL_ICD_VENDORS", staged_icd, 1);
+                          n_plat = 0;
+                          perr = probe_plat(16, probe_ids, &n_plat);
+                      }
+                      if (perr != CL_SUCCESS || n_plat == 0) {
+                          unsetenv("OCL_ICD_VENDORS");
+                          void * sh = (strcmp(load_via, "sphal") != 0) ? kora_try_sphal_dlopen(path) : NULL;
+                          if (sh) {
+                              pfn_kora_load_ptr sloader = (pfn_kora_load_ptr) dlsym(sh, "LoadOpenCLPointer");
+                              __typeof__(clGetPlatformIDs) * splat =
+                                  (__typeof__(clGetPlatformIDs) *) kora_resolve_sym(sh, sloader, "clGetPlatformIDs");
+                              void * sctx = kora_resolve_sym(sh, sloader, "clCreateContext");
+                              if (splat && sctx) {
+                                  cl_uint sn = 0;
+                                  cl_int serr = splat(16, probe_ids, &sn);
+                                  if (serr == CL_SUCCESS && sn > 0) {
+                                      h = sh;
+                                      loader = sloader;
+                                      probe_plat = splat;
+                                      probe_ctx = sctx;
+                                      n_plat = sn;
+                                      perr = serr;
+                                      load_via = "sphal-retry";
+                                  }
+                              }
+                          }
+                      }
+                  }
+                  if (perr != CL_SUCCESS || n_plat == 0) {
+                      unsetenv("OCL_ICD_VENDORS");
+                      snprintf(last_err, sizeof(last_err), "%s: clGetPlatformIDs err=%d platforms=%u", path, (int) perr, (unsigned) n_plat);
+                      fprintf(stderr, "[KORA-OPENCL] %s (%s) clGetPlatformIDs failed: err=%d platforms=%u\n",
+                              path, load_via, (int) perr, (unsigned) n_plat);
+                      continue;
+                  }
+
                   g_kora_ocl_handle = h;
                   g_kora_load_ptr = loader;
 
@@ -568,7 +773,8 @@ jobs:
                       fp_clGetKernelSubGroupInfo = (__typeof__(clGetKernelSubGroupInfo) *)
                           fp_clGetExtensionFunctionAddress("clGetKernelSubGroupInfoKHR");
                   }
-                  fprintf(stderr, "[KORA-OPENCL] loaded vendor OpenCL driver: %s\n", path);
+                  fprintf(stderr, "[KORA-OPENCL] loaded vendor OpenCL driver: %s (%s, platforms=%u)\n",
+                          path, load_via, (unsigned) n_plat);
                   return;
               }
               fprintf(stderr, "[KORA-OPENCL] no usable vendor OpenCL library loaded (%s)\n",
@@ -923,7 +1129,7 @@ jobs:
               osrc = osrc.replace(a7x_old, a7x_new, 1)
 
           a8x_old = 'strstr(device_name, "810") ||\n        strstr(device_name, "830")'
-          a8x_new = 'strstr(device_name, "810") || strstr(device_name, "820") || strstr(device_name, "825") ||\n        strstr(device_name, "830")'
+          a8x_new = 'strstr(device_name, "810") || strstr(device_name, "820") || strstr(device_name, "825") || strstr(device_name, "829") ||\n        strstr(device_name, "830") || strstr(device_name, "835")'
           if a8x_old in osrc:
               osrc = osrc.replace(a8x_old, a8x_new, 1)
 
