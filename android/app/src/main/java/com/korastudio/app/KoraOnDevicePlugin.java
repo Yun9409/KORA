@@ -4732,19 +4732,32 @@ public class KoraOnDevicePlugin extends Plugin {
         if (!taePath.isEmpty()) compParts.add("tae=" + new File(taePath).getName());
         sdLoadedComponentsSummary = String.join(", ", compParts);
 
-        // Shared mobile memory & execution safeguards (never use --params-backend disk / --disable-prefetch)
+        // Shared mobile memory & execution safeguards (keep segment prefetch ON; never pass --disable-prefetch)
         cmd.add("--conditioning-cache-size");
         cmd.add("0");
         cmd.add("--batched-cfg");
         cmd.add("off");
-        // In Vulkan compat levels >= 1, disable --mmap by default to prevent Adreno/Mali external_memory_host + offload-to-cpu DeviceLost
-        boolean useMmap = !"off".equalsIgnoreCase(mmapMode)
-            && (useCpuOnly || effCompat == 0 || "on".equalsIgnoreCase(mmapMode));
+        // Disable --mmap by default on ALL Vulkan modes (including Level 0) to prevent Adreno/Mali external_memory_host faults on FUSE storage; keep on CPU unless explicitly disabled
+        boolean useMmap = "on".equalsIgnoreCase(mmapMode)
+            || (useCpuOnly && !"off".equalsIgnoreCase(mmapMode));
         if (useMmap) {
             cmd.add("--mmap");
         }
         if (!"off".equalsIgnoreCase(vaeTiling)) {
             cmd.add("--vae-tiling");
+        }
+
+        final boolean useParamsEviction = !"off".equalsIgnoreCase(offloadParamsToCpu);
+        if (useParamsEviction) {
+            cmd.add("--params-backend");
+            cmd.add((isMobileRamLimited || isHeavyDit || isSafeOrCompat) ? "all=disk" : "te=disk,vae=disk");
+        }
+
+        final double safeHeadroomGiB = availGiB > 1.5 ? Math.max(1.5, availGiB - 1.5) : 0.0;
+        if (availGiB > 1.5) {
+            double ramGiB = Math.max(2.0, Math.min(8.0, availGiB - 1.5));
+            cmd.add("--max-ram");
+            cmd.add(String.format(Locale.US, "%.1f", ramGiB));
         }
 
         if (useCpuOnly) {
@@ -4780,15 +4793,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 cmd.add(String.join(",", backendOverrides));
             }
 
-            if (!"off".equalsIgnoreCase(offloadParamsToCpu)) {
-                cmd.add("--offload-to-cpu");
-            }
-            if ("off".equalsIgnoreCase(autoFit)) {
-                cmd.add("--auto-fit");
-                cmd.add("off");
-            } else if ("on".equalsIgnoreCase(autoFit)) {
-                cmd.add("--auto-fit");
-                cmd.add("on");
+            if (!useParamsEviction) {
+                if ("off".equalsIgnoreCase(autoFit)) {
+                    cmd.add("--auto-fit");
+                    cmd.add("off");
+                } else if ("on".equalsIgnoreCase(autoFit)) {
+                    cmd.add("--auto-fit");
+                    cmd.add("on");
+                }
             }
 
             if (vramBudgetMb > 0) {
@@ -4797,21 +4809,15 @@ public class KoraOnDevicePlugin extends Plugin {
                 cmd.add(String.format(Locale.US, "%.1f", userVramGiB));
             } else if (availGiB > 1.5 && totalGiB > 2.0) {
                 double budgetGiB = effCompat >= 2
-                    ? Math.min(availGiB * 0.25, totalGiB * 0.22)
+                    ? Math.min(Math.min(availGiB * 0.25, totalGiB * 0.22), safeHeadroomGiB)
                     : (effCompat == 1
-                        ? Math.min(availGiB * 0.40, totalGiB * 0.35)
-                        : Math.min(availGiB * 0.55, totalGiB * 0.45));
-                double maxCap = effCompat >= 2 ? 2.5 : (effCompat == 1 ? 4.0 : 6.0);
+                        ? Math.min(Math.min(availGiB * 0.35, totalGiB * 0.30), safeHeadroomGiB)
+                        : Math.min(Math.min(availGiB * 0.50, totalGiB * 0.40), safeHeadroomGiB));
+                double maxCap = effCompat >= 2 ? 2.5 : (effCompat == 1 ? 3.5 : 5.0);
                 double minCap = effCompat >= 1 ? 1.5 : 2.0;
                 budgetGiB = Math.max(minCap, Math.min(budgetGiB, maxCap));
                 cmd.add("--max-vram");
                 cmd.add(String.format(Locale.US, "%.1f", budgetGiB));
-            }
-
-            if (availGiB > 1.5) {
-                double ramGiB = Math.max(2.5, Math.min(10.0, availGiB * 0.75));
-                cmd.add("--max-ram");
-                cmd.add(String.format(Locale.US, "%.1f", ramGiB));
             }
 
             if (isSafeOrCompat) {
