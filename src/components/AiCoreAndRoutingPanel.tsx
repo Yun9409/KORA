@@ -157,7 +157,7 @@ export const MlKitSlotModelPickerModal: React.FC<MlKitSlotModelPickerModalProps>
     setModalError(null);
     if (!isAndroid) {
       setScannedFiles([]);
-      setModalError('Download/KoraModels/ 폴더 스캔은 Android APK에서 지원됩니다. 웹에서는 [기기 파일 선택기]를 사용해 주세요.');
+      setModalError('로컬 LLM 보관함(rona_vault/llm_models/) 스캔은 Android APK에서 지원됩니다. 웹에서는 [기기 파일 선택]을 사용해 주세요.');
       return;
     }
     setScanning(true);
@@ -166,17 +166,19 @@ export const MlKitSlotModelPickerModal: React.FC<MlKitSlotModelPickerModalProps>
       const filtered = (res.files || [])
         .filter((f) => Boolean(extractModelExt(f.name || f.path)))
         .sort((a, b) => {
-          const aInKora = (a.folder || a.path || '').toLowerCase().includes('koramodels') ? 0 : 1;
-          const bInKora = (b.folder || b.path || '').toLowerCase().includes('koramodels') ? 0 : 1;
-          if (aInKora !== bInKora) return aInKora - bInKora;
+          const aLower = (a.folder || a.path || '').toLowerCase();
+          const bLower = (b.folder || b.path || '').toLowerCase();
+          const aInVault = aLower.includes('llm_models') || aLower.includes('koramodels') ? 0 : 1;
+          const bInVault = bLower.includes('llm_models') || bLower.includes('koramodels') ? 0 : 1;
+          if (aInVault !== bInVault) return aInVault - bInVault;
           return (a.name || '').localeCompare(b.name || '');
         });
       setScannedFiles(filtered);
       if (filtered.length === 0) {
-        setModalError('Download/KoraModels/ 및 공용 폴더에서 등록 가능한 모델 파일을 찾지 못했습니다.');
+        setModalError('비공개 보관함(rona_vault/llm_models/) 및 기존 폴더에서 등록 가능한 모델 파일을 찾지 못했습니다.');
       }
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : '공용 폴더 스캔에 실패했습니다.');
+      setModalError(err instanceof Error ? err.message : '로컬 보관함 스캔에 실패했습니다.');
     } finally {
       setScanning(false);
     }
@@ -274,7 +276,7 @@ export const MlKitSlotModelPickerModal: React.FC<MlKitSlotModelPickerModalProps>
             ) : (
               <FolderSearch className="w-3.5 h-3.5 text-sky-500 shrink-0" />
             )}
-            <span>KoraModels 스캔</span>
+            <span>보관함 스캔</span>
           </button>
         </div>
 

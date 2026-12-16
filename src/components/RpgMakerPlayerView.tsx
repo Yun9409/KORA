@@ -1195,8 +1195,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           const blob = new Blob([JSON.stringify(data.bundle, null, 2)], {
             type: 'application/json',
           });
-          const fileName = `kora-save-${titleSlug}-${new Date().toISOString().slice(0, 10)}.json`;
-          void downloadBlobCrossPlatform(blob, fileName, 'KoraStudio')
+          const fileName = `rona-save-${titleSlug}-${new Date().toISOString().slice(0, 10)}.json`;
+          void downloadBlobCrossPlatform(blob, fileName, 'RonaAI')
             .then((res) => {
               setStatusNotice({
                 kind: 'info',

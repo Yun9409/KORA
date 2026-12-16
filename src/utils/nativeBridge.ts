@@ -718,7 +718,7 @@ export interface KoraOnDevicePlugin {
     subdir?: string;
     authToken?: string;
     authProvider?: 'huggingface' | 'civitai' | '';
-    targetVault?: 'sd_vault' | 'kora_models' | '';
+    targetVault?: 'sd_vault' | 'llm_vault' | 'kora_models' | '';
     sdCategory?: SdVaultCategory;
     metaJson?: string;
   }): Promise<{ ok: boolean; downloadId: string; targetPath: string }>;

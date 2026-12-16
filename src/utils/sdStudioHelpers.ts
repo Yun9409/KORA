@@ -25,7 +25,14 @@ export const SD_MODELS_REGISTRY_KEY = 'kora_sd_models_registry';
 export function isSdVaultModelPath(filePath?: string): boolean {
   if (!filePath) return false;
   const norm = filePath.replace(/\\/g, '/').toLowerCase();
-  return norm.includes('/kora_vault/sd_models/') || norm.endsWith('/kora_vault/sd_models') || norm.startsWith('kora_vault/sd_models/');
+  return (
+    norm.includes('/rona_vault/sd_models/') ||
+    norm.endsWith('/rona_vault/sd_models') ||
+    norm.startsWith('rona_vault/sd_models/') ||
+    norm.includes('/kora_vault/sd_models/') ||
+    norm.endsWith('/kora_vault/sd_models') ||
+    norm.startsWith('kora_vault/sd_models/')
+  );
 }
 
 export function isExcludedImageModelPath(filePath?: string): boolean {

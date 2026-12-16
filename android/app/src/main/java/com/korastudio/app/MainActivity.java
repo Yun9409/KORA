@@ -1020,12 +1020,18 @@ public class MainActivity extends BridgeActivity {
             if (f.isDirectory()) return f;
         }
         File extFiles = getExternalFilesDir(null);
+        File baseExt = extFiles != null ? extFiles : getFilesDir();
         File vaultGameDir = new File(
-            new File(new File(extFiles != null ? extFiles : getFilesDir(), WebUiBrowserActivity.KORA_VAULT_DIR), WebUiBrowserActivity.KORA_VAULT_GAMES_SUBDIR),
+            new File(new File(baseExt, WebUiBrowserActivity.KORA_VAULT_DIR), WebUiBrowserActivity.KORA_VAULT_GAMES_SUBDIR),
+            gameId
+        );
+        File legacyVaultGameDir = new File(
+            new File(new File(baseExt, WebUiBrowserActivity.LEGACY_KORA_VAULT_DIR), WebUiBrowserActivity.KORA_VAULT_GAMES_SUBDIR),
             gameId
         );
         File[] managedCandidates = new File[] {
             vaultGameDir,
+            legacyVaultGameDir,
             new File(new File(getFilesDir(), ".rpgmaker_games"), gameId),
             new File(new File(getFilesDir(), "rpgmaker_games"), gameId)
         };

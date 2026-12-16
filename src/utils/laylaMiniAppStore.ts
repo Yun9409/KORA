@@ -1001,7 +1001,7 @@ export async function saveMiniAppPrivateFile(
 
   if (options?.share) {
     const basename = cleanPath.split('/').pop() || 'layla-file';
-    await downloadBlobCrossPlatform(finalBlob, basename, 'KoraMiniApp');
+    await downloadBlobCrossPlatform(finalBlob, basename, 'RonaAI');
   }
 
   return {

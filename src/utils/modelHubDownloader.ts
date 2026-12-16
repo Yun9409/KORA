@@ -206,19 +206,20 @@ function buildCompletedKey(st: NativeDownloadStatus): string {
 
 export function resolveEffectiveHubItemTarget(item: HubDownloadItem): {
   targetRole: HubTargetRole;
-  targetVault: 'sd_vault' | 'kora_models';
+  targetVault: 'sd_vault' | 'llm_vault';
   sdCategory?: SdVaultCategory;
   subdir: string;
 } {
   if (item.targetRole && item.targetVault) {
+    const vault = item.targetVault === 'sd_vault' ? 'sd_vault' : 'llm_vault';
     return {
       targetRole: item.targetRole,
-      targetVault: item.targetVault,
+      targetVault: vault,
       sdCategory: item.sdCategory,
       subdir:
-        item.targetVault === 'sd_vault'
+        vault === 'sd_vault'
           ? item.sdCategory || 'checkpoints'
-          : 'KoraModels',
+          : 'llm_models',
     };
   }
 
@@ -271,7 +272,7 @@ export function resolveEffectiveHubItemTarget(item: HubDownloadItem): {
     subdir:
       cls.targetVault === 'sd_vault'
         ? cls.sdCategory || 'checkpoints'
-        : 'KoraModels',
+        : 'llm_models',
   };
 }
 
@@ -394,7 +395,7 @@ function recoverItemFromNativeStatus(st: NativeDownloadStatus): HubDownloadItem 
     subtitle: '완료된 온디바이스 모델',
     source: 'huggingface',
     category: isMmproj ? 'encoder' : 'llm',
-    subdir: 'KoraModels',
+    subdir: 'llm_models',
     fileName,
     downloadUrl: '',
     sizeLabel: `${sizeMB} MB`,
@@ -402,7 +403,7 @@ function recoverItemFromNativeStatus(st: NativeDownloadStatus): HubDownloadItem 
     baseArch: 'LLM',
     autoSlot: isMmproj ? 'mmproj' : 'llm',
     targetRole: isMmproj ? 'mmproj' : 'llm',
-    targetVault: 'kora_models',
+    targetVault: 'llm_vault',
   };
 }
 
@@ -421,7 +422,7 @@ async function registerCompletedDownloadToStores(
   const sizeBytes = st.totalBytes || st.downloadedBytes || (item.sizeMB || 100) * 1024 * 1024;
 
   // -------------------------------------------------------------------------
-  // A. Image Models (Checkpoint / DiT / LoRA / VAE / Encoder) -> kora_vault/sd_models
+  // A. Image Models (Checkpoint / DiT / LoRA / VAE / Encoder) -> rona_vault/sd_models
   // -------------------------------------------------------------------------
   if (target.targetVault === 'sd_vault' || isSdVaultModelPath(filePath)) {
     const studio = resolveSdStudioSettings(settings.sdStudio);
@@ -605,7 +606,7 @@ async function registerCompletedDownloadToStores(
   }
 
   // -------------------------------------------------------------------------
-  // B. Text / Vision LLMs (GGUF / LiteRT .litertlm, .task / mmproj) -> Download/KoraModels/
+  // B. Text / Vision LLMs (GGUF / LiteRT .litertlm, .task / mmproj) -> rona_vault/llm_models/
   // -------------------------------------------------------------------------
   const existingModels = storeBindings.getModels();
   const normPath = filePath.toLowerCase();
@@ -875,7 +876,7 @@ export async function enqueueOrStartHubDownload(item: HubDownloadItem): Promise<
       a.click();
     }
     emitChange({
-      notice: `${item.fileName} 브라우저 다운로드를 시작했습니다 (Android APK에서는 네이티브 스트리밍으로 비공개 보관함/KoraModels에 직접 저장·자동 등록됩니다).`,
+      notice: `${item.fileName} 브라우저 다운로드를 시작했습니다 (Android APK에서는 네이티브 스트리밍으로 비공개 보관함 rona_vault/에 직접 저장·자동 등록됩니다).`,
     });
     return;
   }

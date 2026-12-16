@@ -1861,8 +1861,8 @@ export default function App() {
     );
     await downloadBlobCrossPlatform(
       blob,
-      `kora-studio-backup-${new Date().toISOString().slice(0, 10)}.json`,
-      'KoraStudio'
+      `rona-ai-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      'RonaAI'
     );
   };
 

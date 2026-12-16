@@ -121,7 +121,7 @@ function triggerBlobDownload(
   blob: Blob,
   fileName: string
 ): Promise<{ savedOnNative: boolean; displayPath?: string }> {
-  return downloadBlobCrossPlatform(blob, fileName, 'KoraStudio');
+  return downloadBlobCrossPlatform(blob, fileName, 'RonaAI');
 }
 
 function safeFileSlug(name: string, fallback: string): string {
@@ -289,7 +289,7 @@ export async function exportCharacterCardCharx(
   await downloadBlobCrossPlatform(
     blob,
     `${safeFileSlug(card.name, 'character')}.charx`,
-    'KoraStudio'
+    'RonaAI'
   );
 }
 

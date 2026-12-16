@@ -2004,23 +2004,21 @@ public class KoraOnDevicePlugin extends Plugin {
     public void scanLocalModels(PluginCall call) {
         IO_EXECUTOR.execute(() -> {
             try {
+                Context ctx = getContext();
                 List<File> roots = new ArrayList<>();
-                File extRoot = Environment.getExternalStorageDirectory();
-                if (extRoot != null && extRoot.exists()) {
-                    File koraModelsDir = new File(extRoot, "Download/KoraModels");
-                    if (!koraModelsDir.exists() && hasAllFilesAccess()) {
-                        koraModelsDir.mkdirs();
+                File vaultLlmDir = getKoraVaultLlmModelsDir(ctx);
+                if (vaultLlmDir != null) {
+                    ensureNoMediaFile(getKoraVaultRoot(ctx), false);
+                    ensureNoMediaFile(vaultLlmDir, false);
+                    if (vaultLlmDir.exists()) {
+                        roots.add(vaultLlmDir);
                     }
-                    if (koraModelsDir.exists()) {
-                        roots.add(koraModelsDir);
-                    }
-                    roots.add(new File(extRoot, "Download"));
-                    roots.add(new File(extRoot, "Documents"));
-                    roots.add(new File(extRoot, "KoraStudio"));
-                    roots.add(new File(extRoot, "Models"));
-                    roots.add(new File(extRoot, "models"));
                 }
-                File appExt = getContext().getExternalFilesDir(null);
+                File legacyVaultLlmDir = getLegacyKoraVaultLlmModelsDir(ctx);
+                if (legacyVaultLlmDir != null && legacyVaultLlmDir.exists()) {
+                    roots.add(legacyVaultLlmDir);
+                }
+                File appExt = ctx != null ? ctx.getExternalFilesDir(null) : null;
                 if (appExt != null) {
                     File appKoraModels = new File(appExt, "KoraModels");
                     if (appKoraModels.exists()) {
@@ -2031,9 +2029,31 @@ public class KoraOnDevicePlugin extends Plugin {
                         roots.add(importedDir);
                     }
                 }
-                File vaultGamesDir = getKoraVaultGamesDir(getContext());
+                File extRoot = Environment.getExternalStorageDirectory();
+                if (extRoot != null && extRoot.exists()) {
+                    // Read-only backward compatibility for legacy public folders (never create Download/KoraModels)
+                    File koraModelsDir = new File(extRoot, "Download/KoraModels");
+                    if (koraModelsDir.exists()) {
+                        roots.add(koraModelsDir);
+                    }
+                    File ronaDownloadDir = new File(extRoot, "Download/RonaAI");
+                    if (ronaDownloadDir.exists()) {
+                        roots.add(ronaDownloadDir);
+                    }
+                    roots.add(new File(extRoot, "Download"));
+                    roots.add(new File(extRoot, "Documents"));
+                    roots.add(new File(extRoot, "RonaAI"));
+                    roots.add(new File(extRoot, "KoraStudio"));
+                    roots.add(new File(extRoot, "Models"));
+                    roots.add(new File(extRoot, "models"));
+                }
+                File vaultGamesDir = getKoraVaultGamesDir(ctx);
                 if (vaultGamesDir != null && vaultGamesDir.exists()) {
                     roots.add(vaultGamesDir);
+                }
+                File legacyVaultGamesDir = getLegacyKoraVaultGamesDir(ctx);
+                if (legacyVaultGamesDir != null && legacyVaultGamesDir.exists()) {
+                    roots.add(legacyVaultGamesDir);
                 }
 
                 Set<String> seenPaths = new HashSet<>();
@@ -2122,8 +2142,13 @@ public class KoraOnDevicePlugin extends Plugin {
         if (depth > maxDepth || dir == null || !dir.isDirectory()) return;
         File sdVaultDir = getKoraVaultSdModelsDir(getContext());
         if (sdVaultDir != null && isWithinDirectory(dir, sdVaultDir)) return;
+        File legacySdVaultDir = getLegacyKoraVaultSdModelsDir(getContext());
+        if (legacySdVaultDir != null && isWithinDirectory(dir, legacySdVaultDir)) return;
         String dirPathNorm = dir.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT);
-        if (dirPathNorm.contains("/kora_vault/sd_models")
+        if (dirPathNorm.contains("/rona_vault/sd_models")
+                || dirPathNorm.contains("/kora_vault/sd_models")
+                || dirPathNorm.contains("/rona_vault/gallery")
+                || dirPathNorm.contains("/kora_vault/gallery")
                 || dirPathNorm.contains("/android/data/com.korastudio.app/files/models")) return;
         File[] children = dir.listFiles();
         if (children == null) return;
@@ -2332,10 +2357,14 @@ public class KoraOnDevicePlugin extends Plugin {
             try {
                 Context ctx = getContext();
                 File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
+                File legacySdVaultRoot = getLegacyKoraVaultSdModelsDir(ctx);
                 File targetFile = new File(targetPath);
                 boolean deleted = false;
                 long deletedBytes = 0L;
-                if (sdVaultRoot != null && targetFile.isFile() && isWithinDirectory(targetFile, sdVaultRoot)) {
+                boolean withinAllowedSdVault =
+                    (sdVaultRoot != null && isWithinDirectory(targetFile, sdVaultRoot))
+                    || (legacySdVaultRoot != null && isWithinDirectory(targetFile, legacySdVaultRoot));
+                if (targetFile.isFile() && withinAllowedSdVault) {
                     long len = targetFile.length();
                     if (targetFile.delete()) {
                         deleted = true;
@@ -2359,11 +2388,15 @@ public class KoraOnDevicePlugin extends Plugin {
             try {
                 Context ctx = getContext();
                 File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
+                File legacySdVaultRoot = getLegacyKoraVaultSdModelsDir(ctx);
+                File[] roots = new File[] { sdVaultRoot, legacySdVaultRoot };
+                Set<String> seenPaths = new HashSet<>();
                 JSArray arr = new JSArray();
-                if (sdVaultRoot != null && sdVaultRoot.isDirectory()) {
-                    String[] cats = new String[] { "checkpoints", "loras", "vae", "encoders" };
+                String[] cats = new String[] { "checkpoints", "loras", "vae", "encoders" };
+                for (File root : roots) {
+                    if (root == null || !root.isDirectory()) continue;
                     for (String cat : cats) {
-                        File sub = new File(sdVaultRoot, cat);
+                        File sub = new File(root, cat);
                         if (!sub.isDirectory()) continue;
                         File[] files = sub.listFiles();
                         if (files == null) continue;
@@ -2371,6 +2404,8 @@ public class KoraOnDevicePlugin extends Plugin {
                             if (!f.isFile()) continue;
                             String name = f.getName();
                             if (name.startsWith(".")) continue;
+                            String canonPath = canonicalPathOrAbs(f);
+                            if (!seenPaths.add(canonPath)) continue;
                             JSObject obj = new JSObject();
                             obj.put("path", f.getAbsolutePath());
                             obj.put("name", name);
@@ -2443,44 +2478,87 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                String directPath = resolveRealPathFromUri(getContext(), uri, displayName);
+                Context ctx = getContext();
+                File targetDir = getKoraVaultLlmModelsDir(ctx);
+                if (targetDir == null) {
+                    File fallbackBase = ctx.getExternalFilesDir(null) != null ? ctx.getExternalFilesDir(null) : ctx.getFilesDir();
+                    targetDir = new File(new File(fallbackBase, WebUiBrowserActivity.RONA_VAULT_DIR), WebUiBrowserActivity.KORA_VAULT_LLM_MODELS_SUBDIR);
+                }
+                if (!targetDir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    targetDir.mkdirs();
+                }
+                ensureNoMediaFile(getKoraVaultRoot(ctx), false);
+                ensureNoMediaFile(targetDir, false);
+
+                File legacyLlmVaultDir = getLegacyKoraVaultLlmModelsDir(ctx);
+                String directPath = resolveRealPathFromUri(ctx, uri, displayName);
                 if (directPath != null) {
                     File directFile = new File(directPath);
-                    if (directFile.exists() && directFile.canRead()) {
+                    if (directFile.exists() && directFile.canRead() && (
+                        isWithinDirectory(directFile, targetDir)
+                        || (legacyLlmVaultDir != null && isWithinDirectory(directFile, legacyLlmVaultDir))
+                    )) {
                         JSObject ret = new JSObject();
                         ret.put("path", directFile.getAbsolutePath());
                         ret.put("name", directFile.getName());
                         ret.put("sizeBytes", directFile.length());
                         ret.put("copied", false);
+                        ret.put("inVault", true);
                         call.resolve(ret);
                         return;
                     }
                 }
 
-                // Fallback only when Android scoped storage blocks direct file path access:
-                // stream-copy directly to disk with a tiny 256 KB buffer (NEVER buffering the model into Java/JS heap).
-                File targetDir = new File(getContext().getExternalFilesDir(null), "imported_models");
-                if (!targetDir.exists()) targetDir.mkdirs();
+                // Isolate all imported LLM / LiteRT / mmproj models inside private rona_vault/llm_models (.nomedia)
+                // using a 256 KB streaming buffer + atomic .tmp rename (never buffering into Java/JS heap).
                 final String safeName = sanitizeVaultModelFileName(
                     displayName,
                     "model_" + System.currentTimeMillis() + ".gguf"
                 );
                 File outFile = new File(targetDir, safeName);
-
-                try (
-                    InputStream in = getContext().getContentResolver().openInputStream(uri);
-                    FileOutputStream out = new FileOutputStream(outFile)
-                ) {
-                    if (in == null) {
-                        call.reject("파일 스트림을 열 수 없습니다. 모든 파일 접근 권한을 허용해 주세요.");
-                        return;
+                File tmpFile = new File(targetDir, safeName + ".tmp." + System.currentTimeMillis());
+                try {
+                    try (
+                        InputStream in = ctx.getContentResolver().openInputStream(uri);
+                        FileOutputStream out = new FileOutputStream(tmpFile)
+                    ) {
+                        if (in == null) {
+                            call.reject("파일 스트림을 열 수 없습니다. 파일 접근 권한을 확인해 주세요.");
+                            return;
+                        }
+                        byte[] buf = new byte[256 * 1024];
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            out.write(buf, 0, read);
+                        }
+                        out.flush();
                     }
-                    byte[] buf = new byte[256 * 1024];
-                    int read;
-                    while ((read = in.read(buf)) != -1) {
-                        out.write(buf, 0, read);
+                    if (outFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        outFile.delete();
                     }
-                    out.flush();
+                    if (!tmpFile.renameTo(outFile)) {
+                        try (
+                            FileInputStream fis = new FileInputStream(tmpFile);
+                            FileOutputStream fos = new FileOutputStream(outFile)
+                        ) {
+                            byte[] buf = new byte[256 * 1024];
+                            int read;
+                            while ((read = fis.read(buf)) != -1) {
+                                fos.write(buf, 0, read);
+                            }
+                            fos.flush();
+                        }
+                        //noinspection ResultOfMethodCallIgnored
+                        tmpFile.delete();
+                    }
+                } catch (Exception copyErr) {
+                    if (tmpFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tmpFile.delete();
+                    }
+                    throw copyErr;
                 }
 
                 JSObject ret = new JSObject();
@@ -2488,9 +2566,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("name", safeName);
                 ret.put("sizeBytes", outFile.length() > 0 ? outFile.length() : displaySize);
                 ret.put("copied", true);
+                ret.put("inVault", true);
                 call.resolve(ret);
             } catch (Exception e) {
-                call.reject("파일 경로 확인 실패: " + e.getMessage());
+                call.reject("파일 비공개 보관함 가져오기 실패: " + e.getMessage());
             }
         });
     }
@@ -2510,6 +2589,8 @@ public class KoraOnDevicePlugin extends Plugin {
         if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 5) return 0L;
         File sdVaultDir = getKoraVaultSdModelsDir(getContext());
         if (sdVaultDir != null && isWithinDirectory(dir, sdVaultDir)) return 0L;
+        File legacySdVaultDir = getLegacyKoraVaultSdModelsDir(getContext());
+        if (legacySdVaultDir != null && isWithinDirectory(dir, legacySdVaultDir)) return 0L;
         File[] children = dir.listFiles();
         if (children == null) return 0L;
         long freed = 0L;
@@ -2573,6 +2654,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (extRoot != null) {
                         allowedModelRoots.add(new File(extRoot, "Download"));
                         allowedModelRoots.add(new File(extRoot, "Documents"));
+                        allowedModelRoots.add(new File(extRoot, "RonaAI"));
                         allowedModelRoots.add(new File(extRoot, "KoraStudio"));
                         allowedModelRoots.add(new File(extRoot, "Models"));
                         allowedModelRoots.add(new File(extRoot, "models"));
@@ -2582,8 +2664,10 @@ public class KoraOnDevicePlugin extends Plugin {
                     boolean deletedAny = false;
 
                     File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
+                    File legacySdVaultRoot = getLegacyKoraVaultSdModelsDir(ctx);
                     if (targetFile != null
                             && (sdVaultRoot == null || !isWithinDirectory(targetFile, sdVaultRoot))
+                            && (legacySdVaultRoot == null || !isWithinDirectory(targetFile, legacySdVaultRoot))
                             && targetFile.isFile()
                             && isAllowedLocalModelExtension(targetFile.getName())
                             && isWithinAllowedGalleryRoots(targetFile, allowedModelRoots)) {
@@ -2608,6 +2692,9 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (appExt != null) internalRoots.add(appExt);
                         internalRoots.add(ctx.getFilesDir());
                         if (extRoot != null) {
+                            internalRoots.add(new File(extRoot, "Download/RonaAI"));
+                            internalRoots.add(new File(extRoot, "RonaAI"));
+                            internalRoots.add(new File(extRoot, "Download/KoraModels"));
                             internalRoots.add(new File(extRoot, "Download/KoraStudio"));
                             internalRoots.add(new File(extRoot, "KoraStudio"));
                         }
@@ -2764,14 +2851,20 @@ public class KoraOnDevicePlugin extends Plugin {
         // 4) Common LLM model directories fallback by filename
         if (displayName != null && !displayName.isEmpty()) {
             File[] commonDirs = new File[] {
+                getKoraVaultLlmModelsDir(ctx),
+                getLegacyKoraVaultLlmModelsDir(ctx),
+                new File(Environment.getExternalStorageDirectory(), "Download/KoraModels"),
+                new File(Environment.getExternalStorageDirectory(), "Download/RonaAI"),
                 new File(Environment.getExternalStorageDirectory(), "Download"),
                 new File(Environment.getExternalStorageDirectory(), "Download/KoraStudio"),
                 new File(Environment.getExternalStorageDirectory(), "Download/KoraStudio/Models"),
+                new File(Environment.getExternalStorageDirectory(), "RonaAI"),
                 new File(Environment.getExternalStorageDirectory(), "KoraStudio"),
                 new File(Environment.getExternalStorageDirectory(), "Models"),
                 new File(Environment.getExternalStorageDirectory(), "Documents"),
             };
             for (File d : commonDirs) {
+                if (d == null) continue;
                 String cand = normalizeResolvedFsPath(new File(d, displayName).getAbsolutePath());
                 if (cand != null) return cand;
             }
@@ -4275,11 +4368,30 @@ public class KoraOnDevicePlugin extends Plugin {
             return directFile.getAbsolutePath();
         }
         if (trimmed.startsWith("/")) {
+            String altVaultPath = null;
+            if (trimmed.contains("/kora_vault/")) {
+                altVaultPath = trimmed.replace("/kora_vault/", "/rona_vault/");
+            } else if (trimmed.contains("/rona_vault/")) {
+                altVaultPath = trimmed.replace("/rona_vault/", "/kora_vault/");
+            }
+            if (altVaultPath != null) {
+                File altFile = new File(altVaultPath);
+                if (altFile.isFile() && altFile.canRead()) {
+                    return altFile.getAbsolutePath();
+                }
+            }
             return null;
         }
         String fromVault = resolveSdFileInRoot(sdVaultRoot, trimmed, subDir);
         if (fromVault != null) {
             return fromVault;
+        }
+        File legacySdVaultRoot = getLegacyKoraVaultSdModelsDir(getContext());
+        if (legacySdVaultRoot != null) {
+            String fromLegacyVault = resolveSdFileInRoot(legacySdVaultRoot, trimmed, subDir);
+            if (fromLegacyVault != null) {
+                return fromLegacyVault;
+            }
         }
         if (modelDir != null && !modelDir.isEmpty()) {
             String fromModelDir = resolveSdFileInRoot(new File(modelDir), trimmed, subDir);
@@ -6266,40 +6378,28 @@ public class KoraOnDevicePlugin extends Plugin {
                 return subDir;
             }
         }
-        if ("KoraModels".equalsIgnoreCase(safeSubdir)) {
-            if (hasAllFilesAccess()) {
-                File pubRootDir = new File(Environment.getExternalStorageDirectory(), "Download/KoraModels");
-                if (pubRootDir.exists() || pubRootDir.mkdirs()) {
-                    return pubRootDir;
-                }
-            }
-            try {
-                File pubDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-                if (pubDownloads != null) {
-                    File pubDir = new File(pubDownloads, "KoraModels");
-                    if ((pubDir.exists() || pubDir.mkdirs()) && pubDir.canWrite()) {
-                        return pubDir;
-                    }
-                }
-            } catch (Throwable ignored) {
-                // Fall back to app-scoped external storage below
-            }
-        }
-        if (hasAllFilesAccess()) {
-            File extRoot = Environment.getExternalStorageDirectory();
-            File dir = new File(new File(extRoot, "Download/KoraStudio"), safeSubdir);
-            if (!dir.exists()) {
+        // Always isolate downloaded LLM / LiteRT / mmproj / companion files in private rona_vault/llm_models (.nomedia)
+        // Never write new model files into public Download/KoraModels or Download/.
+        File llmVaultDir = getKoraVaultLlmModelsDir(ctx);
+        if (llmVaultDir != null) {
+            ensureNoMediaFile(getKoraVaultRoot(ctx), false);
+            if (!llmVaultDir.exists()) {
                 //noinspection ResultOfMethodCallIgnored
-                dir.mkdirs();
+                llmVaultDir.mkdirs();
             }
-            return dir;
+            ensureNoMediaFile(llmVaultDir, false);
+            return llmVaultDir;
         }
-        File appExt = ctx.getExternalFilesDir(null);
-        File fallbackDir = new File(appExt != null ? appExt : ctx.getFilesDir(), safeSubdir);
+        File appExt = ctx != null ? ctx.getExternalFilesDir(null) : null;
+        File baseDir = appExt != null ? appExt : (ctx != null ? ctx.getFilesDir() : new File("."));
+        File fallbackRoot = new File(baseDir, WebUiBrowserActivity.RONA_VAULT_DIR);
+        ensureNoMediaFile(fallbackRoot, false);
+        File fallbackDir = new File(fallbackRoot, WebUiBrowserActivity.KORA_VAULT_LLM_MODELS_SUBDIR);
         if (!fallbackDir.exists()) {
             //noinspection ResultOfMethodCallIgnored
             fallbackDir.mkdirs();
         }
+        ensureNoMediaFile(fallbackDir, false);
         return fallbackDir;
     }
 
@@ -10917,6 +11017,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 File queueDir = new File(ctx.getFilesDir(), WebUiBrowserActivity.GALLERY_QUEUE_DIR);
                 WebUiBrowserActivity.ensureNoMediaSilent(queueDir);
                 File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
+                File legacyVaultGalleryDir = getLegacyKoraVaultGalleryDir(ctx);
                 if (queueDir.exists() && queueDir.isDirectory()) {
                     File[] metaFiles = queueDir.listFiles((dir, name) -> name.endsWith(".json"));
                     if (metaFiles != null) {
@@ -10934,8 +11035,8 @@ public class KoraOnDevicePlugin extends Plugin {
                                 if (!vaultFilePath.isEmpty()) {
                                     File candVault = new File(vaultFilePath);
                                     if (candVault.exists() && candVault.isFile()
-                                            && vaultGalleryDir != null
-                                            && isWithinDirectory(candVault, vaultGalleryDir)) {
+                                            && ((vaultGalleryDir != null && isWithinDirectory(candVault, vaultGalleryDir))
+                                                || (legacyVaultGalleryDir != null && isWithinDirectory(candVault, legacyVaultGalleryDir)))) {
                                         imgFile = candVault;
                                         isVaultFile = true;
                                     }
@@ -11353,7 +11454,12 @@ public class KoraOnDevicePlugin extends Plugin {
             || norm.contains("koragames")
             || norm.contains("rpgmaker_games")
             || norm.contains("pc_games")
+            || norm.contains("/rona_vault/games")
             || norm.contains("/kora_vault/games")
+            || norm.contains("/rona_vault/sd_models")
+            || norm.contains("/kora_vault/sd_models")
+            || norm.contains("/rona_vault/llm_models")
+            || norm.contains("/kora_vault/llm_models")
             || norm.contains("/joiplay/")
             || norm.contains("/gamenative/")
             || norm.contains("/app_asar/")
@@ -11395,6 +11501,11 @@ public class KoraOnDevicePlugin extends Plugin {
             File picturesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
             File[] staticDirs = new File[] {
                 getKoraVaultGamesDir(ctx),
+                getLegacyKoraVaultGamesDir(ctx),
+                getKoraVaultSdModelsDir(ctx),
+                getLegacyKoraVaultSdModelsDir(ctx),
+                getKoraVaultLlmModelsDir(ctx),
+                getLegacyKoraVaultLlmModelsDir(ctx),
                 new File(filesDir, ".rpgmaker_games"),
                 new File(filesDir, "rpgmaker_games"),
                 new File(filesDir, "risu_ota"),
@@ -11504,12 +11615,13 @@ public class KoraOnDevicePlugin extends Plugin {
                 return false;
             }
         }
-        if (normRel.contains("korastudio")) {
+        if (normRel.contains("ronaai") || normRel.contains("korastudio")) {
             return true;
         }
         if (nameLower != null && (
             nameLower.startsWith("webui")
             || nameLower.startsWith("comfyui")
+            || nameLower.startsWith("rona_gen")
             || nameLower.startsWith("kora_gen")
         )) {
             return true;
@@ -11519,10 +11631,14 @@ public class KoraOnDevicePlugin extends Plugin {
             // never arbitrary Download/<game>/ or Documents/ or unpacked game directories.
             String trimmed = normRel.replaceAll("^/+", "");
             if (trimmed.equals("pictures/") || trimmed.equals("pictures")
+                || trimmed.startsWith("pictures/ronaai")
                 || trimmed.startsWith("pictures/korastudio")
+                || trimmed.startsWith("dcim/ronaai")
                 || trimmed.startsWith("dcim/korastudio")
                 || trimmed.equals("movies/") || trimmed.equals("movies")
+                || trimmed.startsWith("movies/ronaai")
                 || trimmed.startsWith("movies/korastudio")
+                || trimmed.startsWith("download/ronaai")
                 || trimmed.startsWith("download/korastudio")) {
                 return true;
             }
@@ -11699,13 +11815,15 @@ public class KoraOnDevicePlugin extends Plugin {
                 Set<String> seenCandidateNameSizes = new HashSet<>();
                 Set<String> excludedRoots = loadExcludedGameRootsCanonical(ctx);
 
-                // Scan ONLY KORA's private output vault (kora_vault/gallery)
-                // Never scan public MediaStore or Pictures/KoraStudio to keep user device gallery & KORA vault strictly separated.
+                // Scan ONLY RONA's private output vault (rona_vault/gallery + legacy kora_vault/gallery)
+                // Never scan public MediaStore or Pictures/RonaAI to keep user device gallery & private vault strictly separated.
                 File filesDir = ctx.getFilesDir();
                 File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
+                File legacyVaultGalleryDir = getLegacyKoraVaultGalleryDir(ctx);
 
                 File[] webuiDirs = new File[] {
-                    vaultGalleryDir
+                    vaultGalleryDir,
+                    legacyVaultGalleryDir
                 };
                 for (File d : webuiDirs) {
                     collectDirectoryGalleryCandidates(
@@ -11718,6 +11836,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 JSArray pruneIdsArr = new JSArray();
                 List<File> privateGalleryRoots = Arrays.asList(
                     vaultGalleryDir,
+                    legacyVaultGalleryDir,
                     new File(filesDir, "kora_gallery_videos"),
                     new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR)
                 );
@@ -12021,13 +12140,15 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 File filesDir = ctx.getFilesDir();
                 File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
+                File legacyVaultGalleryDir = getLegacyKoraVaultGalleryDir(ctx);
                 File vidCacheDir = new File(filesDir, "kora_gallery_videos");
                 File queueDir = new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR);
 
-                // Strictly delete ONLY from KORA's private vaults / internal gallery dirs.
-                // Never delete user-downloaded copies in public Pictures/KoraStudio or Movies/KoraStudio, nor MediaStore rows.
+                // Strictly delete ONLY from RONA's private vaults / internal gallery dirs.
+                // Never delete user-downloaded copies in public Pictures/RonaAI or Movies/RonaAI, nor MediaStore rows.
                 List<File> allowedRoots = Arrays.asList(
                     vaultGalleryDir,
+                    legacyVaultGalleryDir,
                     vidCacheDir,
                     queueDir
                 );
@@ -12035,7 +12156,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 Set<String> excludedRoots = loadExcludedGameRootsCanonical(ctx);
                 List<String> deletedVaultPaths = new ArrayList<>();
 
-                // 1. Delete exact nativePaths within KORA private gallery vault roots (never touching public albums or game dirs)
+                // 1. Delete exact nativePaths within RONA private gallery vault roots (never touching public albums or game dirs)
                 for (String path : targetNativePaths) {
                     try {
                         File f = new File(path);
@@ -12065,7 +12186,8 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 // 2. Delete matching files in private WebUI vault and internal cache/queue dirs
                 File[] webuiDirs = new File[] {
-                    vaultGalleryDir
+                    vaultGalleryDir,
+                    legacyVaultGalleryDir
                 };
                 for (File d : webuiDirs) {
                     deletedFiles += deleteMatchingGalleryFilesInDir(
@@ -12145,6 +12267,10 @@ public class KoraOnDevicePlugin extends Plugin {
             if (vaultGalleryDir != null) {
                 allowedRoots.add(vaultGalleryDir);
             }
+            File legacyVaultGalleryDir = getLegacyKoraVaultGalleryDir(ctx);
+            if (legacyVaultGalleryDir != null) {
+                allowedRoots.add(legacyVaultGalleryDir);
+            }
             File extFiles = ctx.getExternalFilesDir(null);
             if (extFiles != null) {
                 allowedRoots.add(extFiles);
@@ -12157,6 +12283,7 @@ public class KoraOnDevicePlugin extends Plugin {
             }) {
                 File pubRoot = Environment.getExternalStoragePublicDirectory(pubDir);
                 if (pubRoot != null) {
+                    allowedRoots.add(new File(pubRoot, "RonaAI"));
                     allowedRoots.add(new File(pubRoot, "KoraStudio"));
                     allowedRoots.add(new File(pubRoot, "KoraSaved"));
                 }
@@ -12276,7 +12403,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
                     String safeName = fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
                     if (safeName.isEmpty()) {
-                        safeName = "kora_" + System.currentTimeMillis() + "_" + i + "." + ext;
+                        safeName = "rona_" + System.currentTimeMillis() + "_" + i + "." + ext;
                     } else if (!safeName.contains(".")) {
                         safeName = safeName + "." + ext;
                     }
@@ -12287,12 +12414,12 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (saveAsVideo) {
                             cv.put(MediaStore.Video.Media.DISPLAY_NAME, safeName);
                             cv.put(MediaStore.Video.Media.MIME_TYPE, mime);
-                            cv.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/KoraStudio");
+                            cv.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/RonaAI");
                             cv.put(MediaStore.Video.Media.IS_PENDING, 1);
                         } else {
                             cv.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
                             cv.put(MediaStore.Images.Media.MIME_TYPE, mime);
-                            cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/KoraStudio");
+                            cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/RonaAI");
                             cv.put(MediaStore.Images.Media.IS_PENDING, 1);
                         }
                         Uri tableUri = saveAsVideo
@@ -12336,7 +12463,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             Environment.getExternalStoragePublicDirectory(
                                 saveAsVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
                             ),
-                            "KoraStudio"
+                            "RonaAI"
                         );
                         if (!dir.exists()) dir.mkdirs();
                         File out = new File(dir, safeName);
@@ -12446,6 +12573,41 @@ public class KoraOnDevicePlugin extends Plugin {
         return WebUiBrowserActivity.getKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
             WebUiBrowserActivity.KORA_VAULT_SD_MODELS_SUBDIR
+        );
+    }
+
+    private File getKoraVaultLlmModelsDir(Context ctx) {
+        return WebUiBrowserActivity.getKoraVaultSubDir(
+            ctx != null ? ctx : getContext(),
+            WebUiBrowserActivity.KORA_VAULT_LLM_MODELS_SUBDIR
+        );
+    }
+
+    private File getLegacyKoraVaultGalleryDir(Context ctx) {
+        return WebUiBrowserActivity.getLegacyKoraVaultSubDir(
+            ctx != null ? ctx : getContext(),
+            WebUiBrowserActivity.KORA_VAULT_GALLERY_SUBDIR
+        );
+    }
+
+    private File getLegacyKoraVaultGamesDir(Context ctx) {
+        return WebUiBrowserActivity.getLegacyKoraVaultSubDir(
+            ctx != null ? ctx : getContext(),
+            WebUiBrowserActivity.KORA_VAULT_GAMES_SUBDIR
+        );
+    }
+
+    private File getLegacyKoraVaultSdModelsDir(Context ctx) {
+        return WebUiBrowserActivity.getLegacyKoraVaultSubDir(
+            ctx != null ? ctx : getContext(),
+            WebUiBrowserActivity.KORA_VAULT_SD_MODELS_SUBDIR
+        );
+    }
+
+    private File getLegacyKoraVaultLlmModelsDir(Context ctx) {
+        return WebUiBrowserActivity.getLegacyKoraVaultSubDir(
+            ctx != null ? ctx : getContext(),
+            WebUiBrowserActivity.KORA_VAULT_LLM_MODELS_SUBDIR
         );
     }
 
@@ -12599,10 +12761,11 @@ public class KoraOnDevicePlugin extends Plugin {
         synchronized (gameDirMigrationLock) {
             try {
                 Context ctx = getContext();
-                // 1. Protect private KORA Vault root & subdirs (gallery, sd_models, games) with .nomedia (no MediaScanner)
+                // 1. Protect private RONA Vault root & subdirs (gallery, sd_models, llm_models, games) + legacy kora_vault with .nomedia (no MediaScanner)
                 if (ctx != null) {
                     ensureNoMediaFile(getKoraVaultRoot(ctx), false);
                     ensureNoMediaFile(getKoraVaultGalleryDir(ctx), false);
+                    ensureNoMediaFile(getKoraVaultLlmModelsDir(ctx), false);
                     File vaultSdModels = getKoraVaultSdModelsDir(ctx);
                     if (vaultSdModels != null) {
                         ensureNoMediaFile(vaultSdModels, false);
@@ -12621,6 +12784,18 @@ public class KoraOnDevicePlugin extends Plugin {
                         File[] gameChildren = vaultGames.listFiles();
                         if (gameChildren != null) {
                             for (File child : gameChildren) {
+                                if (child.isDirectory()) {
+                                    ensureNoMediaFile(child, false);
+                                }
+                            }
+                        }
+                    }
+                    File legacyVaultGames = getLegacyKoraVaultGamesDir(ctx);
+                    if (legacyVaultGames != null && legacyVaultGames.isDirectory()) {
+                        ensureNoMediaFile(legacyVaultGames, false);
+                        File[] legacyGameChildren = legacyVaultGames.listFiles();
+                        if (legacyGameChildren != null) {
+                            for (File child : legacyGameChildren) {
                                 if (child.isDirectory()) {
                                     ensureNoMediaFile(child, false);
                                 }
@@ -15152,12 +15327,17 @@ public class KoraOnDevicePlugin extends Plugin {
                     roots.add(new File(ext, "Games"));
                     roots.add(new File(ext, "RPGMaker"));
                     roots.add(new File(ext, "JoiPlay"));
+                    roots.add(new File(ext, "RonaAI"));
                     roots.add(new File(ext, "KoraStudio"));
                     roots.add(new File(ext, "Documents"));
                 }
                 File vaultGamesDir = getKoraVaultGamesDir(getContext());
                 if (vaultGamesDir != null && vaultGamesDir.exists()) {
                     roots.add(vaultGamesDir);
+                }
+                File legacyVaultGamesDir = getLegacyKoraVaultGamesDir(getContext());
+                if (legacyVaultGamesDir != null && legacyVaultGamesDir.exists()) {
+                    roots.add(legacyVaultGamesDir);
                 }
 
                 JSArray scannedArr = new JSArray();
@@ -15271,6 +15451,8 @@ public class KoraOnDevicePlugin extends Plugin {
                                 if (!managedDir.isEmpty() && ctx != null) {
                                     File f = new File(managedDir);
                                     File vaultGamesRoot = getKoraVaultGamesDir(ctx).getCanonicalFile();
+                                    File legacyVaultGamesDir = getLegacyKoraVaultGamesDir(ctx);
+                                    File legacyVaultGamesRoot = legacyVaultGamesDir != null ? legacyVaultGamesDir.getCanonicalFile() : null;
                                     File legacyDotManagedRoot = getLegacyDotRpgMakerManagedGamesDir().getCanonicalFile();
                                     File legacyManagedRoot = getLegacyRpgMakerManagedGamesDir().getCanonicalFile();
                                     File publicGamesRoot = getPcManagedGamesDir().getCanonicalFile();
@@ -15281,6 +15463,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                         || fp.startsWith(legacyHiddenPublicGamesRoot.getPath() + File.separator)
                                         || fp.startsWith(legacyPublicGamesRoot.getPath() + File.separator);
                                     if (fp.startsWith(vaultGamesRoot.getPath() + File.separator)
+                                            || (legacyVaultGamesRoot != null && fp.startsWith(legacyVaultGamesRoot.getPath() + File.separator))
                                             || fp.startsWith(legacyDotManagedRoot.getPath() + File.separator)
                                             || fp.startsWith(legacyManagedRoot.getPath() + File.separator)
                                             || isPublicPcManaged) {
@@ -16324,7 +16507,7 @@ public class KoraOnDevicePlugin extends Plugin {
             name = name.substring(1);
         }
         if (name.isEmpty()) {
-            name = "risu_export_" + System.currentTimeMillis() + ".bin";
+            name = "rona_export_" + System.currentTimeMillis() + ".bin";
         }
         if (name.length() > 140) {
             int dot = name.lastIndexOf('.');
@@ -16337,7 +16520,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private static String sanitizeDownloadSubDir(String rawSubDir) {
         String sub = rawSubDir == null ? "" : rawSubDir.trim();
         sub = sub.replaceAll("[^A-Za-z0-9_\\- ]+", "").trim();
-        return sub.isEmpty() ? "RisuAI" : sub;
+        return sub.isEmpty() ? "RonaAI" : sub;
     }
 
     private void abortNativeFileSaveSession(NativeFileSaveSession session) {
@@ -16369,7 +16552,7 @@ public class KoraOnDevicePlugin extends Plugin {
     public void beginNativeFileSave(PluginCall call) {
         final String fileName = sanitizeDownloadFileName(call.getString("fileName", ""));
         final String mimeType = call.getString("mimeType", "application/octet-stream");
-        final String subDir = sanitizeDownloadSubDir(call.getString("subDir", "RisuAI"));
+        final String subDir = sanitizeDownloadSubDir(call.getString("subDir", "RonaAI"));
 
         FILE_SAVE_EXECUTOR.execute(() -> {
             try {

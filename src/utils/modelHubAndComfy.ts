@@ -71,7 +71,7 @@ export interface HubDownloadItem {
   runtimeTag?: string;
   repoId?: string;
   targetRole?: HubTargetRole;
-  targetVault?: 'sd_vault' | 'kora_models';
+  targetVault?: 'sd_vault' | 'llm_vault' | 'kora_models';
   sdCategory?: 'checkpoints' | 'loras' | 'vae' | 'encoders';
   civitaiModelId?: number;
   civitaiVersionId?: number;
@@ -138,7 +138,7 @@ function isImageDiffusionText(text: string): boolean {
 }
 
 /**
- * Curated Edge Gallery on-device model catalog (strictly 4 verified packages, saved under Download/KoraModels/)
+ * Curated Edge Gallery on-device model catalog (strictly 4 verified packages, saved under private rona_vault/llm_models/)
  */
 export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
   {
@@ -147,7 +147,7 @@ export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
     subtitle: 'NPU/GPU · 시맨틱 검색·로어북/LTM 임베딩용 (LiteRT-LM)',
     source: 'huggingface',
     category: 'encoder',
-    subdir: 'KoraModels',
+    subdir: 'llm_models',
     fileName: 'embeddinggemma-2-740m.litertlm',
     downloadUrl:
       'https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm',
@@ -156,6 +156,7 @@ export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
     baseArch: 'LLM',
     runtimeTag: 'NPU/GPU · LiteRT',
     repoId: 'litert-community/embeddinggemma-2-740m-litert-lm',
+    targetVault: 'llm_vault',
   },
   {
     id: 'curated-tinygarden-270m',
@@ -163,7 +164,7 @@ export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
     subtitle: 'FunctionGemma 270M · 초경량 함수/툴 호출용 (.litertlm)',
     source: 'huggingface',
     category: 'llm',
-    subdir: 'KoraModels',
+    subdir: 'llm_models',
     fileName: 'tiny_garden_q8_ekv1024.litertlm',
     downloadUrl:
       'https://huggingface.co/litert-community/functiongemma-270m-ft-tiny-garden/resolve/main/tiny_garden_q8_ekv1024.litertlm',
@@ -173,6 +174,7 @@ export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
     autoSlot: 'llm',
     runtimeTag: 'FunctionGemma · LiteRT',
     repoId: 'litert-community/functiongemma-270m-ft-tiny-garden',
+    targetVault: 'llm_vault',
   },
   {
     id: 'curated-mobileactions-270m',
@@ -180,7 +182,7 @@ export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
     subtitle: 'FunctionGemma 270M · 모바일 액션/에이전트 제어용 (.litertlm)',
     source: 'huggingface',
     category: 'llm',
-    subdir: 'KoraModels',
+    subdir: 'llm_models',
     fileName: 'mobile_actions_q8_ekv1024.litertlm',
     downloadUrl:
       'https://huggingface.co/litert-community/functiongemma-270m-ft-mobile-actions/resolve/main/mobile_actions_q8_ekv1024.litertlm',
@@ -190,6 +192,7 @@ export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
     autoSlot: 'llm',
     runtimeTag: 'FunctionGemma · Agent',
     repoId: 'litert-community/functiongemma-270m-ft-mobile-actions',
+    targetVault: 'llm_vault',
   },
   {
     id: 'curated-magic-touch',
@@ -197,7 +200,7 @@ export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
     subtitle: 'MediaPipe InteractiveSegmenter · 이미지 세그멘테이션용 (.tflite)',
     source: 'huggingface',
     category: 'encoder',
-    subdir: 'KoraModels',
+    subdir: 'llm_models',
     fileName: 'magic_touch.tflite',
     downloadUrl:
       'https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite',
@@ -205,6 +208,7 @@ export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
     sizeMB: 6,
     baseArch: 'LLM',
     runtimeTag: 'MediaPipe · TFLite',
+    targetVault: 'llm_vault',
   },
 ];
 
@@ -246,7 +250,7 @@ export interface HuggingFaceRepoFile {
   size: number;
   downloadUrl: string;
   targetRole: HubTargetRole;
-  targetVault: 'sd_vault' | 'kora_models';
+  targetVault: 'sd_vault' | 'llm_vault' | 'kora_models';
   sdCategory?: 'checkpoints' | 'loras' | 'vae' | 'encoders';
   roleBadge: string;
 }
@@ -394,7 +398,7 @@ export function classifyHuggingFaceFile(
   activeFilter: HuggingFaceSearchFilter = 'all'
 ): {
   targetRole: HubTargetRole;
-  targetVault: 'sd_vault' | 'kora_models';
+  targetVault: 'sd_vault' | 'llm_vault';
   sdCategory?: 'checkpoints' | 'loras' | 'vae' | 'encoders';
   roleBadge: string;
 } {
@@ -406,14 +410,14 @@ export function classifyHuggingFaceFile(
   if (/\.(litertlm|task)$/i.test(baseName)) {
     return {
       targetRole: 'llm',
-      targetVault: 'kora_models',
+      targetVault: 'llm_vault',
       roleBadge: 'LiteRT',
     };
   }
   if (/\.(tflite|onnx)$/i.test(baseName)) {
     return {
       targetRole: 'llm',
-      targetVault: 'kora_models',
+      targetVault: 'llm_vault',
       roleBadge: 'TFLite/ONNX',
     };
   }
@@ -439,18 +443,18 @@ export function classifyHuggingFaceFile(
     if (isMmproj) {
       return {
         targetRole: 'mmproj',
-        targetVault: 'kora_models',
+        targetVault: 'llm_vault',
         roleBadge: '비전 mmproj',
       };
     }
     return {
       targetRole: 'llm',
-      targetVault: 'kora_models',
+      targetVault: 'llm_vault',
       roleBadge: 'LLM (GGUF)',
     };
   }
 
-  // Image / Diffusion classification (saved strictly into kora_vault/sd_models/*)
+  // Image / Diffusion classification (saved strictly into rona_vault/sd_models/*)
   if (
     baseName === 'tokenizer.json' ||
     /(^|[/_-])(text_encoders?|encoders?|clip_l|clip-l|clip_g|clip-g|t5xxl|t5-v1_1-xxl|umt5|clip_vision)([/_.-]|$)/i.test(

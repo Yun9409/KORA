@@ -52,7 +52,7 @@ const NATIVE_SYNC_BATCH_LIMIT = 28;
 const NATIVE_SYNC_MAX_BATCHES = 200;
 
 const EXCLUDED_GAME_PATH_RE =
-  /(^|\/)(kora_vault\/games|\.rpgmaker_games|rpgmaker_games|korapcgames|\.koragames|koragames|pc_games|gamenative|kora_fonts|risu_ota|kora_web_ota|risuai|kora_locale|kora_locale_backup|www\/img|img\/(pictures|characters|faces|tilesets|enemies|battlebacks\d*|parallaxes|system|titles\d*|animations|sv_actors|sv_enemies)|data\/(fgimage|bgimage|image)|graphics\/(pictures|characters|faces|tilesets|battlers|animations|titles\d*|system|parallaxes)|streamingassets|resources\/app)(\/|$)|_data\//i;
+  /(^|\/)(rona_vault\/(games|sd_models|llm_models)|kora_vault\/(games|sd_models|llm_models)|\.rpgmaker_games|rpgmaker_games|korapcgames|\.koragames|koragames|pc_games|gamenative|kora_fonts|risu_ota|kora_web_ota|risuai|kora_locale|kora_locale_backup|www\/img|img\/(pictures|characters|faces|tilesets|enemies|battlebacks\d*|parallaxes|system|titles\d*|animations|sv_actors|sv_enemies)|data\/(fgimage|bgimage|image)|graphics\/(pictures|characters|faces|tilesets|battlers|animations|titles\d*|system|parallaxes)|streamingassets|resources\/app)(\/|$)|_data\//i;
 
 export function isExcludedGameGalleryItem(item?: Partial<GeneratedImageItem> | null): boolean {
   if (!item) return false;

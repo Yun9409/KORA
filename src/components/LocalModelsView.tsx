@@ -354,8 +354,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       if (validFound === 0) {
         setNotice(
           res.hasAllFilesAccess
-            ? 'Download / Documents / Models 폴더에서 LLM 모델 파일(.gguf, .litertlm, .task)을 찾지 못했습니다. [파일 직접 선택]을 사용해 보세요.'
-            : '스캔된 LLM 파일이 없습니다. [모든 파일 접근 권한]을 허용하거나 [파일 직접 선택]을 사용해 주세요.'
+            ? '비공개 보관함(rona_vault/llm_models/) 및 기존 폴더에서 LLM 모델 파일(.gguf, .litertlm, .task)을 찾지 못했습니다. [LLM 파일 직접 선택]을 사용해 보세요.'
+            : '스캔된 LLM 파일이 없습니다. [LLM 파일 직접 선택] 또는 [모델 허브]를 사용해 주세요.'
         );
       } else {
         setNotice(
@@ -390,7 +390,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       const added = registerLocalFile(picked.name, picked.path, picked.sizeBytes);
       setNotice(
         added
-          ? `${picked.name} 등록 완료${picked.copied ? ' (앱 전용 폴더로 복사됨)' : ' (원본 경로 직접 연결)'}`
+          ? `${picked.name} 등록 완료${picked.copied ? ' (비공개 보관함 rona_vault/llm_models/로 격리 저장됨)' : ' (비공개 보관함 연결됨)'}`
           : `${picked.name} 파일은 이미 목록에 등록되어 있습니다.`
       );
       await refreshStatus();
@@ -414,7 +414,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       );
       return;
     }
-    const added = registerLocalFile(file.name, file.name, file.size);
+    const added = registerLocalFile(file.name, `rona_vault/llm_models/${file.name}`, file.size);
     setNotice(
       added
         ? `${file.name} 등록됨 (실제 온디바이스 추론은 Android APK에서 실행됩니다)`

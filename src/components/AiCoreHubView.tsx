@@ -1388,7 +1388,7 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
               <span>온디바이스 모델 카탈로그 (4종) · Hugging Face 통합 검색</span>
             </h3>
             <p className="text-[11.5px] text-slate-500 dark:text-[#9AA0A6]">
-              Edge Gallery 추천 4종 다운로드, 공용 폴더(Download/KoraModels/) 스캔·로컬 가져오기, huggingface.co 실시간 검색을 한곳에서 관리합니다.
+              Edge Gallery 추천 4종 다운로드, 비공개 보관함(rona_vault/llm_models/) 스캔·로컬 가져오기, huggingface.co 실시간 검색을 한곳에서 관리합니다.
             </p>
           </div>
           <ModelHubPanel

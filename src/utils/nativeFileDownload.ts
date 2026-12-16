@@ -17,9 +17,9 @@ function arrayBufferToBase64(bytes: Uint8Array): string {
 export async function downloadBlobCrossPlatform(
   blob: Blob,
   fileName: string,
-  subDir = 'KoraStudio'
+  subDir = 'RonaAI'
 ): Promise<{ savedOnNative: boolean; displayPath?: string }> {
-  const safeName = fileName.trim() || `kora_export_${Date.now()}.dat`;
+  const safeName = fileName.trim() || `rona_export_${Date.now()}.dat`;
   const mimeType = blob.type || 'application/octet-stream';
 
   if (isNativeAndroidApp()) {

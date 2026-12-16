@@ -121,10 +121,13 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     public static final String EXTRA_KOREAN_CSV_FILE = "kora_webui_korean_csv_file";
 
     public static final String GALLERY_QUEUE_DIR = "kora_browser_gallery";
-    public static final String KORA_VAULT_DIR = "kora_vault";
+    public static final String RONA_VAULT_DIR = "rona_vault";
+    public static final String LEGACY_KORA_VAULT_DIR = "kora_vault";
+    public static final String KORA_VAULT_DIR = RONA_VAULT_DIR;
     public static final String KORA_VAULT_GALLERY_SUBDIR = "gallery";
     public static final String KORA_VAULT_GAMES_SUBDIR = "games";
     public static final String KORA_VAULT_SD_MODELS_SUBDIR = "sd_models";
+    public static final String KORA_VAULT_LLM_MODELS_SUBDIR = "llm_models";
 
     public static void ensureNoMediaSilent(File dir) {
         if (dir == null) return;
@@ -158,6 +161,26 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         File root = getKoraVaultRoot(ctx);
         if (root == null) return null;
         File sub = new File(root, subDir);
+        ensureNoMediaSilent(sub);
+        return sub;
+    }
+
+    public static File getLegacyKoraVaultRoot(Context ctx) {
+        if (ctx == null) return null;
+        File ext = ctx.getExternalFilesDir(null);
+        File base = ext != null ? ext : ctx.getFilesDir();
+        if (base == null) return null;
+        File legacyRoot = new File(base, LEGACY_KORA_VAULT_DIR);
+        if (!legacyRoot.isDirectory()) return null;
+        ensureNoMediaSilent(legacyRoot);
+        return legacyRoot;
+    }
+
+    public static File getLegacyKoraVaultSubDir(Context ctx, String subDir) {
+        File legacyRoot = getLegacyKoraVaultRoot(ctx);
+        if (legacyRoot == null) return null;
+        File sub = new File(legacyRoot, subDir);
+        if (!sub.isDirectory()) return null;
         ensureNoMediaSilent(sub);
         return sub;
     }
@@ -1069,7 +1092,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     if (cookies != null) req.addRequestHeader("cookie", cookies);
                     req.addRequestHeader("User-Agent", userAgent);
                     req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, suggestedName);
+                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "RonaAI/" + suggestedName);
                     DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
                     if (dm != null) {
                         dm.enqueue(req);

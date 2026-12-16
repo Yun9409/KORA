@@ -842,5 +842,5 @@ export async function exportCartridgeToFile(pack: KoraCartridge): Promise<void> 
 
   const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' });
   const safeName = pack.name.replace(/[^\w가-힣-]+/g, '_').slice(0, 40) || 'kora-pack';
-  await downloadBlobCrossPlatform(blob, `${safeName}.kpack.json`, 'KoraStudio');
+  await downloadBlobCrossPlatform(blob, `${safeName}.kpack.json`, 'RonaAI');
 }

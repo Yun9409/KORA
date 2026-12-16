@@ -382,7 +382,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     setLocalError(null);
     setLocalNotice(null);
     if (!isNative) {
-      setLocalNotice('공용 폴더(Download/KoraModels/) 자동 스캔은 Android APK에서 동작합니다.');
+      setLocalNotice('비공개 보관함(rona_vault/llm_models/) 및 기존 폴더 자동 스캔은 Android APK에서 동작합니다.');
       return;
     }
     setScanningLocal(true);
@@ -401,12 +401,12 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       }
       setLocalNotice(
         found === 0
-          ? 'Download/KoraModels/ 및 공용 폴더에서 LLM 파일(.gguf, .litertlm, .task)을 찾지 못했습니다.'
-          : `공용 폴더 스캔 완료: 모델 ${found}개 확인 (신규 ${added}개 등록).`
+          ? '비공개 보관함(rona_vault/llm_models/) 및 기존 폴더에서 LLM 파일(.gguf, .litertlm, .task)을 찾지 못했습니다.'
+          : `보관함 스캔 완료: 모델 ${found}개 확인 (신규 ${added}개 등록).`
       );
     } catch (err) {
       setLocalError({
-        message: err instanceof Error ? err.message : 'Download/KoraModels/ 스캔 실패',
+        message: err instanceof Error ? err.message : '로컬 LLM 보관함 스캔 실패',
         isGated: false,
       });
     } finally {
@@ -461,12 +461,12 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       });
       return;
     }
-    registerLocalLlmDirect(file.name, `Download/KoraModels/${file.name}`, file.size);
+    registerLocalLlmDirect(file.name, `rona_vault/llm_models/${file.name}`, file.size);
     setLocalNotice(`모델 파일 등록 완료: ${file.name}`);
   };
 
   const isFileInstalled = useCallback(
-    (fileName: string, targetVault?: 'sd_vault' | 'kora_models', role?: string): boolean => {
+    (fileName: string, targetVault?: 'sd_vault' | 'llm_vault' | 'kora_models', role?: string): boolean => {
       const lower = fileName.toLowerCase();
       if (targetVault === 'sd_vault') {
         if (role === 'sd_lora') {
@@ -631,8 +631,8 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                     {dlSnap.nativeStatus?.percent ?? 0}%
                     {speedMBps ? ` · ${speedMBps} MB/s` : ''} · 저장 위치:{' '}
                     {dlSnap.activeItem.targetVault === 'sd_vault'
-                      ? `kora_vault/sd_models/${dlSnap.activeItem.sdCategory || 'checkpoints'}`
-                      : 'Download/KoraModels'}
+                      ? `rona_vault/sd_models/${dlSnap.activeItem.sdCategory || 'checkpoints'}`
+                      : 'rona_vault/llm_models'}
                   </p>
                 </div>
               )}
@@ -674,8 +674,8 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               </p>
               <p className="text-[10.5px] text-slate-500 dark:text-slate-300 truncate">
                 {dlSnap.activeItem?.targetVault === 'sd_vault'
-                  ? `비공개 SD 보관함 (kora_vault/sd_models/${dlSnap.activeItem.sdCategory || 'checkpoints'}) 자동 등록`
-                  : '온디바이스 LLM 폴더 (Download/KoraModels/) 자동 등록'}
+                  ? `비공개 SD 보관함 (rona_vault/sd_models/${dlSnap.activeItem.sdCategory || 'checkpoints'}) 자동 등록`
+                  : '비공개 LLM 보관함 (rona_vault/llm_models/) 자동 등록'}
                 {dlSnap.queue.length > 0 ? ` · 대기 ${dlSnap.queue.length}개` : ''}
               </p>
             </div>
@@ -862,7 +862,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                   <FolderSearch
                     className={`w-3.5 h-3.5 ${scanningLocal ? 'animate-spin' : ''}`}
                   />
-                  KoraModels 스캔
+                  보관함 스캔
                 </button>
                 <button
                   type="button"
@@ -883,13 +883,13 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              자동 분류 저장: LLM·LiteRT·mmproj →{' '}
+              비공개 보관함 자동 격리 저장: LLM·LiteRT·mmproj →{' '}
               <span className="font-mono text-slate-700 dark:text-slate-300">
-                Download/KoraModels/
+                rona_vault/llm_models/
               </span>{' '}
               · SD/DiT·LoRA·VAE·인코더 →{' '}
               <span className="font-mono text-slate-700 dark:text-slate-300">
-                kora_vault/sd_models/
+                rona_vault/sd_models/
               </span>
             </p>
           </div>
@@ -898,7 +898,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           {showCurated && hfFilter !== 'sd_dit' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {CURATED_ONDEVICE_PACKAGES.map((item) => {
-                const installed = isFileInstalled(item.fileName, 'kora_models', 'llm');
+                const installed = isFileInstalled(item.fileName, 'llm_vault', 'llm');
                 return (
                   <div
                     key={item.id}
@@ -1043,8 +1043,8 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                   </span>
                                   <span className="text-[10px] opacity-80">
                                     {f.targetVault === 'sd_vault'
-                                      ? `sd_models/${f.sdCategory || 'checkpoints'}`
-                                      : 'KoraModels'}
+                                      ? `rona_vault/sd_models/${f.sdCategory || 'checkpoints'}`
+                                      : 'rona_vault/llm_models'}
                                   </span>
                                 </div>
                               </div>
@@ -1063,7 +1063,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                     subdir:
                                       f.targetVault === 'sd_vault'
                                         ? f.sdCategory || 'checkpoints'
-                                        : 'KoraModels',
+                                        : 'llm_models',
                                     fileName: baseName,
                                     downloadUrl: f.downloadUrl,
                                     sizeLabel,

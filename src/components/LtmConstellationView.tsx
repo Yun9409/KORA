@@ -346,8 +346,8 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
     const blob = new Blob([JSON.stringify(memories, null, 2)], {
       type: 'application/json',
     });
-    const fileName = `kora-ltm-constellation-${new Date().toISOString().slice(0, 10)}.json`;
-    void downloadBlobCrossPlatform(blob, fileName, 'KoraStudio').catch((err) => {
+    const fileName = `rona-ltm-constellation-${new Date().toISOString().slice(0, 10)}.json`;
+    void downloadBlobCrossPlatform(blob, fileName, 'RonaAI').catch((err) => {
       console.error('LTM constellation export failed:', err);
     });
   };
