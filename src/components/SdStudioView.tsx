@@ -49,22 +49,23 @@ import type {
   SdTriState,
 } from '../types/studio';
 import {
+  cancelSdStudioGeneration,
   fetchSdBackendCatalog,
-  generateStudioImage,
+  setSdStudioGenerationError,
+  setSdStudioTransientImages,
+  startSdStudioGeneration,
   testImageBackendConnection,
+  useSdStudioGeneration,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
 import {
   loadGalleryImagesFromIdb,
-  probeImageDimensions,
-  saveGalleryImageToIdb,
 } from '../utils/imageGalleryIdb';
 import {
   isNativeAndroidApp,
   KoraOnDevice,
   type SdVaultFileEntry,
 } from '../utils/nativeBridge';
-import { runWithImageBackendLifecycle } from '../utils/onDeviceLifecycle';
 import {
   applyModelSwitchCleanSet,
   buildModelLatestImageMap,
@@ -312,23 +313,38 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     null | 'img2img' | 'controlnet' | 'ipadapter' | 'photomaker'
   >(null);
 
-  // Transient runtime images (NOT stored in localStorage settings)
-  const [initImageDataUrl, setInitImageDataUrl] = useState<string>('');
-  const [controlNetImageDataUrl, setControlNetImageDataUrl] = useState<string>('');
-  const [ipAdapterImageDataUrl, setIpAdapterImageDataUrl] = useState<string>('');
-  const [photoMakerPreviewDataUrl, setPhotoMakerPreviewDataUrl] = useState<string>('');
+  // Global background-persistent generation & transient runtime image state
+  const sdGenState = useSdStudioGeneration();
+  const {
+    generating,
+    progress: genProgress,
+    error: genError,
+    resultImageUrl,
+    resultSeed,
+    resultModelName,
+    resultTimingSummary,
+    initImageDataUrl,
+    controlNetImageDataUrl,
+    ipAdapterImageDataUrl,
+    photoMakerPreviewDataUrl,
+  } = sdGenState;
 
-  // Generation state & live step-by-step preview
-  const [generating, setGenerating] = useState(false);
-  const [genProgress, setGenProgress] = useState<ImageGenerationProgress | null>(null);
-  const [genError, setGenError] = useState<string | null>(null);
-  const [resultImageUrl, setResultImageUrl] = useState<string>('');
-  const [resultSeed, setResultSeed] = useState<number | null>(null);
-  const [resultModelName, setResultModelName] = useState<string>('');
-  const [resultTimingSummary, setResultTimingSummary] = useState<string>('');
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const generatingLockRef = useRef(false);
-  const cancellingLockRef = useRef(false);
+  const setInitImageDataUrl = useCallback(
+    (value: string) => setSdStudioTransientImages({ initImageDataUrl: value }),
+    []
+  );
+  const setControlNetImageDataUrl = useCallback(
+    (value: string) => setSdStudioTransientImages({ controlNetImageDataUrl: value }),
+    []
+  );
+  const setIpAdapterImageDataUrl = useCallback(
+    (value: string) => setSdStudioTransientImages({ ipAdapterImageDataUrl: value }),
+    []
+  );
+  const setPhotoMakerPreviewDataUrl = useCallback(
+    (value: string) => setSdStudioTransientImages({ photoMakerPreviewDataUrl: value }),
+    []
+  );
 
   const loadGallery = useCallback(async () => {
     try {
@@ -383,8 +399,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     refreshVaultFiles();
     refreshNativeSdState();
     const onVaultUpdated = () => refreshVaultFiles();
+    const onGenSettled = () => refreshNativeSdState();
     window.addEventListener('kora:sd-vault-updated', onVaultUpdated);
-    return () => window.removeEventListener('kora:sd-vault-updated', onVaultUpdated);
+    window.addEventListener('kora:sd-generation-settled', onGenSettled);
+    return () => {
+      window.removeEventListener('kora:sd-vault-updated', onVaultUpdated);
+      window.removeEventListener('kora:sd-generation-settled', onGenSettled);
+    };
   }, [refreshVaultFiles, refreshNativeSdState]);
 
   useEffect(() => {
@@ -626,155 +647,31 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   };
 
   const handleGenerate = async () => {
-    if (generatingLockRef.current || generating) {
-      if (!cancellingLockRef.current) {
-        cancellingLockRef.current = true;
-        abortControllerRef.current?.abort();
-      }
+    if (generating) {
+      cancelSdStudioGeneration();
       return;
     }
     const rawPositive = safePositivePrompt.trim();
     if (!rawPositive) {
-      setGenError('생성할 Positive 프롬프트를 입력해 주세요.');
+      setSdStudioGenerationError('생성할 Positive 프롬프트를 입력해 주세요.');
       return;
     }
 
     // Persist active model settings immediately before generation
     commitSettings({});
 
-    generatingLockRef.current = true;
-    cancellingLockRef.current = false;
-    setGenError(null);
-    setResultTimingSummary('');
-    setGenerating(true);
-    setGenProgress({
-      step: 0,
-      totalSteps: safeSteps,
-      percent: 0,
-      phase: 'SD 요청 준비 중...',
+    await startSdStudioGeneration({
+      settings: latestSettingsRef.current,
+      prompt: rawPositive,
+      negativePrompt: safeNegativePrompt,
+      steps: safeSteps,
+      cfgScale: safeCfgScale,
+      sampler: settings.imgSampler,
+      selectedModelId: selectedModel?.id,
+      selectedModelName: selectedModel?.name,
+      showDiffusionProcess: studio.showDiffusionProcess,
+      initialDiagSummary: nativeSdState?.diagSummary,
     });
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    let latestDiagSummary = nativeSdState?.diagSummary || '';
-
-    // Use `sd` backend for generation inside SdStudioView without clobbering user's global choice
-    const sdRunSettings: EngineSettings = {
-      ...settings,
-      imageBackend: 'sd',
-    };
-
-    try {
-      const res = await runWithImageBackendLifecycle(
-        sdRunSettings,
-        () =>
-          generateStudioImage(sdRunSettings, {
-            prompt: rawPositive,
-            negativePrompt: safeNegativePrompt,
-            initImageDataUrl: initImageDataUrl || undefined,
-            sdControlNetImageDataUrl: controlNetImageDataUrl || undefined,
-            sdIpAdapterImageDataUrl: ipAdapterImageDataUrl || undefined,
-            signal: controller.signal,
-            onProgress: (prog) => {
-              if (prog.diagSummary) {
-                latestDiagSummary = prog.diagSummary;
-              }
-              setGenProgress((prev) => ({
-                ...prog,
-                fallbackReason: prog.fallbackReason || prev?.fallbackReason,
-                diagSummary: prog.diagSummary || prev?.diagSummary,
-                previewDataUrl: studio.showDiffusionProcess
-                  ? prog.previewDataUrl || prev?.previewDataUrl
-                  : undefined,
-              }));
-            },
-            onSdModelConverted: ({ modelId, field, convertedPath, weightType }) => {
-              const targetField = field === 'checkpointPath' ? 'checkpointPath' : 'diffusionModelPath';
-              const nextModels = studio.models.map((m) =>
-                m.id === modelId
-                  ? {
-                      ...m,
-                      [targetField]: convertedPath,
-                      weightType,
-                    }
-                  : m
-              );
-              onUpdateSettings({
-                ...(studio.selectedModelId === modelId || !studio.selectedModelId
-                  ? { sdModelName: convertedPath }
-                  : {}),
-                sdStudio: {
-                  ...studio,
-                  models: nextModels,
-                },
-              });
-              syncSdModelsRegistry(nextModels, settings.activeLoras || []);
-              refreshVaultFiles();
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
-              }
-            },
-          }),
-        {
-          signal: controller.signal,
-          activityLabel: '로컬 이미지 (SD) 생성 중…',
-        }
-      );
-
-      if (controller.signal.aborted) return;
-
-      setResultImageUrl(res.dataUrl);
-      setResultSeed(res.seed);
-      setResultModelName(selectedModel?.name || res.model);
-      if (res.timingSummary) {
-        setResultTimingSummary(res.timingSummary);
-      }
-
-      const dims = await probeImageDimensions(res.dataUrl);
-      await saveGalleryImageToIdb(
-        {
-          id: `sd-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          dataUrl: res.dataUrl,
-          mediaType: 'image',
-          prompt: rawPositive,
-          negativePrompt: safeNegativePrompt,
-          width: dims.width,
-          height: dims.height,
-          steps: safeSteps,
-          cfgScale: safeCfgScale,
-          sampler: settings.imgSampler,
-          seed: res.seed,
-          model: selectedModel?.name || res.model,
-          backend: 'sd',
-          source: 'webui',
-          createdAt: new Date().toISOString(),
-        },
-        { force: true }
-      );
-      window.dispatchEvent(
-        new CustomEvent('kora:gallery-updated', { detail: { addedCount: 1 } })
-      );
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        setGenError('이미지 생성을 중단했습니다.');
-      } else {
-        const rawErrMsg =
-          err instanceof Error ? err.message : '이미지 생성 중 오류가 발생했습니다.';
-        const withDiag =
-          latestDiagSummary && !rawErrMsg.includes('[KORA-SD]')
-            ? `${latestDiagSummary}\n\n${rawErrMsg}`
-            : rawErrMsg;
-        setGenError(withDiag);
-      }
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
-      generatingLockRef.current = false;
-      cancellingLockRef.current = false;
-      setGenerating(false);
-      refreshNativeSdState();
-    }
   };
 
   const vaultLoraSuggestions = useMemo(
@@ -3535,9 +3432,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   </div>
                 </div>
               </div>
-              {(genProgress?.diagSummary || nativeSdState?.diagSummary) && (
-                <div className="rounded-xl bg-slate-900/[0.05] dark:bg-black/35 border border-slate-300/50 dark:border-white/[0.08] px-2.5 py-1.5 text-[10px] font-mono leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
-                  {genProgress?.diagSummary || nativeSdState?.diagSummary}
+              {(genProgress?.lastLog || genProgress?.diagSummary || nativeSdState?.diagSummary) && (
+                <div className="rounded-xl bg-slate-900/[0.05] dark:bg-black/35 border border-slate-300/50 dark:border-white/[0.08] px-2.5 py-1.5 text-[10px] font-mono leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all space-y-1">
+                  {(genProgress?.diagSummary || nativeSdState?.diagSummary) && (
+                    <div>{genProgress?.diagSummary || nativeSdState?.diagSummary}</div>
+                  )}
+                  {genProgress?.lastLog && (
+                    <div className="text-slate-500 dark:text-slate-400">
+                      {genProgress.lastLog}
+                    </div>
+                  )}
                 </div>
               )}
             </section>

@@ -150,6 +150,10 @@ import {
   bindModelHubStoreCallbacks,
   type HubRegistrationEvent,
 } from './utils/modelHubDownloader';
+import {
+  bindSdStudioGenerationCallbacks,
+  type SdStudioCompletionEvent,
+} from './utils/imageBackends';
 import { consumeTopOverlayBackHandler } from './utils/backNavigation';
 import {
   normalizeAppLanguage,
@@ -348,6 +352,24 @@ export default function App() {
   const [hubRegisteredToast, setHubRegisteredToast] =
     useState<HubRegistrationEvent | null>(null);
   const hubToastTimerRef = useRef<number | null>(null);
+  const [sdCompletedToast, setSdCompletedToast] =
+    useState<SdStudioCompletionEvent | null>(null);
+  const sdToastTimerRef = useRef<number | null>(null);
+
+  const clearSdToastTimer = useCallback(() => {
+    if (sdToastTimerRef.current !== null) {
+      window.clearTimeout(sdToastTimerRef.current);
+      sdToastTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSdToastDismiss = useCallback(() => {
+    clearSdToastTimer();
+    sdToastTimerRef.current = window.setTimeout(() => {
+      sdToastTimerRef.current = null;
+      setSdCompletedToast(null);
+    }, 7000);
+  }, [clearSdToastTimer]);
   const [ltmInitialSessionId, setLtmInitialSessionId] = useState<string | null>(null);
   const [vaultOpen, setVaultOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -481,10 +503,14 @@ export default function App() {
     if (activeTab === 'risu') {
       setRisuVisited(true);
     }
+    if (activeTab === 'sd_studio') {
+      clearSdToastTimer();
+      setSdCompletedToast(null);
+    }
     if (activeTab !== 'rpgmaker') {
       setImmersiveGameActive(false);
     }
-  }, [activeTab]);
+  }, [activeTab, clearSdToastTimer]);
 
   useEffect(() => {
     if (!storageHydrated) return;
@@ -504,6 +530,9 @@ export default function App() {
       }
       if (hubToastTimerRef.current !== null) {
         window.clearTimeout(hubToastTimerRef.current);
+      }
+      if (sdToastTimerRef.current !== null) {
+        window.clearTimeout(sdToastTimerRef.current);
       }
     };
   }, []);
@@ -1583,6 +1612,19 @@ export default function App() {
       },
     });
   }, [updateSettings]);
+
+  // Global Lana (SD Studio) background completion toast binding
+  useEffect(() => {
+    return bindSdStudioGenerationCallbacks({
+      getSettings: () => latestSettingsRef.current,
+      onUpdateSettings: updateSettings,
+      onCompletedToast: (ev) => {
+        if (activeTabRef.current === 'sd_studio') return;
+        setSdCompletedToast(ev);
+        scheduleSdToastDismiss();
+      },
+    });
+  }, [updateSettings, scheduleSdToastDismiss]);
 
   const handleUseRegisteredHubModel = useCallback(
     (ev: HubRegistrationEvent) => {
@@ -3021,6 +3063,74 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setHubRegisteredToast(null)}
+                  className="p-1 text-slate-400 hover:text-white"
+                  aria-label="알림 닫기"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Global Lana (SD Studio) Background Generation Completion Toast */}
+      <AnimatePresence>
+        {sdCompletedToast && (
+          <motion.div
+            key={sdCompletedToast.id}
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 10 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            role="status"
+            aria-live="polite"
+            onMouseEnter={clearSdToastTimer}
+            onMouseLeave={scheduleSdToastDismiss}
+            onFocusCapture={clearSdToastTimer}
+            onBlurCapture={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                scheduleSdToastDismiss();
+              }
+            }}
+            className={`fixed inset-x-0 z-[66] flex justify-center px-4 pointer-events-none ${
+              hubRegisteredToast
+                ? 'bottom-[max(5.5rem,calc(var(--safe-bottom)+4.25rem))]'
+                : 'bottom-[max(1.25rem,var(--safe-bottom))]'
+            }`}
+          >
+            <div className="pointer-events-auto max-w-md w-full rounded-2xl border border-[#3B9EFF]/45 bg-slate-900/95 text-white px-3.5 py-2.5 shadow-2xl backdrop-blur-md flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-6 h-6 rounded-full bg-[#3B9EFF]/20 text-[#3B9EFF] flex items-center justify-center shrink-0">
+                  <Check className="w-3.5 h-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold truncate">
+                    이미지 생성 완료 · {sdCompletedToast.modelName || 'Lana SD'}
+                  </p>
+                  <p className="text-[10.5px] text-slate-300 truncate">
+                    통합 갤러리 자동 저장됨 · Seed {sdCompletedToast.seed}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearSdToastTimer();
+                    setSdCompletedToast(null);
+                    navigateToTab('sd_studio');
+                  }}
+                  className="h-8 px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2589F5] text-white text-[11px] font-bold whitespace-nowrap"
+                >
+                  라나에서 보기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearSdToastTimer();
+                    setSdCompletedToast(null);
+                  }}
                   className="p-1 text-slate-400 hover:text-white"
                   aria-label="알림 닫기"
                 >

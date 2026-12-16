@@ -72,6 +72,18 @@ import {
 import { ModelHubManageTab, type ModelManageCategory } from './ModelHubManageTab';
 import { ModelHubTokenCard } from './ModelHubTokenCard';
 
+function isInt8CivitaiFile(file: {
+  name?: string;
+  fp?: string;
+  format?: string;
+}): boolean {
+  return (
+    (file.name || '').toLowerCase().includes('int8') ||
+    (file.fp || '').toLowerCase().includes('int8') ||
+    (file.format || '').toLowerCase().includes('int8')
+  );
+}
+
 export interface ModelHubPanelProps {
   settings: EngineSettings;
   models: LocalModel[];
@@ -281,6 +293,31 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const [loadingCivitaiDetailId, setLoadingCivitaiDetailId] = useState<Record<number, boolean>>({});
   const [civitaiDetailErrorById, setCivitaiDetailErrorById] = useState<Record<number, string>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [pendingInt8Download, setPendingInt8Download] = useState<{
+    fileName: string;
+    fpLabel: string;
+    item: HubDownloadItem;
+  } | null>(null);
+  const int8DialogRef = useRef<HTMLDialogElement | null>(null);
+  const int8BackdropPressedRef = useRef(false);
+
+  const closeInt8Dialog = useCallback(() => {
+    setPendingInt8Download(null);
+  }, []);
+
+  useOverlayBackHandler(Boolean(pendingInt8Download), closeInt8Dialog);
+
+  useEffect(() => {
+    const dlg = int8DialogRef.current;
+    if (!dlg) return;
+    if (pendingInt8Download) {
+      if (!dlg.open) {
+        dlg.showModal();
+      }
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [pendingInt8Download]);
 
   const closeBaseCombo = useCallback(() => {
     setBaseComboOpen(false);
@@ -1846,6 +1883,19 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
             </div>
           </div>
 
+          <div
+            role="note"
+            className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200 leading-relaxed flex items-start gap-2.5"
+          >
+            <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <p className="min-w-0">
+              <span className="font-bold">⚠️ INT8 모델 주의:</span> INT8 정밀도 모델은 온디바이스
+              변환(GGUF) 시 정상 생성되지 않고 노이즈만 출력될 수 있습니다. 변환용으로는{' '}
+              <span className="font-semibold">FP16 · BF16 · FP8</span> 모델이나 이미 변환된{' '}
+              <span className="font-semibold">GGUF</span> 모델을 사용해 주세요.
+            </p>
+          </div>
+
           {baseComboOpen &&
             baseComboRect &&
             typeof document !== 'undefined' &&
@@ -2177,6 +2227,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                               'sd_vault',
                               file.downloadItem.targetRole
                             );
+                            const isInt8 = isInt8CivitaiFile(file);
                             const enrichedDownloadItem: HubDownloadItem = {
                               ...file.downloadItem,
                               trainedWords:
@@ -2198,9 +2249,16 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                 className="kora-glass-tile rounded-xl p-2.5 flex items-center justify-between gap-2"
                               >
                                 <div className="min-w-0 space-y-0.5">
-                                  <p className="text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 truncate">
-                                    {file.name}
-                                  </p>
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <p className="text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                      {file.name}
+                                    </p>
+                                    {isInt8 && (
+                                      <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-md border border-amber-500/45 bg-amber-500/15 text-[10px] font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                                        ⚠️ INT8 비권장
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400 truncate">
                                     {file.sizeLabel}
                                     {file.fp ? ` · ${file.fp}` : ''}
@@ -2213,9 +2271,18 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
 
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    void enqueueOrStartHubDownload(enrichedDownloadItem)
-                                  }
+                                  onClick={() => {
+                                    if (isInt8) {
+                                      setPendingInt8Download({
+                                        fileName: file.name,
+                                        fpLabel:
+                                          [file.fp, file.format].filter(Boolean).join(' · ') || 'INT8',
+                                        item: enrichedDownloadItem,
+                                      });
+                                      return;
+                                    }
+                                    void enqueueOrStartHubDownload(enrichedDownloadItem);
+                                  }}
                                   className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
                                     installed
                                       ? 'border border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
@@ -2319,6 +2386,74 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           </div>
         </div>
       )}
+
+      <dialog
+        ref={int8DialogRef}
+        aria-labelledby="civitai-int8-confirm-title"
+        onClose={closeInt8Dialog}
+        onPointerDown={(e) => {
+          int8BackdropPressedRef.current = e.target === e.currentTarget;
+        }}
+        onPointerUp={(e) => {
+          if (int8BackdropPressedRef.current && e.target === e.currentTarget) {
+            closeInt8Dialog();
+          }
+          int8BackdropPressedRef.current = false;
+        }}
+        className="m-auto max-w-md w-[calc(100%-2rem)] rounded-2xl border border-amber-500/40 bg-white dark:bg-[#161A24] p-0 text-slate-900 dark:text-slate-100 shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+      >
+        {pendingInt8Download && (
+          <div className="p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-start gap-2.5">
+              <span className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-4 h-4" />
+              </span>
+              <div className="min-w-0 space-y-1">
+                <h3
+                  id="civitai-int8-confirm-title"
+                  className="text-sm font-bold text-slate-900 dark:text-white"
+                >
+                  INT8 정밀도 모델 다운로드 확인
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  INT8 정밀도 파일은 온디바이스 변환(GGUF) 시 정상 생성되지 않고 노이즈만 출력될 수
+                  있습니다. 변환용으로는 FP16 · BF16 · FP8 또는 이미 변환된 GGUF 모델을 사용해
+                  주세요.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-black/30 px-3 py-2 text-[11px] font-mono space-y-0.5">
+              <p className="font-semibold text-slate-800 dark:text-slate-100 break-all">
+                {pendingInt8Download.fileName}
+              </p>
+              <p className="text-amber-700 dark:text-amber-300">{pendingInt8Download.fpLabel}</p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                autoFocus
+                onClick={closeInt8Dialog}
+                className="kora-btn-glass h-9 px-3.5 rounded-xl text-xs font-semibold"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetItem = pendingInt8Download.item;
+                  closeInt8Dialog();
+                  void enqueueOrStartHubDownload(targetItem);
+                }}
+                className="h-9 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold transition-colors"
+              >
+                그래도 받기
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
     </div>
   );
 

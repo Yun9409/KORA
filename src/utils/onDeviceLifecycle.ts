@@ -907,7 +907,7 @@ export function scheduleLocalLlmIdleUnload(idleUnloadSec: number): void {
   idleUnloadTimer = window.setTimeout(() => {
     idleUnloadTimer = null;
     if (activeLlmRequests === 0) {
-      void unloadAllLocalLlm();
+      void unloadAllLocalLlm({ excludeSd: true });
     }
   }, delayMs);
 }
@@ -963,7 +963,7 @@ export async function unloadAllLocalLlm(options?: {
     try {
       await KoraOnDevice.unloadAllLocalEngines({
         excludeAiCore: Boolean(options?.excludeAiCore),
-        excludeSd: Boolean(options?.excludeSd),
+        excludeSd: Boolean(options?.excludeSd) || activeImageRequests > 0,
       });
       return;
     } catch {
@@ -1005,7 +1005,7 @@ export function handleRemoteApiSwitchMemoryCleanup(
     activeLlmRequests === 0 &&
     isNativeAndroidApp()
   ) {
-    void unloadAllLocalLlm().catch(() => undefined);
+    void unloadAllLocalLlm({ excludeSd: true }).catch(() => undefined);
   }
 }
 

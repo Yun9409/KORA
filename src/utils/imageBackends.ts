@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { CapacitorHttp } from '@capacitor/core';
 import { boundedUnzipBytes } from './fileParsers';
 import type {
@@ -5,6 +6,7 @@ import type {
   ComfyWorkflowOverrides,
   CustomImageApiProtocol,
   EngineSettings,
+  GeneratedImageItem,
   ImageBackendMode,
   LocalModel,
   PromptRefineEngineMode,
@@ -23,6 +25,7 @@ import {
   resolveEffectiveSdSettingsForModel,
   resolveSdStudioSettings,
   resolveSharedSdFilePath,
+  syncSdModelsRegistry,
 } from './sdStudioHelpers';
 import {
   applyComfyWorkflowOverridesToGraph,
@@ -61,8 +64,10 @@ import {
 import {
   dedicateResourcesForLocalImageGeneration,
   hasActiveLocalImageSlot,
+  runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
 } from './onDeviceLifecycle';
+import { probeImageDimensions, saveGalleryImageToIdb } from './imageGalleryIdb';
 
 export interface ImageGenerationProgress {
   step?: number;
@@ -4088,7 +4093,7 @@ async function generateViaNativeSdCpp(options: {
       const effAccel = nativeStatus?.backend || initialBackendLabel || '';
       const effFallback = nativeStatus?.fallbackReason || initialFallbackReason;
       const effDiag = formatDiagWithPreview(nativeStatus?.diagSummary || initialDiagSummary);
-      const nextProgressSig = `${phaseText}|${lastSamplingStep}/${lastSamplingTotal}|${percent}|${etaSeconds ?? -1}|${lastPreviewStepKey}|${effAccel}|${effFallback || ''}`;
+      const nextProgressSig = `${phaseText}|${lastSamplingStep}/${lastSamplingTotal}|${percent}|${etaSeconds ?? -1}|${lastPreviewStepKey}|${effAccel}|${effFallback || ''}|${nativeStatus?.lastLog || ''}`;
 
       if (nextProgressSig !== lastProgressSignature) {
         lastProgressSignature = nextProgressSig;
@@ -5382,4 +5387,282 @@ export async function buildScenePromptFromChat(
   ]
     .filter(Boolean)
     .join(', ');
+}
+
+// ==================== Global Lana (SD Studio) Background Generation Store ====================
+
+export interface SdStudioCompletionEvent {
+  id: string;
+  dataUrl: string;
+  seed: number;
+  modelName: string;
+  timingSummary: string;
+  createdAt: string;
+}
+
+export interface SdStudioGenerationSnapshot {
+  generating: boolean;
+  cancelling: boolean;
+  progress: ImageGenerationProgress | null;
+  error: string | null;
+  resultImageUrl: string;
+  resultSeed: number | null;
+  resultModelName: string;
+  resultTimingSummary: string;
+  initImageDataUrl: string;
+  controlNetImageDataUrl: string;
+  ipAdapterImageDataUrl: string;
+  photoMakerPreviewDataUrl: string;
+}
+
+export interface StartSdStudioGenerationInput {
+  settings: EngineSettings;
+  prompt: string;
+  negativePrompt: string;
+  steps: number;
+  cfgScale: number;
+  sampler: string;
+  selectedModelId?: string;
+  selectedModelName?: string;
+  showDiffusionProcess: boolean;
+  initialDiagSummary?: string;
+}
+
+interface SdStudioCallbacks {
+  getSettings: () => EngineSettings;
+  onUpdateSettings: (patch: Partial<EngineSettings>) => void;
+  onCompletedToast?: (ev: SdStudioCompletionEvent) => void;
+}
+
+let sdGenSnapshot: SdStudioGenerationSnapshot = {
+  generating: false,
+  cancelling: false,
+  progress: null,
+  error: null,
+  resultImageUrl: '',
+  resultSeed: null,
+  resultModelName: '',
+  resultTimingSummary: '',
+  initImageDataUrl: '',
+  controlNetImageDataUrl: '',
+  ipAdapterImageDataUrl: '',
+  photoMakerPreviewDataUrl: '',
+};
+let sdGenAbortController: AbortController | null = null;
+let sdGenCallbacks: SdStudioCallbacks | null = null;
+const sdGenListeners = new Set<() => void>();
+
+function emitSdGenSnapshot(patch: Partial<SdStudioGenerationSnapshot>): void {
+  sdGenSnapshot = { ...sdGenSnapshot, ...patch };
+  sdGenListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // Ignore subscriber render errors
+    }
+  });
+}
+
+function subscribeSdGen(listener: () => void): () => void {
+  sdGenListeners.add(listener);
+  return () => sdGenListeners.delete(listener);
+}
+
+function getSdGenSnapshot(): SdStudioGenerationSnapshot {
+  return sdGenSnapshot;
+}
+
+export function useSdStudioGeneration(): SdStudioGenerationSnapshot {
+  return useSyncExternalStore(subscribeSdGen, getSdGenSnapshot, getSdGenSnapshot);
+}
+
+export function bindSdStudioGenerationCallbacks(callbacks: SdStudioCallbacks): () => void {
+  sdGenCallbacks = callbacks;
+  return () => {
+    if (sdGenCallbacks === callbacks) {
+      sdGenCallbacks = null;
+    }
+  };
+}
+
+export function setSdStudioTransientImages(
+  patch: Partial<
+    Pick<
+      SdStudioGenerationSnapshot,
+      'initImageDataUrl' | 'controlNetImageDataUrl' | 'ipAdapterImageDataUrl' | 'photoMakerPreviewDataUrl'
+    >
+  >
+): void {
+  emitSdGenSnapshot(patch);
+}
+
+export function setSdStudioGenerationError(error: string | null): void {
+  emitSdGenSnapshot({ error });
+}
+
+export function cancelSdStudioGeneration(): void {
+  if (!sdGenSnapshot.generating || sdGenSnapshot.cancelling) return;
+  emitSdGenSnapshot({ cancelling: true });
+  sdGenAbortController?.abort();
+}
+
+export async function startSdStudioGeneration(
+  input: StartSdStudioGenerationInput
+): Promise<void> {
+  if (sdGenSnapshot.generating || sdGenAbortController) return;
+
+  const controller = new AbortController();
+  sdGenAbortController = controller;
+  let latestDiagSummary = input.initialDiagSummary || '';
+
+  emitSdGenSnapshot({
+    generating: true,
+    cancelling: false,
+    error: null,
+    resultTimingSummary: '',
+    progress: {
+      step: 0,
+      totalSteps: input.steps,
+      percent: 0,
+      phase: 'SD 요청 준비 중...',
+      diagSummary: latestDiagSummary || undefined,
+    },
+  });
+
+  // Use `sd` backend for generation inside SdStudioView without clobbering user's global choice
+  const sdRunSettings: EngineSettings = {
+    ...input.settings,
+    imageBackend: 'sd',
+  };
+
+  try {
+    const res = await runWithImageBackendLifecycle(
+      sdRunSettings,
+      () =>
+        generateStudioImage(sdRunSettings, {
+          prompt: input.prompt,
+          negativePrompt: input.negativePrompt,
+          initImageDataUrl: sdGenSnapshot.initImageDataUrl || undefined,
+          sdControlNetImageDataUrl: sdGenSnapshot.controlNetImageDataUrl || undefined,
+          sdIpAdapterImageDataUrl: sdGenSnapshot.ipAdapterImageDataUrl || undefined,
+          signal: controller.signal,
+          onProgress: (prog) => {
+            if (prog.diagSummary) {
+              latestDiagSummary = prog.diagSummary;
+            }
+            const prev = sdGenSnapshot.progress;
+            emitSdGenSnapshot({
+              progress: {
+                ...prog,
+                fallbackReason: prog.fallbackReason || prev?.fallbackReason,
+                diagSummary: prog.diagSummary || prev?.diagSummary,
+                previewDataUrl: input.showDiffusionProcess
+                  ? prog.previewDataUrl || prev?.previewDataUrl
+                  : undefined,
+                lastLog: prog.lastLog || prev?.lastLog,
+                logTail: prog.logTail || prev?.logTail,
+              },
+            });
+          },
+          onSdModelConverted: ({ modelId, field, convertedPath, weightType }) => {
+            const liveSettings = sdGenCallbacks?.getSettings() || input.settings;
+            const liveStudio = resolveSdStudioSettings(liveSettings.sdStudio);
+            const targetField = field === 'checkpointPath' ? 'checkpointPath' : 'diffusionModelPath';
+            const nextModels = liveStudio.models.map((m) =>
+              m.id === modelId
+                ? {
+                    ...m,
+                    [targetField]: convertedPath,
+                    weightType,
+                  }
+                : m
+            );
+            sdGenCallbacks?.onUpdateSettings({
+              ...(liveStudio.selectedModelId === modelId || !liveStudio.selectedModelId
+                ? { sdModelName: convertedPath }
+                : {}),
+              sdStudio: {
+                ...liveStudio,
+                models: nextModels,
+              },
+            });
+            syncSdModelsRegistry(nextModels, liveSettings.activeLoras || []);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+            }
+          },
+        }),
+      {
+        signal: controller.signal,
+        activityLabel: '로컬 이미지 (SD) 생성 중…',
+      }
+    );
+
+    if (controller.signal.aborted) return;
+
+    const resolvedModelName = input.selectedModelName || res.model;
+    const createdAt = new Date().toISOString();
+    emitSdGenSnapshot({
+      resultImageUrl: res.dataUrl,
+      resultSeed: res.seed,
+      resultModelName: resolvedModelName,
+      resultTimingSummary: res.timingSummary || '',
+    });
+
+    const dims = await probeImageDimensions(res.dataUrl);
+    const galleryItem: GeneratedImageItem = {
+      id: `sd-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      dataUrl: res.dataUrl,
+      mediaType: 'image',
+      prompt: input.prompt,
+      negativePrompt: input.negativePrompt,
+      width: dims.width,
+      height: dims.height,
+      steps: input.steps,
+      cfgScale: input.cfgScale,
+      sampler: input.sampler,
+      seed: res.seed,
+      model: resolvedModelName,
+      backend: 'sd',
+      source: 'webui',
+      createdAt,
+    };
+    await saveGalleryImageToIdb(galleryItem, { force: true });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('kora:gallery-updated', { detail: { addedCount: 1 } })
+      );
+    }
+    sdGenCallbacks?.onCompletedToast?.({
+      id: galleryItem.id,
+      dataUrl: res.dataUrl,
+      seed: res.seed,
+      modelName: resolvedModelName,
+      timingSummary: res.timingSummary || '',
+      createdAt,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      emitSdGenSnapshot({ error: '이미지 생성을 중단했습니다.' });
+    } else {
+      const rawErrMsg =
+        err instanceof Error ? err.message : '이미지 생성 중 오류가 발생했습니다.';
+      const withDiag =
+        latestDiagSummary && !rawErrMsg.includes('[KORA-SD]')
+          ? `${latestDiagSummary}\n\n${rawErrMsg}`
+          : rawErrMsg;
+      emitSdGenSnapshot({ error: withDiag });
+    }
+  } finally {
+    if (sdGenAbortController === controller) {
+      sdGenAbortController = null;
+    }
+    emitSdGenSnapshot({
+      generating: false,
+      cancelling: false,
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kora:sd-generation-settled'));
+    }
+  }
 }

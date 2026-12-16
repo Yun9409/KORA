@@ -809,7 +809,6 @@ function stopPollTimer(): void {
     clearInterval(pollTimer);
     pollTimer = null;
   }
-  pollInFlight = false;
 }
 
 async function launchNextQueuedItemIfIdle(): Promise<void> {
