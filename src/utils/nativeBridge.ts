@@ -158,6 +158,8 @@ export interface PickedSdVaultFile {
   category: SdVaultCategory;
   copied: boolean;
   inVault?: boolean;
+  safetensorsMetadataJson?: string;
+  extractedTriggers?: string[];
 }
 
 export interface SdVaultFileEntry {

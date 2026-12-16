@@ -10,6 +10,7 @@ import type {
 } from '../types/studio';
 import {
   classifyHuggingFaceFile,
+  fetchCivitaiModelVersionDetail,
   isGatedAccessErrorMessage,
   type HubDownloadItem,
   type HubTargetRole,
@@ -27,8 +28,10 @@ import {
   isDitModelCandidate,
   isExcludedImageModelPath,
   isSdVaultModelPath,
+  normalizeLoraTriggerWords,
   normalizeModelMatchKey,
   resolveSdStudioSettings,
+  saveLoraMetadata,
   stripModelFileExtension,
   syncSdModelsRegistry,
   type SdCandidateFile,
@@ -454,6 +457,37 @@ async function registerCompletedDownloadToStores(
         item.name && item.name !== item.fileName
           ? item.name
           : stripModelFileExtension(fileName);
+      let trainedWords = normalizeLoraTriggerWords(item.trainedWords);
+      let notes = item.modelDescriptionSummary || '';
+      let recommendedStrength = item.recommendedStrength;
+      const sourceUrl =
+        item.sourceUrl ||
+        (item.civitaiModelId
+          ? `https://civitai.com/models/${item.civitaiModelId}${
+              item.civitaiVersionId ? `?modelVersionId=${item.civitaiVersionId}` : ''
+            }`
+          : item.repoId
+            ? `https://huggingface.co/${item.repoId}`
+            : undefined);
+
+      if (item.source === 'civitai' && item.civitaiVersionId && trainedWords.length === 0) {
+        const verDetail = await fetchCivitaiModelVersionDetail(
+          item.civitaiVersionId,
+          settings.civitaiToken
+        ).catch(() => null);
+        if (verDetail) {
+          if (verDetail.trainedWords.length > 0) {
+            trainedWords = verDetail.trainedWords;
+          }
+          if (!notes && verDetail.descriptionPlain) {
+            notes = verDetail.descriptionPlain.slice(0, 280);
+          }
+          if (recommendedStrength === undefined && verDetail.recommendedStrength !== undefined) {
+            recommendedStrength = verDetail.recommendedStrength;
+          }
+        }
+      }
+
       const existingLoras = [...(settings.activeLoras || [])];
       const normPath = filePath.toLowerCase();
       const idx = existingLoras.findIndex(
@@ -461,6 +495,22 @@ async function registerCompletedDownloadToStores(
           (l.filePath || '').trim().toLowerCase() === normPath ||
           normalizeModelMatchKey(l.name) === normalizeModelMatchKey(fileName)
       );
+      const provisionalId =
+        idx >= 0
+          ? existingLoras[idx].id
+          : `hub-lora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      const savedMeta = saveLoraMetadata(
+        { id: provisionalId, name: displayName, filePath, fileName },
+        {
+          triggerWords: trainedWords,
+          recommendedStrength,
+          notes: notes || undefined,
+          sourceUrl,
+        },
+        { overwriteExisting: false }
+      );
+
       let loraId: string;
       if (idx >= 0) {
         loraId = existingLoras[idx].id;
@@ -471,17 +521,44 @@ async function registerCompletedDownloadToStores(
           enabled: true,
         };
       } else {
-        loraId = `hub-lora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        loraId = provisionalId;
+        const initialWeight =
+          typeof savedMeta.recommendedStrength === 'number' &&
+          Number.isFinite(savedMeta.recommendedStrength)
+            ? savedMeta.recommendedStrength
+            : 1.0;
         const createdLora: ActiveLoraItem = {
           id: loraId,
           name: displayName,
           filePath,
-          weight: 1.0,
+          weight: initialWeight,
           enabled: true,
         };
         existingLoras.push(createdLora);
       }
-      storeBindings.onUpdateSettings({ activeLoras: existingLoras });
+
+      const activePerModel =
+        studio.selectedModelId && studio.sdPerModelSettings?.[studio.selectedModelId]
+          ? {
+              ...studio.sdPerModelSettings,
+              [studio.selectedModelId]: {
+                ...studio.sdPerModelSettings[studio.selectedModelId],
+                loras: existingLoras.map((l) => ({ ...l })),
+              },
+            }
+          : studio.sdPerModelSettings;
+
+      storeBindings.onUpdateSettings({
+        activeLoras: existingLoras,
+        ...(activePerModel !== studio.sdPerModelSettings
+          ? {
+              sdStudio: {
+                ...studio,
+                sdPerModelSettings: activePerModel,
+              },
+            }
+          : {}),
+      });
       syncSdModelsRegistry(studio.models, existingLoras);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
@@ -892,6 +969,27 @@ export async function enqueueOrStartHubDownload(item: HubDownloadItem): Promise<
   emitChange({ error: null, notice: null });
 
   if (!isNativeAndroidApp()) {
+    const resolvedTarget = resolveEffectiveHubItemTarget(item);
+    if (
+      resolvedTarget.targetRole === 'sd_lora' &&
+      ((item.trainedWords && item.trainedWords.length > 0) ||
+        item.recommendedStrength !== undefined ||
+        item.sourceUrl)
+    ) {
+      saveLoraMetadata(
+        {
+          name: item.name && item.name !== item.fileName ? item.name : stripModelFileExtension(item.fileName),
+          fileName: item.fileName,
+        },
+        {
+          triggerWords: normalizeLoraTriggerWords(item.trainedWords),
+          recommendedStrength: item.recommendedStrength,
+          notes: item.modelDescriptionSummary,
+          sourceUrl: item.sourceUrl,
+        },
+        { overwriteExisting: false }
+      );
+    }
     if (typeof document !== 'undefined') {
       const a = document.createElement('a');
       a.href = item.downloadUrl;

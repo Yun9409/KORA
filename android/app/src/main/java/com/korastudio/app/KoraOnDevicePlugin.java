@@ -2332,6 +2332,13 @@ public class KoraOnDevicePlugin extends Plugin {
                     fileObj.put("category", safeCategory);
                     fileObj.put("copied", true);
                     fileObj.put("inVault", true);
+                    if ("loras".equals(safeCategory)
+                        && outFile.getName().toLowerCase(Locale.ROOT).endsWith(".safetensors")) {
+                        String metaJson = readSafetensorsMetadataJson(outFile);
+                        if (metaJson != null && !metaJson.isEmpty()) {
+                            fileObj.put("safetensorsMetadataJson", metaJson);
+                        }
+                    }
                     filesArr.put(fileObj);
                     if (firstObj == null) {
                         firstObj = fileObj;
@@ -2350,6 +2357,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("category", safeCategory);
                 ret.put("copied", true);
                 ret.put("inVault", true);
+                String firstMetaJson = firstObj.optString("safetensorsMetadataJson", "");
+                if (!firstMetaJson.isEmpty()) {
+                    ret.put("safetensorsMetadataJson", firstMetaJson);
+                }
                 ret.put("files", filesArr);
                 call.resolve(ret);
             } catch (Exception e) {
@@ -2360,6 +2371,60 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.reject("SD 파일 비공개 보관함 복사 실패: " + e.getMessage());
             }
         });
+    }
+
+    private static String readSafetensorsMetadataJson(File file) {
+        if (file == null || !file.isFile() || file.length() < 12L) return null;
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] lenBuf = new byte[8];
+            int lenRead = 0;
+            while (lenRead < 8) {
+                int n = fis.read(lenBuf, lenRead, 8 - lenRead);
+                if (n < 0) return null;
+                lenRead += n;
+            }
+            long headerLen = 0L;
+            for (int i = 0; i < 8; i++) {
+                headerLen |= ((long) (lenBuf[i] & 0xFF)) << (i * 8);
+            }
+            if (headerLen <= 2L || headerLen > 2L * 1024L * 1024L) {
+                return null;
+            }
+            int size = (int) headerLen;
+            byte[] headerBytes = new byte[size];
+            int totalRead = 0;
+            while (totalRead < size) {
+                int n = fis.read(headerBytes, totalRead, size - totalRead);
+                if (n < 0) break;
+                totalRead += n;
+            }
+            if (totalRead < size) return null;
+            String jsonStr = new String(headerBytes, StandardCharsets.UTF_8);
+            JSONObject root = new JSONObject(jsonStr);
+            JSONObject meta = root.optJSONObject("__metadata__");
+            if (meta == null || meta.length() == 0) return null;
+            String metaStr = meta.toString();
+            if (metaStr.length() <= 65536) {
+                return metaStr;
+            }
+            JSONObject compact = new JSONObject();
+            String[] keys = new String[] {
+                "modelspec.trigger_phrase",
+                "trigger_words",
+                "ss_trigger_words",
+                "ss_tag_frequency"
+            };
+            for (String k : keys) {
+                if (meta.has(k)) {
+                    compact.put(k, meta.opt(k));
+                }
+            }
+            if (compact.length() == 0) return null;
+            String compactStr = compact.toString();
+            return compactStr.length() <= 65536 ? compactStr : null;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     @PluginMethod

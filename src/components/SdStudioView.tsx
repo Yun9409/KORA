@@ -1,12 +1,13 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  BookOpen,
+  Check,
   ChevronDown,
   ChevronUp,
   Cpu,
   Dices,
   Download,
+  Edit3,
+  ExternalLink,
   Eye,
   FolderOpen,
   GripVertical,
@@ -26,6 +27,8 @@ import {
   Trash2,
   Upload,
   X,
+  ArrowLeft,
+  BookOpen,
 } from 'lucide-react';
 import { searchKoreanTags } from '../data/koreanTagCsv';
 import {
@@ -41,6 +44,7 @@ import type {
   EngineSettings,
   GeneratedImageItem,
   LocalModel,
+  LoraMetadataEntry,
   SdModelConfig,
   SdStudioSettings,
   SdTriState,
@@ -65,17 +69,26 @@ import { runWithImageBackendLifecycle } from '../utils/onDeviceLifecycle';
 import {
   applyModelSwitchCleanSet,
   buildModelLatestImageMap,
+  buildSettingsPatchForSdModelSwitch,
   cleanupUnusedSdVaultFiles,
   collectSdModelVaultPaths,
   createSdModelConfig,
+  extractLoraTriggersFromSafetensorsMetadata,
+  extractSdModelWorkStateFromSettings,
   findLatestGalleryImageForModel,
+  getLoraMetadata,
   getMissingRequiredSdComponents,
   getSdModelDisplayBadges,
   getSelectedSdModelConfig,
+  insertAllPromptTriggers,
   isDitModelCandidate,
+  isPromptTriggerIncluded,
+  loadLoraMetadataMap,
+  normalizeLoraTriggerWords,
   normalizeModelMatchKey,
   pickSdFilesWithVaultFallback,
   resolveSdStudioSettings,
+  saveLoraMetadata,
   SD_HIRES_UPSCALERS,
   SD_PULID_MODES,
   SD_RESOLUTION_PRESETS,
@@ -84,6 +97,7 @@ import {
   SD_STEP_CACHE_MODES,
   stripModelFileExtension,
   syncSdModelsRegistry,
+  togglePromptTrigger,
   type SdCandidateFile,
 } from '../utils/sdStudioHelpers';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
@@ -155,18 +169,72 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 }) => {
   const studio = useMemo(() => resolveSdStudioSettings(settings.sdStudio), [settings.sdStudio]);
   const selectedModel = useMemo(() => getSelectedSdModelConfig(settings), [settings]);
+  const latestSettingsRef = useRef(settings);
+  latestSettingsRef.current = settings;
+
+  const commitSettings = useCallback(
+    (patch: Partial<EngineSettings>) => {
+      const base = latestSettingsRef.current;
+      const baseStudio = resolveSdStudioSettings(base.sdStudio);
+      const mergedStudio = patch.sdStudio
+        ? resolveSdStudioSettings({ ...baseStudio, ...patch.sdStudio })
+        : baseStudio;
+      const mergedSettings: EngineSettings = {
+        ...base,
+        ...patch,
+        sdStudio: mergedStudio,
+      };
+      const activeId =
+        mergedStudio.selectedModelId || getSelectedSdModelConfig(mergedSettings)?.id || '';
+      if (activeId) {
+        mergedSettings.sdStudio = {
+          ...mergedStudio,
+          sdPerModelSettings: {
+            ...(mergedStudio.sdPerModelSettings || {}),
+            [activeId]: extractSdModelWorkStateFromSettings(mergedSettings),
+          },
+        };
+      }
+      latestSettingsRef.current = mergedSettings;
+      onUpdateSettings({
+        ...patch,
+        sdStudio: mergedSettings.sdStudio,
+      });
+    },
+    [onUpdateSettings]
+  );
 
   const patchStudio = useCallback(
     (patch: Partial<SdStudioSettings>) => {
-      onUpdateSettings({
+      const curStudio = resolveSdStudioSettings(latestSettingsRef.current.sdStudio);
+      commitSettings({
         sdStudio: {
-          ...resolveSdStudioSettings(settings.sdStudio),
+          ...curStudio,
           ...patch,
         },
       });
     },
-    [settings.sdStudio, onUpdateSettings]
+    [commitSettings]
   );
+
+  // Seed per-model profile for active model on first upgrade without overwriting current settings
+  useEffect(() => {
+    const cur = latestSettingsRef.current;
+    const curStudio = resolveSdStudioSettings(cur.sdStudio);
+    const activeId = curStudio.selectedModelId || getSelectedSdModelConfig(cur)?.id || '';
+    if (activeId && !curStudio.sdPerModelSettings?.[activeId]) {
+      onUpdateSettings({
+        sdStudio: {
+          ...curStudio,
+          sdPerModelSettings: {
+            ...(curStudio.sdPerModelSettings || {}),
+            [activeId]: extractSdModelWorkStateFromSettings(cur),
+          },
+        },
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Accordion state (PROMPT & PARAMETERS open by default, Advanced collapsed by default)
   const [openCards, setOpenCards] = useState<Record<string, boolean>>({
@@ -235,6 +303,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [newLoraFilePath, setNewLoraFilePath] = useState('');
   const [newLoraWeightInput, setNewLoraWeightInput] = useState('1.0');
   const [pickingLoraFile, setPickingLoraFile] = useState(false);
+  const [loraMetaMap, setLoraMetaMap] = useState<Record<string, LoraMetadataEntry>>(() =>
+    loadLoraMetadataMap()
+  );
+  const [editingLoraMetaId, setEditingLoraMetaId] = useState<string | null>(null);
+  const [editLoraTriggersText, setEditLoraTriggersText] = useState('');
+  const [editLoraRecStrength, setEditLoraRecStrength] = useState('');
+  const [editLoraNotes, setEditLoraNotes] = useState('');
   const [advancedSearch, setAdvancedSearch] = useState('');
   const [galleryPickerTarget, setGalleryPickerTarget] = useState<
     null | 'img2img' | 'controlnet' | 'ipadapter' | 'photomaker'
@@ -316,6 +391,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   }, [refreshVaultFiles, refreshNativeSdState]);
 
   useEffect(() => {
+    const syncMeta = () => setLoraMetaMap(loadLoraMetadataMap());
+    window.addEventListener('kora:lora-metadata-updated', syncMeta);
+    return () => window.removeEventListener('kora:lora-metadata-updated', syncMeta);
+  }, []);
+
+  useEffect(() => {
     if (pickerOpen && isNativeAndroidApp()) {
       refreshVaultFiles();
     }
@@ -384,13 +465,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const appendTagToPrompt = (tag: string) => {
     const cur = safePositivePrompt.trim();
     const next = cur ? `${cur}, ${tag}` : tag;
-    onUpdateSettings({ imgPositivePrompt: next });
+    commitSettings({ imgPositivePrompt: next });
   };
 
   const adjustDimension = (field: 'imgWidth' | 'imgHeight', delta: number) => {
     const cur = field === 'imgWidth' ? safeWidth : safeHeight;
     const next = Math.min(2048, Math.max(512, Math.round((cur + delta) / 8) * 8));
-    onUpdateSettings({ [field]: next });
+    commitSettings({ [field]: next });
   };
 
   const handleFileToDataUrl = async (
@@ -417,102 +498,128 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   }, [vaultFiles]);
 
   const handleSelectModel = (model: SdModelConfig) => {
-    const cleanedModel = applyModelSwitchCleanSet(model, combinedCandidateFiles, studio.models);
-    const existing = studio.models.some((m) => m.id === cleanedModel.id);
+    const cur = latestSettingsRef.current;
+    const curStudio = resolveSdStudioSettings(cur.sdStudio);
+    const cleanedModel = applyModelSwitchCleanSet(model, combinedCandidateFiles, curStudio.models);
+    const existing = curStudio.models.some((m) => m.id === cleanedModel.id);
     const nextModels = existing
-      ? studio.models.map((m) => (m.id === cleanedModel.id ? cleanedModel : m))
-      : [cleanedModel, ...studio.models];
-    const checkpointOrName =
-      cleanedModel.apiModelName ||
-      cleanedModel.checkpointPath ||
-      cleanedModel.diffusionModelPath ||
-      cleanedModel.name;
-    onUpdateSettings({
-      sdModelName: checkpointOrName,
-      sdStudio: {
-        ...studio,
-        models: nextModels,
-        selectedModelId: cleanedModel.id,
-      },
-    });
-    syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+      ? curStudio.models.map((m) => (m.id === cleanedModel.id ? cleanedModel : m))
+      : [cleanedModel, ...curStudio.models];
+    const switchPatch = buildSettingsPatchForSdModelSwitch(cur, cleanedModel, { nextModels });
+    latestSettingsRef.current = { ...cur, ...switchPatch } as EngineSettings;
+    onUpdateSettings(switchPatch);
+    syncSdModelsRegistry(nextModels, switchPatch.activeLoras || []);
   };
 
   const handleSaveModelConfig = (updated: SdModelConfig) => {
-    const prevModel = studio.models.find((m) => m.id === updated.id);
+    const cur = latestSettingsRef.current;
+    const curStudio = resolveSdStudioSettings(cur.sdStudio);
+    const prevModel = curStudio.models.find((m) => m.id === updated.id);
     const exists = Boolean(prevModel);
     const nextModels = exists
-      ? studio.models.map((m) => (m.id === updated.id ? updated : m))
-      : [updated, ...studio.models];
+      ? curStudio.models.map((m) => (m.id === updated.id ? updated : m))
+      : [updated, ...curStudio.models];
     const shouldSyncName =
-      studio.selectedModelId === updated.id || !studio.selectedModelId;
-    onUpdateSettings({
-      ...(shouldSyncName
-        ? {
-            sdModelName:
-              updated.apiModelName ||
-              updated.checkpointPath ||
-              updated.diffusionModelPath ||
-              updated.name,
-          }
-        : {}),
-      sdStudio: {
-        ...studio,
-        models: nextModels,
-        selectedModelId: shouldSyncName ? updated.id : studio.selectedModelId,
-      },
-    });
-    syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+      curStudio.selectedModelId === updated.id || !curStudio.selectedModelId;
+    if (!curStudio.selectedModelId) {
+      const switchPatch = buildSettingsPatchForSdModelSwitch(cur, updated, { nextModels });
+      latestSettingsRef.current = { ...cur, ...switchPatch } as EngineSettings;
+      onUpdateSettings(switchPatch);
+      syncSdModelsRegistry(nextModels, switchPatch.activeLoras || []);
+    } else {
+      onUpdateSettings({
+        ...(shouldSyncName
+          ? {
+              sdModelName:
+                updated.apiModelName ||
+                updated.checkpointPath ||
+                updated.diffusionModelPath ||
+                updated.name,
+            }
+          : {}),
+        sdStudio: {
+          ...curStudio,
+          models: nextModels,
+          selectedModelId: shouldSyncName ? updated.id : curStudio.selectedModelId,
+        },
+      });
+      syncSdModelsRegistry(nextModels, cur.activeLoras || []);
+    }
     refreshVaultFiles();
     if (prevModel) {
       void cleanupUnusedSdVaultFiles(
         collectSdModelVaultPaths(prevModel),
         nextModels,
-        settings.activeLoras || []
+        cur.activeLoras || []
       );
     }
   };
 
   const handleDeleteModel = (id: string) => {
-    const removedModel = studio.models.find((m) => m.id === id);
-    const nextModels = studio.models.filter((m) => m.id !== id);
-    const clearedSelection = studio.selectedModelId === id;
+    const cur = latestSettingsRef.current;
+    const curStudio = resolveSdStudioSettings(cur.sdStudio);
+    const removedModel = curStudio.models.find((m) => m.id === id);
+    const nextModels = curStudio.models.filter((m) => m.id !== id);
+    const clearedSelection = curStudio.selectedModelId === id;
+    const nextPerModel = { ...(curStudio.sdPerModelSettings || {}) };
+    delete nextPerModel[id];
     onUpdateSettings({
       ...(clearedSelection ? { sdModelName: '' } : {}),
       sdStudio: {
-        ...studio,
+        ...curStudio,
         models: nextModels,
-        selectedModelId: clearedSelection ? '' : studio.selectedModelId,
+        selectedModelId: clearedSelection ? '' : curStudio.selectedModelId,
+        sdPerModelSettings: nextPerModel,
       },
     });
-    syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+    syncSdModelsRegistry(nextModels, cur.activeLoras || []);
     if (removedModel) {
       void cleanupUnusedSdVaultFiles(
         collectSdModelVaultPaths(removedModel),
         nextModels,
-        settings.activeLoras || []
+        cur.activeLoras || []
       );
     }
   };
 
   const updateActiveLoras = useCallback(
     (nextLoras: ActiveLoraItem[]) => {
-      onUpdateSettings({ activeLoras: nextLoras });
-      syncSdModelsRegistry(studio.models, nextLoras);
+      commitSettings({ activeLoras: nextLoras });
+      syncSdModelsRegistry(resolveSdStudioSettings(latestSettingsRef.current.sdStudio).models, nextLoras);
     },
-    [onUpdateSettings, studio.models]
+    [commitSettings]
   );
 
   const studioLoraDrag = useLongPressReorder(settings.activeLoras || [], updateActiveLoras);
 
-  const handleAddLora = (nameOrPath: string, weightVal?: number, explicitPath?: string) => {
+  const handleAddLora = (
+    nameOrPath: string,
+    weightVal?: number,
+    explicitPath?: string,
+    options?: { useRecommendedIfDefault?: boolean }
+  ) => {
     const clean = nameOrPath.trim();
     const resolvedPath = (explicitPath || clean).trim();
     if (!clean && !resolvedPath) return;
-    const w = typeof weightVal === 'number' && Number.isFinite(weightVal) ? weightVal : 1;
+    const displayName = clean
+      ? stripModelFileExtension(clean)
+      : stripModelFileExtension(resolvedPath);
+    const meta = getLoraMetadata(
+      { name: displayName, filePath: resolvedPath },
+      loraMetaMap
+    );
+    const useRec =
+      (weightVal === undefined || options?.useRecommendedIfDefault) &&
+      typeof meta?.recommendedStrength === 'number' &&
+      Number.isFinite(meta.recommendedStrength);
+    const w = useRec
+      ? meta!.recommendedStrength!
+      : typeof weightVal === 'number' && Number.isFinite(weightVal)
+        ? weightVal
+        : 1;
     const item: ActiveLoraItem = {
       id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      name: clean ? stripModelFileExtension(clean) : stripModelFileExtension(resolvedPath),
+      name: displayName,
       filePath: resolvedPath || clean,
       weight: w,
       enabled: true,
@@ -527,7 +634,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     try {
       const pickedList = await pickSdFilesWithVaultFallback('loras');
       if (pickedList.length === 0) return;
-      const parsedWeight = Number(newLoraWeightInput);
+      const trimmedInputWeight = newLoraWeightInput.trim();
+      const parsedWeight = Number(trimmedInputWeight);
+      const userLeftDefaultWeight =
+        trimmedInputWeight === '' || trimmedInputWeight === '1' || trimmedInputWeight === '1.0';
       const defaultWeight = Number.isFinite(parsedWeight) ? parsedWeight : 1;
       const existing = [...(settings.activeLoras || [])];
       let addedCount = 0;
@@ -536,6 +646,29 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         const pathTrim = (picked.path || picked.name).trim();
         const displayName = stripModelFileExtension(picked.name || pathTrim);
         if (!pathTrim && !displayName) continue;
+        const extractedTriggers =
+          picked.extractedTriggers && picked.extractedTriggers.length > 0
+            ? picked.extractedTriggers
+            : extractLoraTriggersFromSafetensorsMetadata(picked.safetensorsMetadataJson);
+        if (extractedTriggers.length > 0) {
+          saveLoraMetadata(
+            { name: displayName, filePath: pathTrim, fileName: picked.name },
+            { triggerWords: extractedTriggers },
+            { overwriteExisting: false }
+          );
+        }
+        const meta = getLoraMetadata({
+          name: displayName,
+          filePath: pathTrim,
+          fileName: picked.name,
+        });
+        const initialWeight =
+          userLeftDefaultWeight &&
+          typeof meta?.recommendedStrength === 'number' &&
+          Number.isFinite(meta.recommendedStrength)
+            ? meta.recommendedStrength
+            : defaultWeight;
+
         const matchIdx = existing.findIndex(
           (item) =>
             (item.filePath && item.filePath === pathTrim) ||
@@ -552,7 +685,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: displayName,
           filePath: pathTrim,
-          weight: defaultWeight,
+          weight: initialWeight,
           enabled: true,
         });
         addedCount += 1;
@@ -589,6 +722,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       setGenError('생성할 Positive 프롬프트를 입력해 주세요.');
       return;
     }
+
+    // Persist active model settings immediately before generation
+    commitSettings({});
 
     generatingLockRef.current = true;
     cancellingLockRef.current = false;
@@ -1033,7 +1169,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 <PromptPrefixPresetBar
                   prefix={safePromptPrefix}
                   presets={settings.imgPromptPrefixPresets}
-                  onChangePrefix={(nextPrefix) => onUpdateSettings({ imgPromptPrefix: nextPrefix })}
+                  onChangePrefix={(nextPrefix) => commitSettings({ imgPromptPrefix: nextPrefix })}
                   onChangePresets={(nextPresets) =>
                     onUpdateSettings({ imgPromptPrefixPresets: nextPresets })
                   }
@@ -1049,7 +1185,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <ImagePromptRefineControl
                         value={safePositivePrompt}
-                        onChange={(next) => onUpdateSettings({ imgPositivePrompt: next })}
+                        onChange={(next) => commitSettings({ imgPositivePrompt: next })}
                         settings={settings}
                         models={models}
                         stylePrefix={safePromptPrefix}
@@ -1076,14 +1212,14 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     onSelect={(e) => syncPromptCursor(e.currentTarget)}
                     onChange={(e) => {
                       syncPromptCursor(e.currentTarget);
-                      onUpdateSettings({ imgPositivePrompt: e.target.value });
+                      commitSettings({ imgPositivePrompt: e.target.value });
                     }}
                     placeholder="한글로 대충 입력한 뒤 [AI 다듬기 & 영문 번역]을 누르거나 영문 태그를 직접 입력하세요..."
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
                   />
                   <PromptTagAutocompleteDropdown
                     value={safePositivePrompt}
-                    onChange={(next) => onUpdateSettings({ imgPositivePrompt: next })}
+                    onChange={(next) => commitSettings({ imgPositivePrompt: next })}
                     active={promptFocusField === 'positive'}
                     cursorPos={promptCursorPos}
                     onCursorAdvance={setPromptCursorPos}
@@ -1107,14 +1243,14 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     onSelect={(e) => syncPromptCursor(e.currentTarget)}
                     onChange={(e) => {
                       syncPromptCursor(e.currentTarget);
-                      onUpdateSettings({ imgNegativePrompt: e.target.value });
+                      commitSettings({ imgNegativePrompt: e.target.value });
                     }}
                     placeholder="제외할 요소 (lowres, worst quality...)"
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 leading-relaxed"
                   />
                   <PromptTagAutocompleteDropdown
                     value={safeNegativePrompt}
-                    onChange={(next) => onUpdateSettings({ imgNegativePrompt: next })}
+                    onChange={(next) => commitSettings({ imgNegativePrompt: next })}
                     active={promptFocusField === 'negative'}
                     cursorPos={promptCursorPos}
                     onCursorAdvance={setPromptCursorPos}
@@ -1136,7 +1272,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           key={p.label}
                           type="button"
                           onClick={() =>
-                            onUpdateSettings({ imgWidth: p.w, imgHeight: p.h })
+                            commitSettings({ imgWidth: p.w, imgHeight: p.h })
                           }
                           className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold border transition-colors ${
                             active
@@ -1174,7 +1310,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         step={8}
                         value={Math.min(2048, Math.max(512, safeWidth))}
                         onChange={(e) =>
-                          onUpdateSettings({ imgWidth: Number(e.target.value) })
+                          commitSettings({ imgWidth: Number(e.target.value) })
                         }
                         className="flex-1 accent-[#3B9EFF]"
                       />
@@ -1192,7 +1328,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         max={2048}
                         roundMultiple={8}
                         fallbackOnEmpty={512}
-                        onChange={(v) => onUpdateSettings({ imgWidth: v })}
+                        onChange={(v) => commitSettings({ imgWidth: v })}
                         ariaLabel="너비 직접 입력"
                         className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
                       />
@@ -1223,7 +1359,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         step={8}
                         value={Math.min(2048, Math.max(512, safeHeight))}
                         onChange={(e) =>
-                          onUpdateSettings({ imgHeight: Number(e.target.value) })
+                          commitSettings({ imgHeight: Number(e.target.value) })
                         }
                         className="flex-1 accent-[#3B9EFF]"
                       />
@@ -1241,7 +1377,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         max={2048}
                         roundMultiple={8}
                         fallbackOnEmpty={512}
-                        onChange={(v) => onUpdateSettings({ imgHeight: v })}
+                        onChange={(v) => commitSettings({ imgHeight: v })}
                         ariaLabel="높이 직접 입력"
                         className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
                       />
@@ -1260,7 +1396,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       min={1}
                       max={150}
                       fallbackOnEmpty={20}
-                      onChange={(imgSteps) => onUpdateSettings({ imgSteps })}
+                      onChange={(imgSteps) => commitSettings({ imgSteps })}
                       ariaLabel="Steps"
                       className={inputCls}
                     />
@@ -1275,7 +1411,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       min={0}
                       max={30}
                       fallbackOnEmpty={6.5}
-                      onChange={(imgCfgScale) => onUpdateSettings({ imgCfgScale })}
+                      onChange={(imgCfgScale) => commitSettings({ imgCfgScale })}
                       ariaLabel="CFG Scale"
                       className={inputCls}
                     />
@@ -1289,13 +1425,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         value={safeSeed}
                         allowMinusOne
                         fallbackOnEmpty={-1}
-                        onChange={(imgSeed) => onUpdateSettings({ imgSeed })}
+                        onChange={(imgSeed) => commitSettings({ imgSeed })}
                         ariaLabel="Seed"
                         className={`${inputCls} flex-1`}
                       />
                       <button
                         type="button"
-                        onClick={() => onUpdateSettings({ imgSeed: -1 })}
+                        onClick={() => commitSettings({ imgSeed: -1 })}
                         className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center text-[#3B9EFF]"
                         title="랜덤 시드 (-1)"
                       >
@@ -1367,7 +1503,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           step={0.05}
                           value={safeDenoising}
                           onChange={(e) =>
-                            onUpdateSettings({ imgDenoisingStrength: Number(e.target.value) })
+                            commitSettings({ imgDenoisingStrength: Number(e.target.value) })
                           }
                           className="w-full accent-[#3B9EFF]"
                         />
@@ -1612,11 +1748,15 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            const parsedW = Number(newLoraWeightInput);
+                            const trimmedW = newLoraWeightInput.trim();
+                            const parsedW = Number(trimmedW);
+                            const useRec =
+                              trimmedW === '' || trimmedW === '1' || trimmedW === '1.0';
                             handleAddLora(
                               newLoraInput,
                               Number.isFinite(parsedW) ? parsedW : 1,
-                              newLoraFilePath || newLoraInput
+                              newLoraFilePath || newLoraInput,
+                              { useRecommendedIfDefault: useRec }
                             );
                             setNewLoraInput('');
                             setNewLoraFilePath('');
@@ -1652,7 +1792,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           <button
                             key={f.path}
                             type="button"
-                            onClick={() => handleAddLora(stripModelFileExtension(f.name), 1, f.path)}
+                            onClick={() =>
+                              handleAddLora(stripModelFileExtension(f.name), undefined, f.path, {
+                                useRecommendedIfDefault: true,
+                              })
+                            }
                             className="px-2 py-0.5 rounded-lg bg-violet-500/15 border border-violet-500/30 text-[10px] font-mono text-violet-600 dark:text-violet-300"
                           >
                             + {f.name}
@@ -1662,7 +1806,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           <button
                             key={l}
                             type="button"
-                            onClick={() => handleAddLora(l, 1)}
+                            onClick={() =>
+                              handleAddLora(l, undefined, undefined, {
+                                useRecommendedIfDefault: true,
+                              })
+                            }
                             className="kora-btn-glass px-2 py-0.5 rounded-lg text-[10px] font-mono text-slate-700 dark:text-slate-200"
                           >
                             + {l}
@@ -1683,6 +1831,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       const enabled = lora.enabled !== false;
                       const isDragging = studioLoraDrag.draggingIndex === idx;
                       const dropPos = studioLoraDrag.getDropIndicatorPosition(idx);
+                      const loraMeta = getLoraMetadata(lora, loraMetaMap);
+                      const triggers = loraMeta?.triggerWords || [];
+                      const isEditingMeta = editingLoraMetaId === lora.id;
                       return (
                         <div key={lora.id} className="space-y-1">
                           {dropPos === 'top' && (
@@ -1831,6 +1982,237 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                 ariaLabel={`${lora.name} 강도`}
                               />
                             </div>
+
+                            {/* LoRA Trigger Words & Metadata Bar */}
+                            <div
+                              className="pt-1.5 border-t border-slate-200/50 dark:border-white/[0.06] space-y-1.5"
+                              onPointerDown={(e) => e.stopPropagation()}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                                    트리거워드
+                                  </span>
+                                  {typeof loraMeta?.recommendedStrength === 'number' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const next = [...(settings.activeLoras || [])];
+                                        next[idx] = {
+                                          ...lora,
+                                          weight: loraMeta.recommendedStrength!,
+                                        };
+                                        updateActiveLoras(next);
+                                      }}
+                                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border transition-colors ${
+                                        Math.abs(lora.weight - loraMeta.recommendedStrength) < 0.001
+                                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                                          : 'kora-btn-glass text-amber-600 dark:text-amber-300'
+                                      }`}
+                                      title="탭하여 추천 강도 적용"
+                                    >
+                                      추천 강도 {loraMeta.recommendedStrength}
+                                    </button>
+                                  )}
+                                  {loraMeta?.sourceUrl && (
+                                    <a
+                                      href={loraMeta.sourceUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-0.5 text-[10px] text-[#3B9EFF] hover:underline"
+                                      title="원본 모델 페이지 열기"
+                                    >
+                                      <ExternalLink className="w-2.5 h-2.5" />
+                                      출처
+                                    </a>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  {triggers.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        commitSettings({
+                                          imgPositivePrompt: insertAllPromptTriggers(
+                                            safePositivePrompt,
+                                            triggers
+                                          ),
+                                        })
+                                      }
+                                      className="kora-btn-glass h-6 px-2 rounded-lg text-[10px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF]"
+                                    >
+                                      전체 삽입
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isEditingMeta) {
+                                        setEditingLoraMetaId(null);
+                                        return;
+                                      }
+                                      setEditingLoraMetaId(lora.id);
+                                      setEditLoraTriggersText(triggers.join(', '));
+                                      setEditLoraRecStrength(
+                                        typeof loraMeta?.recommendedStrength === 'number'
+                                          ? String(loraMeta.recommendedStrength)
+                                          : ''
+                                      );
+                                      setEditLoraNotes(loraMeta?.notes || '');
+                                    }}
+                                    className="kora-btn-glass h-6 px-2 rounded-lg text-[10px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1"
+                                  >
+                                    <Edit3 className="w-2.5 h-2.5" />
+                                    트리거 편집
+                                  </button>
+                                </div>
+                              </div>
+
+                              {triggers.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {triggers.map((tw) => {
+                                    const active = isPromptTriggerIncluded(safePositivePrompt, tw);
+                                    return (
+                                      <button
+                                        key={tw}
+                                        type="button"
+                                        onClick={() =>
+                                          commitSettings({
+                                            imgPositivePrompt: togglePromptTrigger(
+                                              safePositivePrompt,
+                                              tw
+                                            ),
+                                          })
+                                        }
+                                        className={`px-2 py-0.5 rounded-lg text-[10.5px] font-mono border transition-colors ${
+                                          active
+                                            ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white font-semibold'
+                                            : 'bg-white/60 dark:bg-white/[0.06] border-slate-300/60 dark:border-white/[0.1] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60'
+                                        }`}
+                                        title={
+                                          active
+                                            ? '탭하여 Positive 프롬프트에서 제거'
+                                            : '탭하여 Positive 프롬프트에 삽입'
+                                        }
+                                      >
+                                        {active ? '✓ ' : '+ '}
+                                        {tw}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                !isEditingMeta && (
+                                  <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                                    저장된 트리거워드가 없습니다. [트리거 편집]으로 직접 등록할 수 있습니다.
+                                  </p>
+                                )
+                              )}
+
+                              {loraMeta?.notes && !isEditingMeta && (
+                                <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-snug">
+                                  {loraMeta.notes}
+                                </p>
+                              )}
+
+                              {isEditingMeta && (
+                                <div className="rounded-xl bg-white/75 dark:bg-black/30 border border-[#3B9EFF]/35 p-2.5 space-y-2">
+                                  <div>
+                                    <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                      트리거워드 (쉼표 구분)
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={editLoraTriggersText}
+                                      onChange={(e) => setEditLoraTriggersText(e.target.value)}
+                                      placeholder="예: trigger_word, character_name, outfit"
+                                      className="kora-input w-full h-8 px-2 rounded-lg text-[11px] font-mono text-slate-900 dark:text-white"
+                                    />
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    <div>
+                                      <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                        기본 추천 강도 (선택)
+                                      </label>
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={editLoraRecStrength}
+                                        onChange={(e) => {
+                                          const clean = normalizeNumericDraftInput(
+                                            e.target.value,
+                                            true
+                                          );
+                                          if (
+                                            clean === '' ||
+                                            clean === '-' ||
+                                            clean === '.' ||
+                                            clean === '-.' ||
+                                            /^-?\d*\.?\d*$/.test(clean)
+                                          ) {
+                                            setEditLoraRecStrength(clean);
+                                          }
+                                        }}
+                                        placeholder="예: 0.8"
+                                        className="kora-input w-full h-8 px-2 rounded-lg text-[11px] font-mono text-slate-900 dark:text-white"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                        메모 (선택)
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={editLoraNotes}
+                                        onChange={(e) => setEditLoraNotes(e.target.value)}
+                                        placeholder="권장 스텝/사용 팁"
+                                        className="kora-input w-full h-8 px-2 rounded-lg text-[11px] text-slate-900 dark:text-white"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="flex justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingLoraMetaId(null)}
+                                      className="kora-btn-glass h-7 px-2.5 rounded-lg text-[10.5px] font-semibold"
+                                    >
+                                      취소
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const parsedStrength = editLoraRecStrength.trim()
+                                          ? Number(editLoraRecStrength.trim())
+                                          : NaN;
+                                        const validStrength = Number.isFinite(parsedStrength)
+                                          ? parsedStrength
+                                          : undefined;
+                                        saveLoraMetadata(
+                                          lora,
+                                          {
+                                            triggerWords:
+                                              normalizeLoraTriggerWords(editLoraTriggersText),
+                                            recommendedStrength: validStrength,
+                                            notes: editLoraNotes.trim() || undefined,
+                                            sourceUrl: loraMeta?.sourceUrl,
+                                          },
+                                          { overwriteExisting: true }
+                                        );
+                                        if (validStrength !== undefined) {
+                                          const next = [...(settings.activeLoras || [])];
+                                          next[idx] = { ...lora, weight: validStrength };
+                                          updateActiveLoras(next);
+                                        }
+                                        setEditingLoraMetaId(null);
+                                      }}
+                                      className="kora-btn-primary h-7 px-3 rounded-lg text-[10.5px] font-semibold"
+                                    >
+                                      저장
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
                           </div>
                           {dropPos === 'bottom' && (
                             <div className="h-1 rounded-full bg-[#3B9EFF] shadow-[0_0_8px_rgba(59,158,255,0.75)]" />
@@ -1885,7 +2267,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         <button
                           key={sp}
                           type="button"
-                          onClick={() => onUpdateSettings({ imgSampler: sp })}
+                          onClick={() => commitSettings({ imgSampler: sp })}
                           className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-semibold border transition-colors ${
                             active
                               ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
@@ -1910,7 +2292,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         <button
                           key={sc}
                           type="button"
-                          onClick={() => onUpdateSettings({ imgScheduler: sc })}
+                          onClick={() => commitSettings({ imgScheduler: sc })}
                           className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-semibold border transition-colors ${
                             active
                               ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
@@ -2161,7 +2543,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   <textarea
                     rows={2}
                     value={safePromptPrefix}
-                    onChange={(e) => onUpdateSettings({ imgPromptPrefix: e.target.value })}
+                    onChange={(e) => commitSettings({ imgPromptPrefix: e.target.value })}
                     placeholder="모든 Positive 프롬프트 맨 앞에 자동 결합됩니다."
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
                   />
@@ -2314,7 +2696,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                               min={0}
                               fallbackOnEmpty={3.5}
                               onChange={(imgDistilledCfg) =>
-                                onUpdateSettings({ imgDistilledCfg })
+                                commitSettings({ imgDistilledCfg })
                               }
                               ariaLabel="Distilled guidance"
                               className={inputCls}
@@ -3309,7 +3691,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 {resultSeed !== null && (
                   <button
                     type="button"
-                    onClick={() => onUpdateSettings({ imgSeed: resultSeed })}
+                    onClick={() => commitSettings({ imgSeed: resultSeed })}
                     className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
                   >
                     <Lock className="w-3 h-3 text-[#3B9EFF]" />
@@ -3348,12 +3730,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           setEditingModel(m);
         }}
         onAddModel={(created) => {
-          const exists = studio.models.some(
+          const cur = latestSettingsRef.current;
+          const curStudio = resolveSdStudioSettings(cur.sdStudio);
+          const exists = curStudio.models.some(
             (x) => normalizeModelMatchKey(x.name) === normalizeModelMatchKey(created.name)
           );
-          const nextModels = exists ? studio.models : [created, ...studio.models];
-          patchStudio({ models: nextModels, selectedModelId: created.id });
-          syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+          const nextModels = exists ? curStudio.models : [created, ...curStudio.models];
+          const switchPatch = buildSettingsPatchForSdModelSwitch(cur, created, { nextModels });
+          latestSettingsRef.current = { ...cur, ...switchPatch } as EngineSettings;
+          onUpdateSettings(switchPatch);
+          syncSdModelsRegistry(nextModels, switchPatch.activeLoras || []);
         }}
         onClose={() => {
           setPickerOpen(false);

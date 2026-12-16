@@ -20,6 +20,7 @@ import {
   isSdVaultModelPath,
   normalizeModelMatchKey,
   normalizeSdWeightType,
+  resolveEffectiveSdSettingsForModel,
   resolveSdStudioSettings,
   resolveSharedSdFilePath,
 } from './sdStudioHelpers';
@@ -4522,7 +4523,7 @@ export async function generateStudioImage(
 
   switch (settings.imageBackend) {
     case 'sd':
-      return generateViaLaylaSd(settings, params);
+      return generateViaLaylaSd(resolveEffectiveSdSettingsForModel(settings), params);
 
     case 'openrouter': {
       const effectiveToken = getEffectiveImageToken(settings, 'openrouter');

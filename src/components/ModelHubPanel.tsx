@@ -5,9 +5,11 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   ExternalLink,
   EyeOff,
+  FileText,
   FolderSearch,
   Image as ImageIcon,
   KeyRound,
@@ -27,20 +29,26 @@ import {
   CIVITAI_PERIOD_OPTIONS,
   CIVITAI_SORT_OPTIONS,
   CURATED_ONDEVICE_PACKAGES,
+  fetchCivitaiModelPageDetail,
+  fetchCivitaiModelVersionDetail,
+  fetchHuggingFaceModelPageDetail,
   fetchHuggingFaceRepoFiles,
   formatHubBytesLabel,
   groupCivitaiBaseModels,
   isGatedAccessErrorMessage,
   loadMergedCivitaiBaseModels,
+  sanitizeModelHubHtml,
   searchCivitaiModels,
   searchHuggingFaceModels,
   syncCivitaiBaseModelsFromEnums,
   type CivitaiBaseModelFilter,
+  type CivitaiModelPageDetail,
   type CivitaiModelSearchItem,
   type CivitaiModelTypeFilter,
   type CivitaiPeriodOption,
   type CivitaiSortOption,
   type HubDownloadItem,
+  type HuggingFaceModelPageDetail,
   type HuggingFaceRepoFile,
   type HuggingFaceRepoSearchItem,
   type HuggingFaceSearchFilter,
@@ -78,6 +86,98 @@ export interface ModelHubPanelProps {
 
 type PrimaryHubTab = 'huggingface' | 'civitai';
 
+const MODEL_HUB_PREFS_STORAGE_KEY = 'kora_model_hub_prefs_v1';
+
+interface ModelHubPersistedPrefs {
+  primaryTab: PrimaryHubTab;
+  hfFilter: HuggingFaceSearchFilter;
+  hfSort: HuggingFaceSortOption;
+  civitaiNsfw: boolean;
+  civitaiType: CivitaiModelTypeFilter;
+  civitaiBase: CivitaiBaseModelFilter;
+  civitaiSort: CivitaiSortOption;
+  civitaiPeriod: CivitaiPeriodOption;
+}
+
+const DEFAULT_MODEL_HUB_PREFS: ModelHubPersistedPrefs = {
+  primaryTab: 'huggingface',
+  hfFilter: 'all',
+  hfSort: 'downloads',
+  civitaiNsfw: false,
+  civitaiType: 'Checkpoint',
+  civitaiBase: 'all',
+  civitaiSort: 'Most Downloaded',
+  civitaiPeriod: 'AllTime',
+};
+
+const VALID_HF_FILTERS = new Set<HuggingFaceSearchFilter>([
+  'all',
+  'gguf',
+  'litert',
+  'sd_dit',
+  'lora',
+  'vae',
+  'encoder',
+  'onnx_tflite',
+]);
+const VALID_HF_SORTS = new Set<HuggingFaceSortOption>(['downloads', 'likes', 'lastModified']);
+const VALID_CIVITAI_SORTS = new Set<CivitaiSortOption>(
+  CIVITAI_SORT_OPTIONS.map((o) => o.value)
+);
+const VALID_CIVITAI_PERIODS = new Set<CivitaiPeriodOption>(
+  CIVITAI_PERIOD_OPTIONS.map((o) => o.value)
+);
+const VALID_CIVITAI_TYPES = new Set<string>(CIVITAI_MODEL_TYPE_OPTIONS.map((o) => o.value));
+
+function loadModelHubPrefs(): ModelHubPersistedPrefs {
+  try {
+    if (typeof localStorage === 'undefined') return DEFAULT_MODEL_HUB_PREFS;
+    const raw = localStorage.getItem(MODEL_HUB_PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_MODEL_HUB_PREFS;
+    const p = JSON.parse(raw) as Partial<ModelHubPersistedPrefs>;
+    return {
+      primaryTab: p.primaryTab === 'civitai' ? 'civitai' : 'huggingface',
+      hfFilter:
+        p.hfFilter && VALID_HF_FILTERS.has(p.hfFilter)
+          ? p.hfFilter
+          : DEFAULT_MODEL_HUB_PREFS.hfFilter,
+      hfSort:
+        p.hfSort && VALID_HF_SORTS.has(p.hfSort)
+          ? p.hfSort
+          : DEFAULT_MODEL_HUB_PREFS.hfSort,
+      civitaiNsfw: Boolean(p.civitaiNsfw),
+      civitaiType:
+        p.civitaiType && VALID_CIVITAI_TYPES.has(p.civitaiType)
+          ? p.civitaiType
+          : DEFAULT_MODEL_HUB_PREFS.civitaiType,
+      civitaiBase:
+        typeof p.civitaiBase === 'string' && p.civitaiBase.trim()
+          ? p.civitaiBase.trim()
+          : DEFAULT_MODEL_HUB_PREFS.civitaiBase,
+      civitaiSort:
+        p.civitaiSort && VALID_CIVITAI_SORTS.has(p.civitaiSort)
+          ? p.civitaiSort
+          : DEFAULT_MODEL_HUB_PREFS.civitaiSort,
+      civitaiPeriod:
+        p.civitaiPeriod && VALID_CIVITAI_PERIODS.has(p.civitaiPeriod)
+          ? p.civitaiPeriod
+          : DEFAULT_MODEL_HUB_PREFS.civitaiPeriod,
+    };
+  } catch {
+    return DEFAULT_MODEL_HUB_PREFS;
+  }
+}
+
+function saveModelHubPrefs(patch: Partial<ModelHubPersistedPrefs>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const next = { ...loadModelHubPrefs(), ...patch };
+    localStorage.setItem(MODEL_HUB_PREFS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   settings,
   models,
@@ -90,9 +190,10 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
 }) => {
   const isNative = isNativeAndroidApp();
   const dlSnap = useHubDownloadManager();
+  const savedPrefs = useMemo(() => loadModelHubPrefs(), []);
 
   const [primaryTab, setPrimaryTab] = useState<PrimaryHubTab>(
-    initialContext?.tab || 'huggingface'
+    initialContext?.tab || savedPrefs.primaryTab
   );
   const [draftModeActive, setDraftModeActive] = useState<boolean>(
     initialContext?.mode === 'draft'
@@ -109,10 +210,10 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     initialContext?.tab === 'huggingface' ? initialContext.query || '' : ''
   );
   const [hfFilter, setHfFilter] = useState<HuggingFaceSearchFilter>(
-    initialContext?.hfFilter || 'all'
+    initialContext?.hfFilter || savedPrefs.hfFilter
   );
   const [hfSort, setHfSort] = useState<HuggingFaceSortOption>(
-    initialContext?.hfSort || 'downloads'
+    initialContext?.hfSort || savedPrefs.hfSort
   );
   const [hfSearching, setHfSearching] = useState(false);
   const [hfRepos, setHfRepos] = useState<HuggingFaceRepoSearchItem[]>([]);
@@ -121,22 +222,28 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     {}
   );
   const [loadingRepoFiles, setLoadingRepoFiles] = useState<string | null>(null);
+  const [expandedHfDetailRepo, setExpandedHfDetailRepo] = useState<Record<string, boolean>>({});
+  const [hfDetailsByRepo, setHfDetailsByRepo] = useState<
+    Record<string, HuggingFaceModelPageDetail>
+  >({});
+  const [loadingHfDetailRepo, setLoadingHfDetailRepo] = useState<Record<string, boolean>>({});
+  const [hfDetailErrorByRepo, setHfDetailErrorByRepo] = useState<Record<string, string>>({});
 
   // Civitai state
   const [civitaiQuery, setCivitaiQuery] = useState(
     initialContext?.tab === 'civitai' ? initialContext.query || '' : ''
   );
   const [civitaiType, setCivitaiType] = useState<CivitaiModelTypeFilter>(
-    initialContext?.civitaiType || 'Checkpoint'
+    initialContext?.civitaiType || savedPrefs.civitaiType
   );
   const [civitaiBase, setCivitaiBase] = useState<CivitaiBaseModelFilter>(
-    initialContext?.civitaiBase || 'all'
+    initialContext?.civitaiBase || savedPrefs.civitaiBase
   );
   const [civitaiSort, setCivitaiSort] = useState<CivitaiSortOption>(
-    initialContext?.civitaiSort || 'Most Downloaded'
+    initialContext?.civitaiSort || savedPrefs.civitaiSort
   );
   const [civitaiPeriod, setCivitaiPeriod] = useState<CivitaiPeriodOption>(
-    initialContext?.civitaiPeriod || 'AllTime'
+    initialContext?.civitaiPeriod || savedPrefs.civitaiPeriod
   );
   const [civitaiBaseModels, setCivitaiBaseModels] = useState<string[]>(() =>
     loadMergedCivitaiBaseModels()
@@ -152,12 +259,19 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const baseComboAnchorRef = useRef<HTMLDivElement | null>(null);
   const baseComboMenuRef = useRef<HTMLDivElement | null>(null);
   const baseComboInputRef = useRef<HTMLInputElement | null>(null);
-  const [civitaiNsfw, setCivitaiNsfw] = useState(false);
+  const [civitaiNsfw, setCivitaiNsfw] = useState<boolean>(savedPrefs.civitaiNsfw);
   const [civitaiSearching, setCivitaiSearching] = useState(false);
   const [civitaiItems, setCivitaiItems] = useState<CivitaiModelSearchItem[]>([]);
   const [selectedVersionByModel, setSelectedVersionByModel] = useState<
     Record<number, number>
   >({});
+  const [expandedCivitaiIds, setExpandedCivitaiIds] = useState<Record<number, boolean>>({});
+  const [civitaiDetailsById, setCivitaiDetailsById] = useState<
+    Record<number, CivitaiModelPageDetail>
+  >({});
+  const [loadingCivitaiDetailId, setLoadingCivitaiDetailId] = useState<Record<number, boolean>>({});
+  const [civitaiDetailErrorById, setCivitaiDetailErrorById] = useState<Record<number, string>>({});
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const closeBaseCombo = useCallback(() => {
     setBaseComboOpen(false);
@@ -386,6 +500,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const selectCivitaiBaseModel = useCallback(
     (nextBase: string) => {
       setCivitaiBase(nextBase);
+      saveModelHubPrefs({ civitaiBase: nextBase });
       closeBaseCombo();
       baseComboInputRef.current?.blur();
       void runCivitaiSearch({ baseModel: nextBase });
@@ -393,13 +508,126 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     [closeBaseCombo, runCivitaiSearch]
   );
 
+  const handleCopyText = useCallback((key: string, text: string) => {
+    if (!text) return;
+    void navigator.clipboard?.writeText(text).catch(() => undefined);
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((cur) => (cur === key ? null : cur));
+    }, 1500);
+  }, []);
+
+  const handleToggleCivitaiDetails = useCallback(
+    async (item: CivitaiModelSearchItem) => {
+      const willOpen = !expandedCivitaiIds[item.id];
+      setExpandedCivitaiIds((prev) => ({ ...prev, [item.id]: willOpen }));
+      if (!willOpen || civitaiDetailsById[item.id] || loadingCivitaiDetailId[item.id]) {
+        return;
+      }
+      setLoadingCivitaiDetailId((prev) => ({ ...prev, [item.id]: true }));
+      setCivitaiDetailErrorById((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      try {
+        const effectiveKey = (settings.civitaiToken || '').trim();
+        const detail = await fetchCivitaiModelPageDetail(item.id, effectiveKey);
+        setCivitaiDetailsById((prev) => ({ ...prev, [item.id]: detail }));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '상세정보 조회 실패';
+        setCivitaiDetailErrorById((prev) => ({ ...prev, [item.id]: msg }));
+      } finally {
+        setLoadingCivitaiDetailId((prev) => ({ ...prev, [item.id]: false }));
+      }
+    },
+    [civitaiDetailsById, expandedCivitaiIds, loadingCivitaiDetailId, settings.civitaiToken]
+  );
+
+  const handleSelectCivitaiVersion = useCallback(
+    (modelId: number, versionId: number) => {
+      setSelectedVersionByModel((prev) => ({ ...prev, [modelId]: versionId }));
+      const cachedDetail = civitaiDetailsById[modelId];
+      if (expandedCivitaiIds[modelId] && cachedDetail && !cachedDetail.versionsById[versionId]) {
+        const effectiveKey = (settings.civitaiToken || '').trim();
+        void fetchCivitaiModelVersionDetail(versionId, effectiveKey)
+          .then((verDetail) => {
+            if (!verDetail) return;
+            setCivitaiDetailsById((prev) => {
+              const cur = prev[modelId];
+              if (!cur) return prev;
+              return {
+                ...prev,
+                [modelId]: {
+                  ...cur,
+                  versionsById: {
+                    ...cur.versionsById,
+                    [versionId]: verDetail,
+                  },
+                },
+              };
+            });
+          })
+          .catch(() => undefined);
+      }
+    },
+    [civitaiDetailsById, expandedCivitaiIds, settings.civitaiToken]
+  );
+
+  const handleToggleHfDetail = useCallback(
+    async (repo: HuggingFaceRepoSearchItem) => {
+      const willOpen = !expandedHfDetailRepo[repo.repoId];
+      setExpandedHfDetailRepo((prev) => ({ ...prev, [repo.repoId]: willOpen }));
+      if (!willOpen || hfDetailsByRepo[repo.repoId] || loadingHfDetailRepo[repo.repoId]) {
+        return;
+      }
+      setLoadingHfDetailRepo((prev) => ({ ...prev, [repo.repoId]: true }));
+      setHfDetailErrorByRepo((prev) => {
+        const next = { ...prev };
+        delete next[repo.repoId];
+        return next;
+      });
+      try {
+        const effectiveToken = (settings.hfToken || '').trim();
+        const detail = await fetchHuggingFaceModelPageDetail(repo.repoId, effectiveToken);
+        setHfDetailsByRepo((prev) => ({ ...prev, [repo.repoId]: detail }));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '모델 카드(README) 조회 실패';
+        setHfDetailErrorByRepo((prev) => ({ ...prev, [repo.repoId]: msg }));
+      } finally {
+        setLoadingHfDetailRepo((prev) => ({ ...prev, [repo.repoId]: false }));
+      }
+    },
+    [expandedHfDetailRepo, hfDetailsByRepo, loadingHfDetailRepo, settings.hfToken]
+  );
+
   // Sync launch context whenever entering from SD Studio / LoRA / Local LLM / Home
   const appliedNonceRef = useRef<number | string>('');
   useEffect(() => {
+    const latestPrefs = loadModelHubPrefs();
     if (!initialContext) {
-      if (fullScreen && appliedNonceRef.current === '') {
+      if (appliedNonceRef.current === '') {
         appliedNonceRef.current = 'init';
-        void runHuggingFaceSearch('all', '');
+        setPrimaryTab(latestPrefs.primaryTab);
+        setHfFilter(latestPrefs.hfFilter);
+        setHfSort(latestPrefs.hfSort);
+        setCivitaiNsfw(latestPrefs.civitaiNsfw);
+        setCivitaiType(latestPrefs.civitaiType);
+        setCivitaiBase(latestPrefs.civitaiBase);
+        setCivitaiSort(latestPrefs.civitaiSort);
+        setCivitaiPeriod(latestPrefs.civitaiPeriod);
+        if (latestPrefs.primaryTab === 'civitai') {
+          void runCivitaiSearch({
+            type: latestPrefs.civitaiType,
+            baseModel: latestPrefs.civitaiBase,
+            sort: latestPrefs.civitaiSort,
+            period: latestPrefs.civitaiPeriod,
+            nsfw: latestPrefs.civitaiNsfw,
+            query: '',
+          });
+        } else {
+          void runHuggingFaceSearch(latestPrefs.hfFilter, '', latestPrefs.hfSort);
+        }
       }
       return;
     }
@@ -407,9 +635,10 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     if (appliedNonceRef.current === ctxKey) return;
     appliedNonceRef.current = ctxKey;
 
-    const nextTab = initialContext.tab || 'huggingface';
+    const nextTab = initialContext.tab || latestPrefs.primaryTab;
     setPrimaryTab(nextTab);
     setDraftModeActive(initialContext.mode === 'draft');
+    setCivitaiNsfw(latestPrefs.civitaiNsfw);
     if (initialContext.hfFilter) setHfFilter(initialContext.hfFilter);
     if (initialContext.hfSort) setHfSort(initialContext.hfSort);
     if (initialContext.civitaiType) setCivitaiType(initialContext.civitaiType);
@@ -421,16 +650,17 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       const q = initialContext.query ?? '';
       setCivitaiQuery(q);
       void runCivitaiSearch({
-        type: initialContext.civitaiType || 'Checkpoint',
-        baseModel: initialContext.civitaiBase || 'all',
-        sort: initialContext.civitaiSort || 'Most Downloaded',
-        period: initialContext.civitaiPeriod || 'AllTime',
+        type: initialContext.civitaiType || latestPrefs.civitaiType,
+        baseModel: initialContext.civitaiBase || latestPrefs.civitaiBase,
+        sort: initialContext.civitaiSort || latestPrefs.civitaiSort,
+        period: initialContext.civitaiPeriod || latestPrefs.civitaiPeriod,
+        nsfw: latestPrefs.civitaiNsfw,
         query: q,
       });
     } else {
       const q = initialContext.query ?? '';
-      const f = initialContext.hfFilter || 'all';
-      const s = initialContext.hfSort || 'downloads';
+      const f = initialContext.hfFilter || latestPrefs.hfFilter;
+      const s = initialContext.hfSort || latestPrefs.hfSort;
       setHfQuery(q);
       void runHuggingFaceSearch(f, q, s);
     }
@@ -438,6 +668,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
 
   const handleSwitchPrimaryTab = (tab: PrimaryHubTab) => {
     setPrimaryTab(tab);
+    saveModelHubPrefs({ primaryTab: tab });
     setLocalError(null);
     setLocalNotice(null);
     if (tab === 'civitai' && civitaiItems.length === 0 && !civitaiSearching) {
@@ -1032,6 +1263,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                     type="button"
                     onClick={() => {
                       setHfFilter(chip.id);
+                      saveModelHubPrefs({ hfFilter: chip.id });
                       void runHuggingFaceSearch(chip.id);
                     }}
                     className={`min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold whitespace-nowrap shrink-0 transition ${
@@ -1063,6 +1295,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                       type="button"
                       onClick={() => {
                         setHfSort(opt.id);
+                        saveModelHubPrefs({ hfSort: opt.id });
                         void runHuggingFaceSearch(undefined, undefined, opt.id);
                       }}
                       className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap transition ${
@@ -1212,15 +1445,19 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
 
             {hfRepos.map((repo) => {
               const isOpen = expandedRepo === repo.repoId;
+              const isDetailOpen = Boolean(expandedHfDetailRepo[repo.repoId]);
+              const hfDetail = hfDetailsByRepo[repo.repoId];
+              const isLoadingDetail = Boolean(loadingHfDetailRepo[repo.repoId]);
+              const hfDetailErr = hfDetailErrorByRepo[repo.repoId];
               const files = hfFilesByRepo[`${repo.repoId}::${hfFilter}`] || [];
               return (
                 <div key={repo.repoId} className="kora-surface rounded-2xl overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => void handleExpandHfRepo(repo)}
-                    className="w-full p-3.5 flex items-center justify-between gap-2 text-left hover:bg-white/25 dark:hover:bg-white/[0.04]"
-                  >
-                    <div className="min-w-0 space-y-1">
+                  <div className="w-full p-3.5 flex items-center justify-between gap-2 hover:bg-white/25 dark:hover:bg-white/[0.04]">
+                    <button
+                      type="button"
+                      onClick={() => void handleExpandHfRepo(repo)}
+                      className="min-w-0 flex-1 text-left space-y-1"
+                    >
                       <div className="flex flex-wrap items-center gap-1.5">
                         <p className="text-xs sm:text-[13px] font-bold font-mono text-slate-900 dark:text-white truncate">
                           {repo.repoId}
@@ -1242,11 +1479,129 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                         {repo.likes.toLocaleString()}
                         {repo.lastModified ? ` · ${repo.lastModified}` : ''}
                       </p>
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleHfDetail(repo)}
+                        className={`min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 border transition-colors ${
+                          isDetailOpen
+                            ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                            : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                        }`}
+                        aria-expanded={isDetailOpen}
+                      >
+                        <FileText className="w-3 h-3" />
+                        상세정보
+                        {isDetailOpen ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExpandHfRepo(repo)}
+                        className="min-h-[30px] px-2.5 rounded-xl text-xs font-semibold text-[#3B9EFF] hover:bg-[#3B9EFF]/10"
+                      >
+                        {isOpen ? '접기' : '파일 목록'}
+                      </button>
                     </div>
-                    <span className="text-xs font-semibold text-[#3B9EFF] shrink-0">
-                      {isOpen ? '접기' : '파일 목록'}
-                    </span>
-                  </button>
+                  </div>
+
+                  {isDetailOpen && (
+                    <div className="border-t border-slate-200/70 dark:border-white/[0.08] p-3.5 space-y-2.5 bg-slate-50/85 dark:bg-black/25">
+                      {isLoadingDetail ? (
+                        <p className="text-xs text-slate-500 flex items-center gap-1.5 py-1">
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                          모델 카드(README.md) 및 메타데이터 불러오는 중…
+                        </p>
+                      ) : hfDetailErr ? (
+                        <p className="text-xs text-rose-500">{hfDetailErr}</p>
+                      ) : hfDetail ? (
+                        <div className="space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {hfDetail.license && (
+                                <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                                  License: {hfDetail.license}
+                                </span>
+                              )}
+                              {hfDetail.baseModels.map((bm) => (
+                                <span
+                                  key={bm}
+                                  className="px-2 py-0.5 rounded-md bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF] text-[10px] font-mono font-semibold"
+                                >
+                                  Base: {bm}
+                                </span>
+                              ))}
+                              {hfDetail.libraryName && (
+                                <span className="px-2 py-0.5 rounded-md bg-slate-500/15 text-slate-600 dark:text-slate-300 text-[10px] font-mono">
+                                  {hfDetail.libraryName}
+                                </span>
+                              )}
+                            </div>
+                            <a
+                              href={hfDetail.sourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline shrink-0"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              HuggingFace 원본 페이지 열기
+                            </a>
+                          </div>
+
+                          {hfDetail.instancePrompt && (
+                            <div className="rounded-xl bg-[#3B9EFF]/10 border border-[#3B9EFF]/35 p-2.5 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="block text-[10px] font-bold text-[#1A7FE8] dark:text-[#7CC4FF]">
+                                  Instance / Trigger Prompt
+                                </span>
+                                <span className="text-xs font-mono text-slate-900 dark:text-white break-all">
+                                  {hfDetail.instancePrompt}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopyText(`hf-${repo.repoId}`, hfDetail.instancePrompt!)
+                                }
+                                className="kora-btn-glass h-7 px-2.5 rounded-lg text-[10.5px] font-semibold inline-flex items-center gap-1 shrink-0"
+                              >
+                                <Copy className="w-3 h-3" />
+                                {copiedKey === `hf-${repo.repoId}` ? '복사됨' : '복사'}
+                              </button>
+                            </div>
+                          )}
+
+                          {hfDetail.tags.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {hfDetail.tags.map((tg) => (
+                                <span
+                                  key={tg}
+                                  className="px-1.5 py-0.5 rounded-md bg-slate-900/[0.06] dark:bg-white/[0.08] text-[10px] font-mono text-slate-600 dark:text-slate-300"
+                                >
+                                  {tg}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {hfDetail.readmeSafeHtml ? (
+                            <div
+                              className="max-h-72 overflow-y-auto overscroll-contain rounded-xl bg-white/80 dark:bg-black/30 border border-slate-200/70 dark:border-white/[0.08] p-3 text-xs text-slate-700 dark:text-slate-200 leading-relaxed [&_h1]:text-sm [&_h1]:font-bold [&_h1]:mb-1.5 [&_h2]:text-xs [&_h2]:font-bold [&_h2]:mt-2.5 [&_h2]:mb-1 [&_h3]:text-xs [&_h3]:font-semibold [&_h3]:mt-2 [&_h3]:mb-1 [&_p]:mb-1.5 [&_ul]:list-disc [&_ul]:pl-4 [&_ul]:mb-1.5 [&_ol]:list-decimal [&_ol]:pl-4 [&_ol]:mb-1.5 [&_pre]:bg-black/80 [&_pre]:text-slate-100 [&_pre]:p-2 [&_pre]:rounded-lg [&_pre]:overflow-x-auto [&_pre]:text-[11px] [&_code]:font-mono [&_code]:text-[11px] [&_a]:text-[#3B9EFF] [&_a]:underline break-words"
+                              dangerouslySetInnerHTML={{ __html: hfDetail.readmeSafeHtml }}
+                            />
+                          ) : (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              이 저장소에는 표시할 README.md 본문이 없습니다.
+                            </p>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
 
                   {isOpen && (
                     <div className="border-t border-slate-200/70 dark:border-white/[0.08] p-3 space-y-2 bg-slate-50/70 dark:bg-black/20">
@@ -1390,6 +1745,10 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                       targetVault:
                                         isDraftCandidateFile ? 'llm_vault' : f.targetVault,
                                       sdCategory: f.sdCategory,
+                                      sourceUrl: `https://huggingface.co/${repo.repoId}`,
+                                      ...(hfDetail?.instancePrompt
+                                        ? { trainedWords: [hfDetail.instancePrompt] }
+                                        : {}),
                                     })
                                   }
                                   className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
@@ -1457,6 +1816,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                 onClick={() => {
                   const next = !civitaiNsfw;
                   setCivitaiNsfw(next);
+                  saveModelHubPrefs({ civitaiNsfw: next });
                   void runCivitaiSearch({ nsfw: next });
                 }}
                 className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
@@ -1487,6 +1847,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                   onChange={(e) => {
                     const nextType = e.target.value as CivitaiModelTypeFilter;
                     setCivitaiType(nextType);
+                    saveModelHubPrefs({ civitaiType: nextType });
                     void runCivitaiSearch({ type: nextType });
                   }}
                   className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none"
@@ -1562,6 +1923,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                           setBaseComboOpen(false);
                           if (civitaiBase !== 'all') {
                             setCivitaiBase('all');
+                            saveModelHubPrefs({ civitaiBase: 'all' });
                             void runCivitaiSearch({ baseModel: 'all' });
                           }
                         }}
@@ -1610,6 +1972,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                   onChange={(e) => {
                     const nextSort = e.target.value as CivitaiSortOption;
                     setCivitaiSort(nextSort);
+                    saveModelHubPrefs({ civitaiSort: nextSort });
                     void runCivitaiSearch({ sort: nextSort });
                   }}
                   className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none"
@@ -1636,6 +1999,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                   onChange={(e) => {
                     const nextPeriod = e.target.value as CivitaiPeriodOption;
                     setCivitaiPeriod(nextPeriod);
+                    saveModelHubPrefs({ civitaiPeriod: nextPeriod });
                     void runCivitaiSearch({ period: nextPeriod });
                   }}
                   className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none"
@@ -1737,6 +2101,23 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                 const activeVer =
                   item.versions.find((v) => v.id === selectedVerId) || item.versions[0];
                 const poster = activeVer?.thumbnailUrl || item.thumbnailUrl;
+                const isDetailOpen = Boolean(expandedCivitaiIds[item.id]);
+                const detail = civitaiDetailsById[item.id];
+                const isLoadingDetail = Boolean(loadingCivitaiDetailId[item.id]);
+                const detailErr = civitaiDetailErrorById[item.id];
+                const activeVerDetail = activeVer?.id
+                  ? detail?.versionsById[activeVer.id]
+                  : undefined;
+                const displayTriggers =
+                  activeVerDetail?.trainedWords && activeVerDetail.trainedWords.length > 0
+                    ? activeVerDetail.trainedWords
+                    : activeVer?.trainedWords || [];
+                const activeVerNotesHtml =
+                  activeVerDetail?.descriptionHtml ||
+                  (activeVer?.description ? sanitizeModelHubHtml(activeVer.description) : '');
+                const civitaiPageUrl = activeVer?.id
+                  ? `https://civitai.com/models/${item.id}?modelVersionId=${activeVer.id}`
+                  : `https://civitai.com/models/${item.id}`;
 
                 return (
                   <div
@@ -1744,14 +2125,27 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                     className="kora-surface rounded-2xl overflow-hidden flex flex-col justify-between border border-slate-200/70 dark:border-white/[0.08]"
                   >
                     <div>
-                      {/* Thumbnail Header */}
-                      <div className="relative h-44 bg-gradient-to-br from-slate-800 via-indigo-950 to-slate-900 overflow-hidden">
+                      {/* Clickable Thumbnail Header (toggles official model page details accordion) */}
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={isDetailOpen}
+                        onClick={() => void handleToggleCivitaiDetails(item)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            void handleToggleCivitaiDetails(item);
+                          }
+                        }}
+                        className="relative h-44 bg-gradient-to-br from-slate-800 via-indigo-950 to-slate-900 overflow-hidden cursor-pointer group"
+                        title="탭하여 모델 페이지 공식 상세정보 펼치기/접기"
+                      >
                         {poster ? (
                           <img
                             src={poster}
                             alt={item.name}
                             loading="lazy"
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                           />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-white/40">
@@ -1760,15 +2154,31 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                         )}
                         <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
 
-                        <div className="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1">
-                          <span className="px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm border border-white/15 text-[10px] font-bold text-white">
-                            {item.type}
-                          </span>
-                          {(activeVer?.baseModel || item.baseModel) && (
-                            <span className="px-2 py-0.5 rounded-md bg-[#3B9EFF]/85 text-[10px] font-bold text-white">
-                              {activeVer?.baseModel || item.baseModel}
+                        <div className="absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm border border-white/15 text-[10px] font-bold text-white">
+                              {item.type}
                             </span>
-                          )}
+                            {(activeVer?.baseModel || item.baseModel) && (
+                              <span className="px-2 py-0.5 rounded-md bg-[#3B9EFF]/85 text-[10px] font-bold text-white">
+                                {activeVer?.baseModel || item.baseModel}
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-md backdrop-blur-sm border text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors ${
+                              isDetailOpen
+                                ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                                : 'bg-black/60 border-white/20 text-white/95'
+                            }`}
+                          >
+                            상세정보
+                            {isDetailOpen ? (
+                              <ChevronUp className="w-3 h-3" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3" />
+                            )}
+                          </span>
                         </div>
 
                         <div className="absolute inset-x-0 bottom-0 p-3 space-y-0.5">
@@ -1782,6 +2192,127 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                         </div>
                       </div>
 
+                      {/* Official Model Page Details Accordion */}
+                      {isDetailOpen && (
+                        <div className="border-t border-slate-200/70 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#0D1119] p-3 space-y-2.5">
+                          {isLoadingDetail ? (
+                            <p className="text-xs text-slate-500 flex items-center gap-1.5 py-2">
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                              Civitai 모델 페이지 공식 설명 및 트리거워드 불러오는 중…
+                            </p>
+                          ) : detailErr ? (
+                            <p className="text-xs text-rose-500">{detailErr}</p>
+                          ) : (
+                            <>
+                              {/* Official Trigger Words */}
+                              {displayTriggers.length > 0 && (
+                                <div className="rounded-xl bg-[#3B9EFF]/10 border border-[#3B9EFF]/30 p-2.5 space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10.5px] font-bold text-[#1A7FE8] dark:text-[#7CC4FF]">
+                                      공식 트리거워드 ({displayTriggers.length})
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleCopyText(
+                                          `civ-${item.id}-${activeVer?.id || 0}`,
+                                          displayTriggers.join(', ')
+                                        )
+                                      }
+                                      className="kora-btn-glass h-6 px-2 rounded-lg text-[10px] font-semibold inline-flex items-center gap-1"
+                                    >
+                                      <Copy className="w-3 h-3" />
+                                      {copiedKey === `civ-${item.id}-${activeVer?.id || 0}`
+                                        ? '복사됨'
+                                        : '전체 복사'}
+                                    </button>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {displayTriggers.map((tw) => (
+                                      <button
+                                        key={tw}
+                                        type="button"
+                                        onClick={() =>
+                                          handleCopyText(`civ-tw-${item.id}-${tw}`, tw)
+                                        }
+                                        className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-white/[0.08] border border-[#3B9EFF]/30 text-[11px] font-mono text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF]"
+                                        title="탭하여 복사"
+                                      >
+                                        {copiedKey === `civ-tw-${item.id}-${tw}` ? '✓ ' : ''}
+                                        {tw}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Selected Version Notes */}
+                              {activeVerNotesHtml && (
+                                <div className="space-y-1">
+                                  <span className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300">
+                                    버전 노트 ({activeVer?.name || '선택 버전'})
+                                  </span>
+                                  <div
+                                    className="max-h-40 overflow-y-auto overscroll-contain rounded-xl bg-white/80 dark:bg-black/30 border border-slate-200/70 dark:border-white/[0.08] p-2.5 text-[11.5px] text-slate-700 dark:text-slate-200 leading-relaxed [&_p]:mb-1.5 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_a]:text-[#3B9EFF] [&_a]:underline [&_code]:font-mono break-words"
+                                    dangerouslySetInnerHTML={{ __html: activeVerNotesHtml }}
+                                  />
+                                </div>
+                              )}
+
+                              {/* Creator Official Model Description */}
+                              {detail?.descriptionHtml ? (
+                                <div className="space-y-1">
+                                  <span className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300">
+                                    제작자 모델 설명 · 권장 설정
+                                  </span>
+                                  <div
+                                    className="max-h-60 overflow-y-auto overscroll-contain rounded-xl bg-white/80 dark:bg-black/30 border border-slate-200/70 dark:border-white/[0.08] p-2.5 text-[11.5px] text-slate-700 dark:text-slate-200 leading-relaxed [&_h1]:text-xs [&_h1]:font-bold [&_h1]:mb-1 [&_h2]:text-xs [&_h2]:font-bold [&_h2]:mt-2 [&_h2]:mb-1 [&_h3]:text-xs [&_h3]:font-semibold [&_p]:mb-1.5 [&_ul]:list-disc [&_ul]:pl-4 [&_ul]:mb-1.5 [&_ol]:list-decimal [&_ol]:pl-4 [&_ol]:mb-1.5 [&_a]:text-[#3B9EFF] [&_a]:underline [&_code]:font-mono break-words"
+                                    dangerouslySetInnerHTML={{ __html: detail.descriptionHtml }}
+                                  />
+                                </div>
+                              ) : (
+                                !activeVerNotesHtml && (
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    제작자가 등록한 모델 설명이 없습니다.
+                                  </p>
+                                )
+                              )}
+
+                              {/* Aux Meta & Original Civitai Page Link */}
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className="px-1.5 py-0.5 rounded-md bg-slate-900/[0.06] dark:bg-white/[0.08] text-[10px] text-slate-600 dark:text-slate-300">
+                                    @{detail?.creator || item.creator}
+                                  </span>
+                                  {(activeVer?.baseModel || item.baseModel) && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF] text-[10px] font-mono">
+                                      {activeVer?.baseModel || item.baseModel}
+                                    </span>
+                                  )}
+                                  {(detail?.tags || item.tags).slice(0, 6).map((tg) => (
+                                    <span
+                                      key={tg}
+                                      className="px-1.5 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-[10px] text-slate-500 dark:text-slate-400"
+                                    >
+                                      #{tg}
+                                    </span>
+                                  ))}
+                                </div>
+                                <a
+                                  href={civitaiPageUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline shrink-0"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  Civitai 원본 페이지 열기
+                                </a>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+
                       {/* Version Pills */}
                       <div className="p-3 space-y-2.5">
                         {item.versions.length > 1 && (
@@ -1792,12 +2323,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                 <button
                                   key={ver.id}
                                   type="button"
-                                  onClick={() =>
-                                    setSelectedVersionByModel((prev) => ({
-                                      ...prev,
-                                      [item.id]: ver.id,
-                                    }))
-                                  }
+                                  onClick={() => handleSelectCivitaiVersion(item.id, ver.id)}
                                   className={`px-2.5 py-1 rounded-lg text-[10.5px] font-semibold whitespace-nowrap transition-colors ${
                                     isVerActive
                                       ? 'bg-[#3B9EFF] text-white'
@@ -1819,6 +2345,21 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                               'sd_vault',
                               file.downloadItem.targetRole
                             );
+                            const enrichedDownloadItem: HubDownloadItem = {
+                              ...file.downloadItem,
+                              trainedWords:
+                                displayTriggers.length > 0
+                                  ? displayTriggers
+                                  : file.downloadItem.trainedWords,
+                              recommendedStrength:
+                                activeVerDetail?.recommendedStrength ??
+                                file.downloadItem.recommendedStrength,
+                              modelDescriptionSummary:
+                                activeVerDetail?.descriptionPlain?.slice(0, 280) ||
+                                detail?.descriptionPlain?.slice(0, 280) ||
+                                file.downloadItem.modelDescriptionSummary,
+                              sourceUrl: file.downloadItem.sourceUrl || civitaiPageUrl,
+                            };
                             return (
                               <div
                                 key={`${activeVer.id}-${file.id}`}
@@ -1841,7 +2382,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    void enqueueOrStartHubDownload(file.downloadItem)
+                                    void enqueueOrStartHubDownload(enrichedDownloadItem)
                                   }
                                   className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
                                     installed

@@ -322,6 +322,45 @@ export interface SdSharedStoragePaths {
   lorasDir: string;
 }
 
+export interface SdModelWorkState {
+  prompt: string;
+  negativePrompt: string;
+  promptPrefixId?: string;
+  promptPrefixText: string;
+  width: number;
+  height: number;
+  steps: number;
+  cfgScale: number;
+  distilledCfg: number;
+  denoisingStrength: number;
+  sampler: string;
+  scheduler: string;
+  seed: number;
+  clipSkip?: number;
+  vaeTileSize?: number;
+  autoUpscale: boolean;
+  autoUpscaleScale: number;
+  hiresFix: SdHiresFixConfig;
+  generationOptions: SdGenerationOptionsConfig;
+  advancedSampling: SdAdvancedSamplingConfig;
+  slg: SdSlgConfig;
+  controlNet: SdControlNetConfig;
+  photoMaker: SdPhotoMakerConfig;
+  pulid: SdPulidConfig;
+  vaeTiling: SdVaeTilingConfig;
+  stepCache: SdStepCacheConfig;
+  loras: ActiveLoraItem[];
+  updatedAt?: string;
+}
+
+export interface LoraMetadataEntry {
+  triggerWords: string[];
+  recommendedStrength?: number;
+  notes?: string;
+  sourceUrl?: string;
+  updatedAt?: string;
+}
+
 export interface SdStudioSettings {
   models: SdModelConfig[];
   selectedModelId: string;
@@ -340,6 +379,7 @@ export interface SdStudioSettings {
   vaeTiling: SdVaeTilingConfig;
   stepCache: SdStepCacheConfig;
   apiBodyTemplatePresets?: SdApiBodyTemplatePreset[];
+  sdPerModelSettings?: Record<string, SdModelWorkState>;
 }
 
 export type GallerySourceType = 'webui' | 'chat' | 'import';

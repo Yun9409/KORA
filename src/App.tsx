@@ -140,7 +140,11 @@ import {
   isMmprojModelFile,
   prepareLocalEndpointForExternalClient,
 } from './utils/onDeviceLifecycle';
-import { isExcludedImageModelPath, resolveSdStudioSettings } from './utils/sdStudioHelpers';
+import {
+  buildSettingsPatchForSdModelSwitch,
+  isExcludedImageModelPath,
+  resolveSdStudioSettings,
+} from './utils/sdStudioHelpers';
 import type { ModelHubLaunchContext } from './utils/modelHubAndComfy';
 import {
   bindModelHubStoreCallbacks,
@@ -1608,14 +1612,20 @@ export default function App() {
         return;
       }
       if ((ev.role === 'sd_checkpoint' || ev.role === 'sd_dit') && ev.sdModelId) {
-        const curStudio = resolveSdStudioSettings(latestSettingsRef.current.sdStudio);
-        updateSettings({
-          sdModelName: ev.filePath || ev.displayName,
-          sdStudio: {
-            ...curStudio,
-            selectedModelId: ev.sdModelId,
-          },
-        });
+        const curSettings = latestSettingsRef.current;
+        const curStudio = resolveSdStudioSettings(curSettings.sdStudio);
+        const targetModel = curStudio.models.find((m) => m.id === ev.sdModelId);
+        if (targetModel) {
+          updateSettings(buildSettingsPatchForSdModelSwitch(curSettings, targetModel));
+        } else {
+          updateSettings({
+            sdModelName: ev.filePath || ev.displayName,
+            sdStudio: {
+              ...curStudio,
+              selectedModelId: ev.sdModelId,
+            },
+          });
+        }
       }
       navigateToTab('sd_studio');
     },

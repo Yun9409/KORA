@@ -2,12 +2,14 @@ import type {
   ActiveLoraItem,
   EngineSettings,
   GeneratedImageItem,
+  LoraMetadataEntry,
   SdApiBodyTemplatePreset,
   SdCheckpointArch,
   SdDitArch,
   SdModelConfig,
   SdModelKind,
   SdModelRuntimeTag,
+  SdModelWorkState,
   SdSharedStoragePaths,
   SdStudioSettings,
   SdTriState,
@@ -70,6 +72,41 @@ export function syncSdModelsRegistry(
   }
 }
 
+async function extractSafetensorsTriggersFromBrowserFile(file: File): Promise<string[]> {
+  try {
+    if (!file.name.toLowerCase().endsWith('.safetensors') || file.size < 12) return [];
+    const lenBuf = await file.slice(0, 8).arrayBuffer();
+    const view = new DataView(lenBuf);
+    const low = view.getUint32(0, true);
+    const high = view.getUint32(4, true);
+    const headerLen = low + high * 0x100000000;
+    if (!Number.isFinite(headerLen) || headerLen <= 2 || headerLen > 2 * 1024 * 1024) {
+      return [];
+    }
+    const headerBuf = await file.slice(8, 8 + headerLen).arrayBuffer();
+    const jsonText = new TextDecoder('utf-8', { fatal: false }).decode(headerBuf);
+    const parsed = JSON.parse(jsonText) as { __metadata__?: Record<string, unknown> };
+    return extractLoraTriggersFromSafetensorsMetadata(parsed?.__metadata__);
+  } catch {
+    return [];
+  }
+}
+
+function enrichPickedVaultFileTriggers(
+  entry: PickedSdVaultFile,
+  category: SdVaultCategory
+): PickedSdVaultFile {
+  if (
+    category !== 'loras' ||
+    (entry.extractedTriggers && entry.extractedTriggers.length > 0) ||
+    !entry.safetensorsMetadataJson
+  ) {
+    return entry;
+  }
+  const triggers = extractLoraTriggersFromSafetensorsMetadata(entry.safetensorsMetadataJson);
+  return triggers.length > 0 ? { ...entry, extractedTriggers: triggers } : entry;
+}
+
 export async function pickSdFilesWithVaultFallback(
   category: SdVaultCategory
 ): Promise<PickedSdVaultFile[]> {
@@ -77,9 +114,11 @@ export async function pickSdFilesWithVaultFallback(
     try {
       const picked = await KoraOnDevice.pickSdModelFile({ category, multiple: true });
       if (Array.isArray(picked?.files) && picked.files.length > 0) {
-        return picked.files.filter((f) => Boolean(f?.path));
+        return picked.files
+          .filter((f) => Boolean(f?.path))
+          .map((f) => enrichPickedVaultFileTriggers(f, category));
       }
-      if (picked?.path) return [picked];
+      if (picked?.path) return [enrichPickedVaultFileTriggers(picked, category)];
       return [];
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -101,22 +140,30 @@ export async function pickSdFilesWithVaultFallback(
       input.remove();
       resolve(val);
     };
-    input.onchange = () => {
+    input.onchange = async () => {
       const list = Array.from(input.files || []);
       if (list.length === 0) {
         finish([]);
         return;
       }
-      finish(
-        list.map((file) => ({
-          path: file.name,
-          name: file.name,
-          sizeBytes: file.size,
-          category,
-          copied: false,
-          inVault: false,
-        }))
+      const mapped = await Promise.all(
+        list.map(async (file) => {
+          const extractedTriggers =
+            category === 'loras' && file.name.toLowerCase().endsWith('.safetensors')
+              ? await extractSafetensorsTriggersFromBrowserFile(file)
+              : [];
+          return {
+            path: file.name,
+            name: file.name,
+            sizeBytes: file.size,
+            category,
+            copied: false,
+            inVault: false,
+            ...(extractedTriggers.length > 0 ? { extractedTriggers } : {}),
+          };
+        })
       );
+      finish(mapped);
     };
     input.oncancel = () => finish([]);
     input.style.display = 'none';
@@ -132,7 +179,7 @@ export async function pickSdFileWithVaultFallback(
     try {
       const picked = await KoraOnDevice.pickSdModelFile({ category });
       if (!picked?.path) return null;
-      return picked;
+      return enrichPickedVaultFileTriggers(picked, category);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/취소|cancel/i.test(msg)) return null;
@@ -152,12 +199,16 @@ export async function pickSdFileWithVaultFallback(
       input.remove();
       resolve(val);
     };
-    input.onchange = () => {
+    input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) {
         finish(null);
         return;
       }
+      const extractedTriggers =
+        category === 'loras' && file.name.toLowerCase().endsWith('.safetensors')
+          ? await extractSafetensorsTriggersFromBrowserFile(file)
+          : [];
       finish({
         path: file.name,
         name: file.name,
@@ -165,6 +216,7 @@ export async function pickSdFileWithVaultFallback(
         category,
         copied: false,
         inVault: false,
+        ...(extractedTriggers.length > 0 ? { extractedTriggers } : {}),
       });
     };
     input.oncancel = () => finish(null);
@@ -445,6 +497,7 @@ export const DEFAULT_SD_STUDIO_SETTINGS: SdStudioSettings = {
   stepCache: {
     mode: 'default',
   },
+  sdPerModelSettings: {},
 };
 
 export interface SdArchOption<T extends string> {
@@ -1113,6 +1166,10 @@ export function resolveSdStudioSettings(raw?: Partial<SdStudioSettings>): SdStud
       ...DEFAULT_SD_STUDIO_SETTINGS.stepCache,
       ...(raw?.stepCache || {}),
     },
+    sdPerModelSettings:
+      raw?.sdPerModelSettings && typeof raw.sdPerModelSettings === 'object'
+        ? { ...raw.sdPerModelSettings }
+        : {},
   };
 }
 
@@ -1629,4 +1686,615 @@ export function buildActiveSdPayloadExtensions(
       : undefined;
 
   return { topLevel, overrideSettings, sdcppExt };
+}
+
+// ============================================================================
+// Per-Model Generation Settings Profile (Lana / SD Studio isolation)
+// ============================================================================
+
+export const DEFAULT_SD_NEGATIVE_PROMPT =
+  'lowres, worst quality, low quality, bad anatomy, deformed hands, extra digits, blurry, watermark';
+
+export function createDefaultSdModelWorkState(
+  model?: Partial<SdModelConfig> | null
+): SdModelWorkState {
+  const family = model ? detectSdModelFamily(model) : 'sdxl';
+  let width = 1024;
+  let height = 1024;
+  let steps = 28;
+  let cfgScale = 6.5;
+  let distilledCfg = 3.5;
+  let sampler = 'euler_a';
+  let scheduler = 'karras';
+  let negativePrompt = DEFAULT_SD_NEGATIVE_PROMPT;
+  let clipSkip: number | undefined;
+
+  if (family === 'sd15') {
+    width = 512;
+    height = 512;
+    steps = 25;
+    cfgScale = 7;
+    clipSkip = 2;
+  } else if (family === 'sdxl') {
+    clipSkip = 2;
+  } else if (family === 'flux') {
+    steps = 20;
+    cfgScale = 1;
+    distilledCfg = 3.5;
+    sampler = 'euler';
+    scheduler = 'simple';
+    negativePrompt = '';
+  } else if (family === 'z_image') {
+    steps = 8;
+    cfgScale = 1;
+    distilledCfg = 1;
+    sampler = 'euler';
+    scheduler = 'simple';
+    negativePrompt = '';
+  } else if (
+    family === 'moss' ||
+    family === 'anima_qwen' ||
+    family === 'sd3' ||
+    family === 'wan' ||
+    family === 'other_dit'
+  ) {
+    steps = 20;
+    cfgScale = 4.5;
+    distilledCfg = 3.5;
+    sampler = 'euler';
+    scheduler = 'default';
+    negativePrompt = '';
+  }
+
+  return {
+    prompt: '',
+    negativePrompt,
+    promptPrefixId: '',
+    promptPrefixText: '',
+    width,
+    height,
+    steps,
+    cfgScale,
+    distilledCfg,
+    denoisingStrength: 0.65,
+    sampler,
+    scheduler,
+    seed: -1,
+    clipSkip,
+    vaeTileSize: undefined,
+    autoUpscale: false,
+    autoUpscaleScale: 2,
+    hiresFix: { ...DEFAULT_SD_STUDIO_SETTINGS.hiresFix },
+    generationOptions: {
+      ...DEFAULT_SD_STUDIO_SETTINGS.generationOptions,
+      ...(clipSkip !== undefined ? { clipSkip } : {}),
+    },
+    advancedSampling: {},
+    slg: {},
+    controlNet: { ...DEFAULT_SD_STUDIO_SETTINGS.controlNet },
+    photoMaker: { ...DEFAULT_SD_STUDIO_SETTINGS.photoMaker },
+    pulid: { ...DEFAULT_SD_STUDIO_SETTINGS.pulid },
+    vaeTiling: { ...DEFAULT_SD_STUDIO_SETTINGS.vaeTiling },
+    stepCache: { ...DEFAULT_SD_STUDIO_SETTINGS.stepCache },
+    loras: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function extractSdModelWorkStateFromSettings(
+  settings: EngineSettings
+): SdModelWorkState {
+  const studio = resolveSdStudioSettings(settings.sdStudio);
+  const prefixText = settings.imgPromptPrefix || '';
+  const matchedPrefix = (settings.imgPromptPrefixPresets || []).find(
+    (p) => p.prefix.trim() === prefixText.trim()
+  );
+  const safeIdImagesPath =
+    studio.photoMaker.idImagesPath && !studio.photoMaker.idImagesPath.startsWith('data:')
+      ? studio.photoMaker.idImagesPath
+      : undefined;
+
+  return {
+    prompt: settings.imgPositivePrompt || '',
+    negativePrompt: settings.imgNegativePrompt ?? '',
+    promptPrefixId: matchedPrefix?.id || '',
+    promptPrefixText: prefixText,
+    width:
+      typeof settings.imgWidth === 'number' && Number.isFinite(settings.imgWidth)
+        ? settings.imgWidth
+        : 1024,
+    height:
+      typeof settings.imgHeight === 'number' && Number.isFinite(settings.imgHeight)
+        ? settings.imgHeight
+        : 1024,
+    steps:
+      typeof settings.imgSteps === 'number' && Number.isFinite(settings.imgSteps)
+        ? settings.imgSteps
+        : 28,
+    cfgScale:
+      typeof settings.imgCfgScale === 'number' && Number.isFinite(settings.imgCfgScale)
+        ? settings.imgCfgScale
+        : 6.5,
+    distilledCfg:
+      typeof settings.imgDistilledCfg === 'number' && Number.isFinite(settings.imgDistilledCfg)
+        ? settings.imgDistilledCfg
+        : 3.5,
+    denoisingStrength:
+      typeof settings.imgDenoisingStrength === 'number' &&
+      Number.isFinite(settings.imgDenoisingStrength)
+        ? settings.imgDenoisingStrength
+        : 0.65,
+    sampler: settings.imgSampler || 'euler_a',
+    scheduler: settings.imgScheduler || 'karras',
+    seed:
+      typeof settings.imgSeed === 'number' && Number.isFinite(settings.imgSeed)
+        ? settings.imgSeed
+        : -1,
+    clipSkip: studio.generationOptions.clipSkip,
+    vaeTileSize: studio.vaeTiling.tileSizeX,
+    autoUpscale: Boolean(studio.autoUpscale),
+    autoUpscaleScale: studio.autoUpscaleScale || 2,
+    hiresFix: { ...studio.hiresFix },
+    generationOptions: { ...studio.generationOptions },
+    advancedSampling: { ...studio.advancedSampling },
+    slg: { ...studio.slg },
+    controlNet: { ...studio.controlNet },
+    photoMaker: { ...studio.photoMaker, idImagesPath: safeIdImagesPath },
+    pulid: { ...studio.pulid },
+    vaeTiling: { ...studio.vaeTiling },
+    stepCache: { ...studio.stepCache },
+    loras: (settings.activeLoras || []).map((l) => ({ ...l })),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function normalizeSdModelWorkState(
+  raw: Partial<SdModelWorkState> | undefined,
+  model?: Partial<SdModelConfig> | null
+): SdModelWorkState {
+  const base = createDefaultSdModelWorkState(model);
+  if (!raw || typeof raw !== 'object') return base;
+  const clipSkip = raw.generationOptions?.clipSkip ?? raw.clipSkip ?? base.clipSkip;
+  const tileSizeX = raw.vaeTiling?.tileSizeX ?? raw.vaeTileSize ?? base.vaeTileSize;
+  return {
+    ...base,
+    ...raw,
+    prompt: typeof raw.prompt === 'string' ? raw.prompt : base.prompt,
+    negativePrompt: typeof raw.negativePrompt === 'string' ? raw.negativePrompt : base.negativePrompt,
+    promptPrefixId: typeof raw.promptPrefixId === 'string' ? raw.promptPrefixId : base.promptPrefixId,
+    promptPrefixText:
+      typeof raw.promptPrefixText === 'string' ? raw.promptPrefixText : base.promptPrefixText,
+    width: typeof raw.width === 'number' && Number.isFinite(raw.width) ? raw.width : base.width,
+    height: typeof raw.height === 'number' && Number.isFinite(raw.height) ? raw.height : base.height,
+    steps: typeof raw.steps === 'number' && Number.isFinite(raw.steps) ? raw.steps : base.steps,
+    cfgScale:
+      typeof raw.cfgScale === 'number' && Number.isFinite(raw.cfgScale)
+        ? raw.cfgScale
+        : base.cfgScale,
+    distilledCfg:
+      typeof raw.distilledCfg === 'number' && Number.isFinite(raw.distilledCfg)
+        ? raw.distilledCfg
+        : base.distilledCfg,
+    denoisingStrength:
+      typeof raw.denoisingStrength === 'number' && Number.isFinite(raw.denoisingStrength)
+        ? raw.denoisingStrength
+        : base.denoisingStrength,
+    sampler: typeof raw.sampler === 'string' && raw.sampler ? raw.sampler : base.sampler,
+    scheduler: typeof raw.scheduler === 'string' && raw.scheduler ? raw.scheduler : base.scheduler,
+    seed: typeof raw.seed === 'number' && Number.isFinite(raw.seed) ? raw.seed : base.seed,
+    clipSkip,
+    vaeTileSize: tileSizeX,
+    autoUpscale: typeof raw.autoUpscale === 'boolean' ? raw.autoUpscale : base.autoUpscale,
+    autoUpscaleScale:
+      typeof raw.autoUpscaleScale === 'number' && raw.autoUpscaleScale > 1
+        ? raw.autoUpscaleScale
+        : base.autoUpscaleScale,
+    hiresFix: { ...base.hiresFix, ...(raw.hiresFix || {}) },
+    generationOptions: {
+      ...base.generationOptions,
+      ...(raw.generationOptions || {}),
+      ...(clipSkip !== undefined ? { clipSkip } : {}),
+    },
+    advancedSampling: { ...base.advancedSampling, ...(raw.advancedSampling || {}) },
+    slg: { ...base.slg, ...(raw.slg || {}) },
+    controlNet: { ...base.controlNet, ...(raw.controlNet || {}) },
+    photoMaker: { ...base.photoMaker, ...(raw.photoMaker || {}) },
+    pulid: { ...base.pulid, ...(raw.pulid || {}) },
+    vaeTiling: {
+      ...base.vaeTiling,
+      ...(raw.vaeTiling || {}),
+      ...(tileSizeX !== undefined ? { tileSizeX } : {}),
+    },
+    stepCache: { ...base.stepCache, ...(raw.stepCache || {}) },
+    loras: Array.isArray(raw.loras) ? raw.loras.map((l) => ({ ...l })) : [],
+  };
+}
+
+export function buildSettingsPatchForSdModelSwitch(
+  settings: EngineSettings,
+  targetModel: SdModelConfig,
+  options?: { nextModels?: SdModelConfig[] }
+): Partial<EngineSettings> {
+  const studio = resolveSdStudioSettings(settings.sdStudio);
+  const nextModels = options?.nextModels || studio.models;
+  const prevModelId = studio.selectedModelId || getSelectedSdModelConfig(settings)?.id || '';
+  const nextPerModel: Record<string, SdModelWorkState> = {
+    ...(studio.sdPerModelSettings || {}),
+  };
+
+  if (prevModelId && prevModelId !== targetModel.id) {
+    nextPerModel[prevModelId] = extractSdModelWorkStateFromSettings(settings);
+  }
+
+  const targetState = normalizeSdModelWorkState(nextPerModel[targetModel.id], targetModel);
+  nextPerModel[targetModel.id] = targetState;
+
+  const checkpointOrName =
+    targetModel.apiModelName ||
+    targetModel.checkpointPath ||
+    targetModel.diffusionModelPath ||
+    targetModel.name;
+
+  return {
+    sdModelName: checkpointOrName,
+    imgPositivePrompt: targetState.prompt,
+    imgNegativePrompt: targetState.negativePrompt,
+    imgPromptPrefix: targetState.promptPrefixText,
+    imgWidth: targetState.width,
+    imgHeight: targetState.height,
+    imgSteps: targetState.steps,
+    imgCfgScale: targetState.cfgScale,
+    imgDistilledCfg: targetState.distilledCfg,
+    imgSampler: targetState.sampler,
+    imgScheduler: targetState.scheduler,
+    imgSeed: targetState.seed,
+    imgDenoisingStrength: targetState.denoisingStrength,
+    activeLoras: targetState.loras.map((l) => ({ ...l })),
+    sdStudio: {
+      ...studio,
+      models: nextModels,
+      selectedModelId: targetModel.id,
+      autoUpscale: targetState.autoUpscale,
+      autoUpscaleScale: targetState.autoUpscaleScale,
+      hiresFix: { ...targetState.hiresFix },
+      generationOptions: { ...targetState.generationOptions },
+      advancedSampling: { ...targetState.advancedSampling },
+      slg: { ...targetState.slg },
+      controlNet: { ...targetState.controlNet },
+      photoMaker: { ...targetState.photoMaker },
+      pulid: { ...targetState.pulid },
+      vaeTiling: { ...targetState.vaeTiling },
+      stepCache: { ...targetState.stepCache },
+      sdPerModelSettings: nextPerModel,
+    },
+  };
+}
+
+export function resolveEffectiveSdSettingsForModel(
+  settings: EngineSettings
+): EngineSettings {
+  const studio = resolveSdStudioSettings(settings.sdStudio);
+  const selectedModel = getSelectedSdModelConfig(settings);
+  if (!selectedModel) return settings;
+  const saved = studio.sdPerModelSettings?.[selectedModel.id];
+  if (!saved) return settings;
+  const bound = normalizeSdModelWorkState(saved, selectedModel);
+  return {
+    ...settings,
+    imgPositivePrompt: bound.prompt,
+    imgNegativePrompt: bound.negativePrompt,
+    imgPromptPrefix: bound.promptPrefixText,
+    imgWidth: bound.width,
+    imgHeight: bound.height,
+    imgSteps: bound.steps,
+    imgCfgScale: bound.cfgScale,
+    imgDistilledCfg: bound.distilledCfg,
+    imgSampler: bound.sampler,
+    imgScheduler: bound.scheduler,
+    imgSeed: bound.seed,
+    imgDenoisingStrength: bound.denoisingStrength,
+    activeLoras: bound.loras.map((l) => ({ ...l })),
+    sdStudio: {
+      ...studio,
+      autoUpscale: bound.autoUpscale,
+      autoUpscaleScale: bound.autoUpscaleScale,
+      hiresFix: { ...bound.hiresFix },
+      generationOptions: { ...bound.generationOptions },
+      advancedSampling: { ...bound.advancedSampling },
+      slg: { ...bound.slg },
+      controlNet: { ...bound.controlNet },
+      photoMaker: { ...bound.photoMaker },
+      pulid: { ...bound.pulid },
+      vaeTiling: { ...bound.vaeTiling },
+      stepCache: { ...bound.stepCache },
+    },
+  };
+}
+
+// ============================================================================
+// LoRA Trigger Words & Recommended Strength Metadata Store
+// ============================================================================
+
+export const LORA_METADATA_STORAGE_KEY = 'kora_lora_metadata_map_v1';
+
+export function normalizeLoraTriggerWords(input: string[] | string | undefined): string[] {
+  if (!input) return [];
+  const rawParts = Array.isArray(input)
+    ? input.flatMap((entry) => String(entry || '').split(/[,\n]/))
+    : String(input).split(/[,\n]/);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of rawParts) {
+    const clean = part.replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function buildLoraMetadataKeys(ref: {
+  id?: string;
+  name?: string;
+  filePath?: string;
+  fileName?: string;
+}): string[] {
+  const keys: string[] = [];
+  const fileKey = normalizeModelMatchKey(ref.filePath || ref.fileName);
+  if (fileKey) keys.push(`file:${fileKey}`);
+  const nameKey = normalizeModelMatchKey(ref.name);
+  if (nameKey && `name:${nameKey}` !== `file:${fileKey}`) {
+    keys.push(`name:${nameKey}`);
+  } else if (nameKey) {
+    keys.push(`name:${nameKey}`);
+  }
+  const idClean = (ref.id || '').trim();
+  if (idClean) keys.push(`id:${idClean}`);
+  return Array.from(new Set(keys));
+}
+
+export function loadLoraMetadataMap(): Record<string, LoraMetadataEntry> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(LORA_METADATA_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, LoraMetadataEntry>;
+  } catch {
+    return {};
+  }
+}
+
+export function getLoraMetadata(
+  ref: { id?: string; name?: string; filePath?: string; fileName?: string },
+  mapOverride?: Record<string, LoraMetadataEntry>
+): LoraMetadataEntry | null {
+  const map = mapOverride || loadLoraMetadataMap();
+  const idClean = (ref.id || '').trim();
+  const fileKey = normalizeModelMatchKey(ref.filePath || ref.fileName);
+  const nameKey = normalizeModelMatchKey(ref.name);
+  const lookupOrder = [
+    fileKey ? `file:${fileKey}` : '',
+    nameKey ? `name:${nameKey}` : '',
+    idClean ? `id:${idClean}` : '',
+    fileKey,
+    nameKey,
+  ].filter(Boolean);
+
+  for (const key of lookupOrder) {
+    const hit = map[key];
+    if (hit && typeof hit === 'object') {
+      return {
+        triggerWords: normalizeLoraTriggerWords(hit.triggerWords),
+        recommendedStrength:
+          typeof hit.recommendedStrength === 'number' && Number.isFinite(hit.recommendedStrength)
+            ? hit.recommendedStrength
+            : undefined,
+        notes: typeof hit.notes === 'string' ? hit.notes : undefined,
+        sourceUrl: typeof hit.sourceUrl === 'string' ? hit.sourceUrl : undefined,
+        updatedAt: typeof hit.updatedAt === 'string' ? hit.updatedAt : undefined,
+      };
+    }
+  }
+  return null;
+}
+
+export function saveLoraMetadata(
+  ref: { id?: string; name?: string; filePath?: string; fileName?: string },
+  patch: Partial<LoraMetadataEntry>,
+  options?: { overwriteExisting?: boolean }
+): LoraMetadataEntry {
+  const overwrite = options?.overwriteExisting ?? true;
+  const map = loadLoraMetadataMap();
+  const existing = getLoraMetadata(ref, map);
+
+  const incomingTriggers = normalizeLoraTriggerWords(patch.triggerWords);
+  const existingTriggers = normalizeLoraTriggerWords(existing?.triggerWords);
+  const triggerWords = overwrite
+    ? incomingTriggers
+    : existingTriggers.length > 0
+      ? existingTriggers
+      : incomingTriggers;
+
+  const incomingStrength =
+    typeof patch.recommendedStrength === 'number' && Number.isFinite(patch.recommendedStrength)
+      ? patch.recommendedStrength
+      : undefined;
+  const recommendedStrength = overwrite
+    ? incomingStrength
+    : existing?.recommendedStrength ?? incomingStrength;
+
+  const incomingNotes = typeof patch.notes === 'string' ? patch.notes.trim() : undefined;
+  const notes = overwrite
+    ? incomingNotes || undefined
+    : existing?.notes || incomingNotes || undefined;
+
+  const incomingUrl = typeof patch.sourceUrl === 'string' ? patch.sourceUrl.trim() : undefined;
+  const sourceUrl = overwrite
+    ? incomingUrl || existing?.sourceUrl
+    : existing?.sourceUrl || incomingUrl || undefined;
+
+  const entry: LoraMetadataEntry = {
+    triggerWords,
+    ...(recommendedStrength !== undefined ? { recommendedStrength } : {}),
+    ...(notes ? { notes } : {}),
+    ...(sourceUrl ? { sourceUrl } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const keys = buildLoraMetadataKeys(ref);
+  const stableKeys = keys.filter((k) => k.startsWith('file:') || k.startsWith('name:'));
+  const targetKeys = stableKeys.length > 0 ? stableKeys : keys;
+
+  if (targetKeys.length > 0) {
+    for (const k of targetKeys) {
+      map[k] = entry;
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(LORA_METADATA_STORAGE_KEY, JSON.stringify(map));
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('kora:lora-metadata-updated'));
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  return entry;
+}
+
+export function isPromptTriggerIncluded(prompt: string, trigger: string): boolean {
+  const cleanTrigger = trigger.trim().toLowerCase();
+  if (!cleanTrigger) return false;
+  return prompt
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .some((part) => part === cleanTrigger);
+}
+
+export function togglePromptTrigger(prompt: string, trigger: string): string {
+  const cleanTrigger = trigger.trim();
+  if (!cleanTrigger) return prompt;
+  const parts = prompt
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const lowerTarget = cleanTrigger.toLowerCase();
+  const has = parts.some((p) => p.toLowerCase() === lowerTarget);
+  if (has) {
+    return parts.filter((p) => p.toLowerCase() !== lowerTarget).join(', ');
+  }
+  return [...parts, cleanTrigger].join(', ');
+}
+
+export function insertAllPromptTriggers(prompt: string, triggers: string[]): string {
+  const normalized = normalizeLoraTriggerWords(triggers);
+  if (normalized.length === 0) return prompt;
+  const parts = prompt
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const seen = new Set(parts.map((p) => p.toLowerCase()));
+  for (const t of normalized) {
+    const key = t.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      parts.push(t);
+    }
+  }
+  return parts.join(', ');
+}
+
+export function extractRecommendedLoraStrengthFromText(text?: string): number | undefined {
+  if (!text) return undefined;
+  const patterns = [
+    /(?:recommended\s*(?:lora\s*)?(?:weight|strength)|lora\s*(?:weight|strength)|권장\s*(?:로라\s*)?(?:강도|가중치)|추천\s*(?:강도|가중치))\s*[:=~-]?\s*(-?\d+(?:\.\d+)?)(?:\s*(?:[-~to]+\s*(-?\d+(?:\.\d+)?)))?/i,
+    /(?:weight|strength|강도)\s*[:=]\s*(-?\d+(?:\.\d+)?)(?:\s*(?:[-~]\s*(-?\d+(?:\.\d+)?)))?/i,
+  ];
+  for (const re of patterns) {
+    const match = re.exec(text);
+    if (!match) continue;
+    const n1 = Number(match[1]);
+    const n2 = match[2] ? Number(match[2]) : NaN;
+    const picked =
+      Number.isFinite(n1) && Number.isFinite(n2)
+        ? Number(((n1 + n2) / 2).toFixed(2))
+        : n1;
+    if (Number.isFinite(picked) && picked >= 0.05 && picked <= 2.0) {
+      return picked;
+    }
+  }
+  return undefined;
+}
+
+export function extractLoraTriggersFromSafetensorsMetadata(
+  metaInput: string | Record<string, unknown> | null | undefined
+): string[] {
+  if (!metaInput) return [];
+  let meta: Record<string, unknown> | null = null;
+  if (typeof metaInput === 'string') {
+    try {
+      const parsed = JSON.parse(metaInput);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        meta = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return [];
+    }
+  } else if (typeof metaInput === 'object' && !Array.isArray(metaInput)) {
+    meta = metaInput;
+  }
+  if (!meta) return [];
+
+  const directCandidates: string[] = [];
+  for (const key of ['modelspec.trigger_phrase', 'trigger_words', 'ss_trigger_words']) {
+    const val = meta[key];
+    if (typeof val === 'string' && val.trim()) {
+      directCandidates.push(val);
+    } else if (Array.isArray(val)) {
+      directCandidates.push(...val.filter((x): x is string => typeof x === 'string'));
+    }
+  }
+  const direct = normalizeLoraTriggerWords(directCandidates);
+  if (direct.length > 0) return direct.slice(0, 16);
+
+  const rawFreq = meta.ss_tag_frequency;
+  let freqObj: Record<string, unknown> | null = null;
+  if (typeof rawFreq === 'string') {
+    try {
+      const parsed = JSON.parse(rawFreq);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        freqObj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      freqObj = null;
+    }
+  } else if (rawFreq && typeof rawFreq === 'object' && !Array.isArray(rawFreq)) {
+    freqObj = rawFreq as Record<string, unknown>;
+  }
+
+  if (freqObj) {
+    const counts = new Map<string, number>();
+    for (const bucket of Object.values(freqObj)) {
+      if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+      for (const [tag, cnt] of Object.entries(bucket as Record<string, unknown>)) {
+        const cleanTag = tag.replace(/\s+/g, ' ').trim();
+        if (!cleanTag || cleanTag.length < 2 || /^\d+$/.test(cleanTag)) continue;
+        const num = typeof cnt === 'number' && Number.isFinite(cnt) ? cnt : 1;
+        counts.set(cleanTag, (counts.get(cleanTag) || 0) + num);
+      }
+    }
+    if (counts.size > 0) {
+      return Array.from(counts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([tag]) => tag);
+    }
+  }
+  return [];
 }

@@ -8,6 +8,10 @@ import {
   type GenerateImageResult,
 } from './imageBackends';
 import {
+  extractRecommendedLoraStrengthFromText,
+  normalizeLoraTriggerWords,
+} from './sdStudioHelpers';
+import {
   buildComfyWorkflowSchemaCache,
   saveCachedComfyWorkflowSchema,
   type ComfyObjectInfoMap,
@@ -78,6 +82,10 @@ export interface HubDownloadItem {
   civitaiType?: string;
   civitaiBaseModel?: string;
   thumbnailUrl?: string;
+  trainedWords?: string[];
+  modelDescriptionSummary?: string;
+  recommendedStrength?: number;
+  sourceUrl?: string;
 }
 
 export type HuggingFaceSearchFilter =
@@ -1187,6 +1195,8 @@ export interface CivitaiModelVersionItem {
   baseModel: string;
   publishedAt: string;
   thumbnailUrl?: string;
+  trainedWords?: string[];
+  description?: string;
   files: CivitaiVersionFileItem[];
 }
 
@@ -1321,6 +1331,7 @@ export async function searchCivitaiModels(options: {
     items?: Array<{
       id?: number;
       name?: string;
+      description?: string;
       type?: string;
       nsfw?: boolean;
       tags?: string[];
@@ -1329,6 +1340,8 @@ export async function searchCivitaiModels(options: {
       modelVersions?: Array<{
         id?: number;
         name?: string;
+        description?: string;
+        trainedWords?: string[];
         baseModel?: string;
         publishedAt?: string;
         downloadUrl?: string;
@@ -1376,6 +1389,15 @@ export async function searchCivitaiModels(options: {
           const verId = v.id!;
           const verName = (v.name || 'v1.0').trim();
           const verBase = (v.baseModel || '').trim() || 'SDXL';
+          const trainedWords = normalizeLoraTriggerWords(v.trainedWords);
+          const modelPlain = stripHtmlToPlainText(m.description || '');
+          const verPlain = stripHtmlToPlainText(v.description || '');
+          const combinedPlain = [verPlain, modelPlain].filter(Boolean).join('\n');
+          const modelDescriptionSummary = combinedPlain
+            ? combinedPlain.slice(0, 280).trim()
+            : undefined;
+          const recommendedStrength = extractRecommendedLoraStrengthFromText(combinedPlain);
+          const sourceUrl = `https://civitai.com/models/${modelId}?modelVersionId=${verId}`;
 
           const candidateImgs = (v.images || []).filter((img) => {
             if (!img?.url || img.type === 'video') return false;
@@ -1434,6 +1456,10 @@ export async function searchCivitaiModels(options: {
                 civitaiType: modelType,
                 civitaiBaseModel: verBase,
                 thumbnailUrl: thumb,
+                ...(trainedWords.length > 0 ? { trainedWords } : {}),
+                ...(modelDescriptionSummary ? { modelDescriptionSummary } : {}),
+                ...(recommendedStrength !== undefined ? { recommendedStrength } : {}),
+                sourceUrl,
               };
 
               return {
@@ -1455,6 +1481,8 @@ export async function searchCivitaiModels(options: {
             baseModel: verBase,
             publishedAt: (v.publishedAt || '').slice(0, 10),
             thumbnailUrl: thumb,
+            ...(trainedWords.length > 0 ? { trainedWords } : {}),
+            ...(v.description ? { description: v.description } : {}),
             files: mappedFiles,
           };
         })
@@ -1478,6 +1506,550 @@ export async function searchCivitaiModels(options: {
       };
     })
     .filter((m) => m.versions.length > 0);
+}
+
+// ============================================================================
+// 1C. Official Model Page Detail Fetchers, Safe HTML Sanitizer & Caches
+// ============================================================================
+
+export interface CivitaiModelVersionDetail {
+  id: number;
+  name: string;
+  baseModel: string;
+  publishedAt: string;
+  descriptionHtml: string;
+  descriptionPlain: string;
+  trainedWords: string[];
+  recommendedStrength?: number;
+}
+
+export interface CivitaiModelPageDetail {
+  id: number;
+  name: string;
+  type: string;
+  creator: string;
+  tags: string[];
+  nsfw: boolean;
+  descriptionHtml: string;
+  descriptionPlain: string;
+  sourceUrl: string;
+  versionsById: Record<number, CivitaiModelVersionDetail>;
+}
+
+export interface HuggingFaceModelPageDetail {
+  repoId: string;
+  author?: string;
+  pipelineTag?: string;
+  libraryName?: string;
+  license?: string;
+  baseModels: string[];
+  tags: string[];
+  instancePrompt?: string;
+  lastModified?: string;
+  readmeBodyMarkdown: string;
+  readmeSafeHtml: string;
+  sourceUrl: string;
+}
+
+const civitaiModelDetailCache = new Map<number, CivitaiModelPageDetail>();
+const civitaiVersionDetailCache = new Map<number, CivitaiModelVersionDetail>();
+const hfModelDetailCache = new Map<string, HuggingFaceModelPageDetail>();
+
+const SAFE_HTML_TAGS = new Set([
+  'p',
+  'br',
+  'strong',
+  'b',
+  'em',
+  'i',
+  'u',
+  's',
+  'code',
+  'pre',
+  'ul',
+  'ol',
+  'li',
+  'blockquote',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'a',
+  'hr',
+  'span',
+  'div',
+  'table',
+  'thead',
+  'tbody',
+  'tr',
+  'th',
+  'td',
+]);
+
+const BLOCKED_HTML_TAGS = new Set([
+  'script',
+  'style',
+  'iframe',
+  'object',
+  'embed',
+  'svg',
+  'math',
+  'form',
+  'input',
+  'button',
+  'textarea',
+  'select',
+  'img',
+  'video',
+  'audio',
+  'link',
+  'meta',
+]);
+
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function sanitizeModelHubHtml(rawHtml: string): string {
+  const input = (rawHtml || '').trim();
+  if (!input) return '';
+  if (typeof DOMParser === 'undefined') {
+    return input
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  const doc = new DOMParser().parseFromString(input, 'text/html');
+  const sanitizeNode = (node: Node): Node | null => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return document.createTextNode(node.textContent || '');
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return null;
+    }
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    if (BLOCKED_HTML_TAGS.has(tag)) {
+      return null;
+    }
+    if (!SAFE_HTML_TAGS.has(tag)) {
+      const frag = document.createDocumentFragment();
+      el.childNodes.forEach((child) => {
+        const cleaned = sanitizeNode(child);
+        if (cleaned) frag.appendChild(cleaned);
+      });
+      return frag;
+    }
+    const safeEl = document.createElement(tag);
+    if (tag === 'a') {
+      const href = (el.getAttribute('href') || '').trim();
+      if (/^https?:\/\//i.test(href)) {
+        safeEl.setAttribute('href', href);
+        safeEl.setAttribute('target', '_blank');
+        safeEl.setAttribute('rel', 'noopener noreferrer nofollow');
+      }
+    }
+    el.childNodes.forEach((child) => {
+      const cleaned = sanitizeNode(child);
+      if (cleaned) safeEl.appendChild(cleaned);
+    });
+    return safeEl;
+  };
+
+  const container = document.createElement('div');
+  doc.body.childNodes.forEach((child) => {
+    const cleaned = sanitizeNode(child);
+    if (cleaned) container.appendChild(cleaned);
+  });
+  return container.innerHTML;
+}
+
+export function stripHtmlToPlainText(html: string): string {
+  const raw = (html || '').trim();
+  if (!raw) return '';
+  const withBreaks = raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n');
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(withBreaks, 'text/html');
+    return (doc.body.textContent || '')
+      .replace(/\r/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+  return withBreaks
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function stripYamlFrontmatter(markdown: string): {
+  frontmatter: Record<string, string | string[]>;
+  body: string;
+} {
+  const raw = (markdown || '').replace(/^\uFEFF/, '');
+  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (!match) {
+    return { frontmatter: {}, body: raw.trim() };
+  }
+  const yamlBlock = match[1];
+  const body = (match[2] || '').trim();
+  const frontmatter: Record<string, string | string[]> = {};
+  let currentKey = '';
+  for (const line of yamlBlock.split(/\r?\n/)) {
+    const listItem = line.match(/^\s*-\s+(.+)$/);
+    if (listItem && currentKey) {
+      const val = listItem[1].trim().replace(/^['"]|['"]$/g, '');
+      const existing = frontmatter[currentKey];
+      if (Array.isArray(existing)) {
+        existing.push(val);
+      } else {
+        frontmatter[currentKey] = [val];
+      }
+      continue;
+    }
+    const kv = line.match(/^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/);
+    if (kv) {
+      currentKey = kv[1].trim();
+      const rawVal = kv[2].trim();
+      if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
+        frontmatter[currentKey] = rawVal
+          .slice(1, -1)
+          .split(',')
+          .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+          .filter(Boolean);
+      } else if (rawVal) {
+        frontmatter[currentKey] = rawVal.replace(/^['"]|['"]$/g, '');
+      } else {
+        frontmatter[currentKey] = [];
+      }
+    }
+  }
+  return { frontmatter, body };
+}
+
+function formatInlineMarkdown(rawLine: string): string {
+  const codeSpans: string[] = [];
+  let text = escapeHtmlText(rawLine).replace(/`([^`]+)`/g, (_, code: string) => {
+    const idx = codeSpans.length;
+    codeSpans.push(`<code>${code}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+  text = text.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    (_, label: string, url: string) =>
+      `<a href="${url}" target="_blank" rel="noopener noreferrer nofollow">${label}</a>`
+  );
+  text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  text = text.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  text = text.replace(/\u0000CODE(\d+)\u0000/g, (_, idx: string) => codeSpans[Number(idx)] || '');
+  return text;
+}
+
+export function renderSimpleMarkdownToSafeHtml(markdown: string): string {
+  const src = (markdown || '').trim();
+  if (!src) return '';
+  const lines = src.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let inCode = false;
+  let codeLines: string[] = [];
+  let listType: 'ul' | 'ol' | null = null;
+  let paraLines: string[] = [];
+
+  const flushPara = () => {
+    if (paraLines.length === 0) return;
+    out.push(`<p>${paraLines.map(formatInlineMarkdown).join('<br />')}</p>`);
+    paraLines = [];
+  };
+  const closeList = () => {
+    if (!listType) return;
+    out.push(`</${listType}>`);
+    listType = null;
+  };
+
+  for (const line of lines) {
+    if (/^```/.test(line.trim())) {
+      flushPara();
+      closeList();
+      if (!inCode) {
+        inCode = true;
+        codeLines = [];
+      } else {
+        inCode = false;
+        out.push(`<pre><code>${escapeHtmlText(codeLines.join('\n'))}</code></pre>`);
+        codeLines = [];
+      }
+      continue;
+    }
+    if (inCode) {
+      codeLines.push(line);
+      continue;
+    }
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flushPara();
+      closeList();
+      continue;
+    }
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      flushPara();
+      closeList();
+      out.push('<hr />');
+      continue;
+    }
+    const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (heading) {
+      flushPara();
+      closeList();
+      const lvl = Math.min(4, heading[1].length);
+      out.push(`<h${lvl}>${formatInlineMarkdown(heading[2])}</h${lvl}>`);
+      continue;
+    }
+    const ulMatch = trimmed.match(/^[-*+]\s+(.+)$/);
+    if (ulMatch) {
+      flushPara();
+      if (listType !== 'ul') {
+        closeList();
+        listType = 'ul';
+        out.push('<ul>');
+      }
+      out.push(`<li>${formatInlineMarkdown(ulMatch[1])}</li>`);
+      continue;
+    }
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      flushPara();
+      if (listType !== 'ol') {
+        closeList();
+        listType = 'ol';
+        out.push('<ol>');
+      }
+      out.push(`<li>${formatInlineMarkdown(olMatch[1])}</li>`);
+      continue;
+    }
+    closeList();
+    paraLines.push(trimmed);
+  }
+
+  if (inCode && codeLines.length > 0) {
+    out.push(`<pre><code>${escapeHtmlText(codeLines.join('\n'))}</code></pre>`);
+  }
+  flushPara();
+  closeList();
+  return out.join('');
+}
+
+function mapCivitaiVersionDetail(raw: {
+  id?: number;
+  name?: string;
+  baseModel?: string;
+  publishedAt?: string;
+  description?: string;
+  trainedWords?: string[];
+}): CivitaiModelVersionDetail {
+  const descriptionHtml = sanitizeModelHubHtml(raw.description || '');
+  const descriptionPlain = stripHtmlToPlainText(descriptionHtml || raw.description || '');
+  return {
+    id: raw.id || 0,
+    name: (raw.name || 'v1.0').trim(),
+    baseModel: (raw.baseModel || '').trim(),
+    publishedAt: (raw.publishedAt || '').slice(0, 10),
+    descriptionHtml,
+    descriptionPlain,
+    trainedWords: normalizeLoraTriggerWords(raw.trainedWords),
+    recommendedStrength: extractRecommendedLoraStrengthFromText(descriptionPlain),
+  };
+}
+
+export async function fetchCivitaiModelVersionDetail(
+  versionId: number,
+  civitaiToken?: string
+): Promise<CivitaiModelVersionDetail | null> {
+  if (!versionId) return null;
+  const cached = civitaiVersionDetailCache.get(versionId);
+  if (cached) return cached;
+  const res = await resolveRemoteOrJsonCall({
+    targetUrl: `https://civitai.com/api/v1/model-versions/${versionId}`,
+    method: 'GET',
+    token: civitaiToken,
+    timeoutMs: 15000,
+  });
+  const data = (res.data || {}) as {
+    id?: number;
+    name?: string;
+    baseModel?: string;
+    publishedAt?: string;
+    description?: string;
+    trainedWords?: string[];
+  };
+  if (!data.id) return null;
+  const detail = mapCivitaiVersionDetail(data);
+  civitaiVersionDetailCache.set(versionId, detail);
+  return detail;
+}
+
+export async function fetchCivitaiModelPageDetail(
+  modelId: number,
+  civitaiToken?: string
+): Promise<CivitaiModelPageDetail> {
+  const cached = civitaiModelDetailCache.get(modelId);
+  if (cached) return cached;
+
+  const res = await resolveRemoteOrJsonCall({
+    targetUrl: `https://civitai.com/api/v1/models/${modelId}`,
+    method: 'GET',
+    token: civitaiToken,
+    timeoutMs: 15000,
+  });
+
+  const data = (res.data || {}) as {
+    id?: number;
+    name?: string;
+    type?: string;
+    nsfw?: boolean;
+    tags?: string[];
+    description?: string;
+    creator?: { username?: string };
+    modelVersions?: Array<{
+      id?: number;
+      name?: string;
+      baseModel?: string;
+      publishedAt?: string;
+      description?: string;
+      trainedWords?: string[];
+    }>;
+  };
+
+  const descriptionHtml = sanitizeModelHubHtml(data.description || '');
+  const descriptionPlain = stripHtmlToPlainText(descriptionHtml || data.description || '');
+  const versionsById: Record<number, CivitaiModelVersionDetail> = {};
+  for (const rawVer of data.modelVersions || []) {
+    if (!rawVer?.id) continue;
+    const mapped = mapCivitaiVersionDetail(rawVer);
+    if (mapped.recommendedStrength === undefined) {
+      mapped.recommendedStrength = extractRecommendedLoraStrengthFromText(descriptionPlain);
+    }
+    versionsById[rawVer.id] = mapped;
+    civitaiVersionDetailCache.set(rawVer.id, mapped);
+  }
+
+  const firstVerId = data.modelVersions?.[0]?.id;
+  const detail: CivitaiModelPageDetail = {
+    id: data.id || modelId,
+    name: (data.name || '').trim(),
+    type: (data.type || '').trim(),
+    creator: (data.creator?.username || 'Civitai').trim(),
+    tags: Array.isArray(data.tags) ? data.tags.slice(0, 16) : [],
+    nsfw: Boolean(data.nsfw),
+    descriptionHtml,
+    descriptionPlain,
+    sourceUrl: firstVerId
+      ? `https://civitai.com/models/${modelId}?modelVersionId=${firstVerId}`
+      : `https://civitai.com/models/${modelId}`,
+    versionsById,
+  };
+  civitaiModelDetailCache.set(modelId, detail);
+  return detail;
+}
+
+export async function fetchHuggingFaceModelPageDetail(
+  repoId: string,
+  hfToken?: string
+): Promise<HuggingFaceModelPageDetail> {
+  const cleanRepo = (repoId || '').trim();
+  const cached = hfModelDetailCache.get(cleanRepo);
+  if (cached) return cached;
+
+  const [metaRes, readmeRes] = await Promise.all([
+    resolveRemoteOrJsonCall({
+      targetUrl: `https://huggingface.co/api/models/${cleanRepo}`,
+      method: 'GET',
+      token: hfToken,
+      timeoutMs: 15000,
+    }),
+    resolveRemoteOrJsonCall({
+      targetUrl: `https://huggingface.co/${cleanRepo}/raw/main/README.md`,
+      method: 'GET',
+      token: hfToken,
+      extraHeaders: { Accept: 'text/plain, text/markdown, */*' },
+      timeoutMs: 15000,
+    }).catch(() => null),
+  ]);
+
+  const meta = (metaRes.data || {}) as {
+    author?: string;
+    pipeline_tag?: string;
+    library_name?: string;
+    lastModified?: string;
+    tags?: string[];
+    cardData?: {
+      license?: string | string[];
+      base_model?: string | string[];
+      tags?: string[];
+      instance_prompt?: string;
+    };
+  };
+
+  const rawReadme =
+    readmeRes && typeof readmeRes.data === 'string' ? readmeRes.data : '';
+  const { frontmatter, body } = stripYamlFrontmatter(rawReadme);
+
+  const rawLicense = meta.cardData?.license ?? frontmatter.license;
+  const license = Array.isArray(rawLicense)
+    ? rawLicense.join(', ')
+    : typeof rawLicense === 'string'
+      ? rawLicense
+      : undefined;
+
+  const rawBase = meta.cardData?.base_model ?? frontmatter.base_model;
+  const baseModels = Array.isArray(rawBase)
+    ? rawBase.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : typeof rawBase === 'string' && rawBase.trim()
+      ? [rawBase.trim()]
+      : [];
+
+  const fmTags = Array.isArray(frontmatter.tags) ? frontmatter.tags : [];
+  const mergedTags = Array.from(
+    new Set([
+      ...(Array.isArray(meta.tags) ? meta.tags : []),
+      ...(Array.isArray(meta.cardData?.tags) ? meta.cardData!.tags! : []),
+      ...fmTags,
+    ])
+  ).slice(0, 18);
+
+  const instancePrompt =
+    (typeof meta.cardData?.instance_prompt === 'string' && meta.cardData.instance_prompt.trim()) ||
+    (typeof frontmatter.instance_prompt === 'string' && frontmatter.instance_prompt.trim()) ||
+    undefined;
+
+  const readmeBodyMarkdown = body.slice(0, 24000);
+  const readmeSafeHtml = renderSimpleMarkdownToSafeHtml(readmeBodyMarkdown);
+
+  const detail: HuggingFaceModelPageDetail = {
+    repoId: cleanRepo,
+    author: meta.author,
+    pipelineTag: meta.pipeline_tag,
+    libraryName: meta.library_name,
+    license,
+    baseModels,
+    tags: mergedTags,
+    instancePrompt,
+    lastModified: (meta.lastModified || '').slice(0, 10),
+    readmeBodyMarkdown,
+    readmeSafeHtml,
+    sourceUrl: `https://huggingface.co/${cleanRepo}`,
+  };
+  hfModelDetailCache.set(cleanRepo, detail);
+  return detail;
 }
 
 // ============================================================================
