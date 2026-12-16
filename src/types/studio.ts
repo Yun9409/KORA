@@ -356,6 +356,8 @@ export interface SdModelWorkState {
 export interface LoraMetadataEntry {
   triggerWords: string[];
   recommendedStrength?: number;
+  baseModel?: string;
+  displayName?: string;
   notes?: string;
   sourceUrl?: string;
   updatedAt?: string;

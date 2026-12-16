@@ -463,6 +463,10 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
           if (conv?.ok && conv.outputPath) {
             finalModelPath = conv.outputPath;
             setAddPath(conv.outputPath);
+            onVaultFilesUpdated?.();
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+            }
           }
         }
       } catch (err) {

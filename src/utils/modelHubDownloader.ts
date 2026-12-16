@@ -25,6 +25,7 @@ import { isImageDiffusionGgufFile, isMmprojModelFile } from './onDeviceLifecycle
 import {
   autoPairFamilyEncodersAndVae,
   createSdModelConfig,
+  inferLoraBaseModelFromHints,
   isDitModelCandidate,
   isExcludedImageModelPath,
   isSdVaultModelPath,
@@ -460,6 +461,11 @@ async function registerCompletedDownloadToStores(
       let trainedWords = normalizeLoraTriggerWords(item.trainedWords);
       let notes = item.modelDescriptionSummary || '';
       let recommendedStrength = item.recommendedStrength;
+      let resolvedBaseModel = inferLoraBaseModelFromHints({
+        explicitBaseModel: item.civitaiBaseModel || item.baseModel,
+        repoId: item.repoId,
+        fileName,
+      });
       const sourceUrl =
         item.sourceUrl ||
         (item.civitaiModelId
@@ -470,14 +476,24 @@ async function registerCompletedDownloadToStores(
             ? `https://huggingface.co/${item.repoId}`
             : undefined);
 
-      if (item.source === 'civitai' && item.civitaiVersionId && trainedWords.length === 0) {
+      if (
+        item.source === 'civitai' &&
+        item.civitaiVersionId &&
+        (trainedWords.length === 0 || !resolvedBaseModel)
+      ) {
         const verDetail = await fetchCivitaiModelVersionDetail(
           item.civitaiVersionId,
           settings.civitaiToken
         ).catch(() => null);
         if (verDetail) {
-          if (verDetail.trainedWords.length > 0) {
+          if (trainedWords.length === 0 && verDetail.trainedWords.length > 0) {
             trainedWords = verDetail.trainedWords;
+          }
+          if (!resolvedBaseModel && verDetail.baseModel) {
+            resolvedBaseModel = inferLoraBaseModelFromHints({
+              explicitBaseModel: verDetail.baseModel,
+              fileName,
+            });
           }
           if (!notes && verDetail.descriptionPlain) {
             notes = verDetail.descriptionPlain.slice(0, 280);
@@ -505,6 +521,8 @@ async function registerCompletedDownloadToStores(
         {
           triggerWords: trainedWords,
           recommendedStrength,
+          ...(resolvedBaseModel ? { baseModel: resolvedBaseModel } : {}),
+          displayName,
           notes: notes || undefined,
           sourceUrl,
         },
@@ -974,8 +992,15 @@ export async function enqueueOrStartHubDownload(item: HubDownloadItem): Promise<
       resolvedTarget.targetRole === 'sd_lora' &&
       ((item.trainedWords && item.trainedWords.length > 0) ||
         item.recommendedStrength !== undefined ||
+        item.civitaiBaseModel ||
+        item.baseModel ||
         item.sourceUrl)
     ) {
+      const resolvedBase = inferLoraBaseModelFromHints({
+        explicitBaseModel: item.civitaiBaseModel || item.baseModel,
+        repoId: item.repoId,
+        fileName: item.fileName,
+      });
       saveLoraMetadata(
         {
           name: item.name && item.name !== item.fileName ? item.name : stripModelFileExtension(item.fileName),
@@ -984,6 +1009,7 @@ export async function enqueueOrStartHubDownload(item: HubDownloadItem): Promise<
         {
           triggerWords: normalizeLoraTriggerWords(item.trainedWords),
           recommendedStrength: item.recommendedStrength,
+          ...(resolvedBase ? { baseModel: resolvedBase } : {}),
           notes: item.modelDescriptionSummary,
           sourceUrl: item.sourceUrl,
         },

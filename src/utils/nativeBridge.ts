@@ -160,6 +160,24 @@ export interface PickedSdVaultFile {
   inVault?: boolean;
   safetensorsMetadataJson?: string;
   extractedTriggers?: string[];
+  extractedBaseModel?: string;
+}
+
+export interface VaultJunkFileEntry {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  reason: 'temp_part' | 'unconverted_original' | 'orphan';
+}
+
+export interface VaultStorageInspectionResult {
+  ok: boolean;
+  totalVaultBytes: number;
+  llmVaultBytes: number;
+  sdVaultBytes: number;
+  junkTotalBytes: number;
+  junkFiles: VaultJunkFileEntry[];
+  llmFiles: Array<{ path: string; name: string; sizeBytes: number }>;
 }
 
 export interface SdVaultFileEntry {
@@ -531,6 +549,8 @@ export interface StartSdServerResult {
   convertedModelPath?: string;
   convertedModelField?: 'ditModelPath' | 'checkpointPath' | '';
   modelConverted?: boolean;
+  sourceDeleted?: boolean;
+  freedSourceBytes?: number;
 }
 
 export interface SdServerRuntimeStatus {
@@ -569,6 +589,8 @@ export interface ConvertSdModelResult {
   outputPath: string;
   weightType: string;
   sizeBytes?: number;
+  sourceDeleted?: boolean;
+  freedSourceBytes?: number;
   logTail?: string;
 }
 
@@ -700,6 +722,29 @@ export interface KoraOnDevicePlugin {
     deletedBytes: number;
   }>;
   listSdVaultFiles(): Promise<{ files: SdVaultFileEntry[] }>;
+  importFileToVault(options: {
+    sourcePath: string;
+    targetVault: 'llm_vault' | 'sd_vault';
+    sdCategory?: SdVaultCategory;
+  }): Promise<{
+    ok: boolean;
+    path: string;
+    name: string;
+    sizeBytes: number;
+    copied: boolean;
+    inVault: boolean;
+  }>;
+  inspectVaultStorage(options?: {
+    referencedPaths?: string[];
+  }): Promise<VaultStorageInspectionResult>;
+  cleanupVaultJunk(options: {
+    paths: string[];
+  }): Promise<{
+    ok: boolean;
+    deletedCount: number;
+    freedBytes: number;
+    freedMB: number;
+  }>;
   deleteLocalModelFile(options: {
     filePath?: string;
     fileName?: string;

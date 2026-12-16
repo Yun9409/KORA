@@ -16,12 +16,12 @@ import {
   Edit3,
   Eye,
   EyeOff,
-  FolderOpen,
   Globe,
   GripVertical,
   HardDrive,
   Image as ImageIcon,
   Images,
+  Layers,
   Loader2,
   MessageSquare,
   Monitor,
@@ -55,6 +55,7 @@ import type {
   GeneratedImageItem,
   KvCacheQuantType,
   LocalModel,
+  LoraMetadataEntry,
   LtmSettings,
   SavedComfyWorkflow,
   SdModelConfig,
@@ -93,10 +94,11 @@ import {
   cleanupUnusedSdVaultFiles,
   collectSdModelVaultPaths,
   findLatestGalleryImageForModel,
+  getLoraMetadata,
   getSelectedSdModelConfig,
   isExcludedImageModelPath,
+  loadLoraMetadataMap,
   normalizeModelMatchKey,
-  pickSdFilesWithVaultFallback,
   resolveSdStudioSettings,
   stripModelFileExtension,
   syncSdModelsRegistry,
@@ -117,7 +119,6 @@ import {
   getInstalledMmprojModels,
   getRequestedLiteRtContextSize,
   isDraftEligibleGgufModel,
-  isImageDiffusionGgufFile,
   isMmprojModelFile,
   reloadLocalLlmWithLifecycle,
   subscribeLlamaRuntimeInfo,
@@ -366,13 +367,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     Record<string, string[]>
   >({});
   const [reloadingLocal, setReloadingLocal] = useState(false);
-  const [pickingDraft, setPickingDraft] = useState(false);
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [extraArgsOpen, setExtraArgsOpen] = useState<boolean>(() =>
     Boolean((settings.llamaExtraArgs || '').trim())
   );
-  const draftWebInputRef = useRef<HTMLInputElement | null>(null);
   const [apiNotice, setApiNotice] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [loaderNotice, setLoaderNotice] = useState<string | null>(null);
@@ -409,7 +408,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [sdLoraInput, setSdLoraInput] = useState('');
   const [sdLoraFilePath, setSdLoraFilePath] = useState('');
   const [sdLoraWeight, setSdLoraWeight] = useState('1.0');
-  const [sdPickingLora, setSdPickingLora] = useState(false);
+  const [sdLoraMetaMap, setSdLoraMetaMap] = useState<Record<string, LoraMetadataEntry>>(() =>
+    loadLoraMetadataMap()
+  );
   const comfyWfFileRef = useRef<HTMLInputElement | null>(null);
   const componentUpdatePollRef = useRef<number | null>(null);
   const apkInstallPollRef = useRef<number | null>(null);
@@ -565,15 +566,18 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       setLlamaInfo(info);
     });
     const onEngineChanged = () => refreshNativeStatus();
+    const onLoraMetaChanged = () => setSdLoraMetaMap(loadLoraMetadataMap());
     window.addEventListener('kora:engine-unloaded', onEngineChanged);
     window.addEventListener('kora:litert-runtime-updated', onEngineChanged);
     window.addEventListener('kora:llama-runtime-updated', onEngineChanged);
+    window.addEventListener('kora:lora-metadata-updated', onLoraMetaChanged);
     return () => {
       unsubLiteRt();
       unsubLlama();
       window.removeEventListener('kora:engine-unloaded', onEngineChanged);
       window.removeEventListener('kora:litert-runtime-updated', onEngineChanged);
       window.removeEventListener('kora:llama-runtime-updated', onEngineChanged);
+      window.removeEventListener('kora:lora-metadata-updated', onLoraMetaChanged);
     };
   }, [isNative]);
 
@@ -956,118 +960,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     } finally {
       setReloadingLocal(false);
     }
-  };
-
-  const suggestDraftHubQuery = (mainFileName?: string): string => {
-    const lower = (mainFileName || '').toLowerCase();
-    if (lower.includes('qwen3') || lower.includes('qwen-3')) return 'qwen3 0.6b gguf';
-    if (lower.includes('qwen2.5') || lower.includes('qwen-2.5')) return 'qwen2.5 0.5b gguf';
-    if (lower.includes('gemma-3') || lower.includes('gemma3')) return 'gemma 3 1b gguf';
-    if (lower.includes('gemma-2') || lower.includes('gemma2')) return 'gemma 2 2b gguf';
-    if (lower.includes('llama-3') || lower.includes('llama3')) return 'llama 3.2 1b gguf';
-    return '';
-  };
-
-  const registerAndConnectDraftFile = (
-    fileName: string,
-    filePath: string,
-    sizeBytes: number
-  ) => {
-    const lower = fileName.toLowerCase();
-    if (!lower.endsWith('.gguf')) {
-      setDraftError('RONA 드래프트 모델은 .gguf 파일만 등록할 수 있습니다.');
-      return;
-    }
-    if (isMmprojModelFile(fileName)) {
-      setDraftError('비전 프로젝터(mmproj) 파일은 드래프트 모델로 등록할 수 없습니다.');
-      return;
-    }
-    if (isImageDiffusionGgufFile(fileName) || isExcludedImageModelPath(filePath)) {
-      setDraftError('이미지 생성·인코더 GGUF 파일은 드래프트 모델로 등록할 수 없습니다.');
-      return;
-    }
-    if (
-      activeLocalModel?.filePath &&
-      filePath.trim().toLowerCase() === activeLocalModel.filePath.trim().toLowerCase()
-    ) {
-      setDraftError('현재 활성 메인 모델과 동일한 파일은 드래프트 모델로 연결할 수 없습니다.');
-      return;
-    }
-
-    const normPath = filePath.trim().toLowerCase();
-    const alreadyExists = models.some(
-      (m) => (m.filePath || '').trim().toLowerCase() === normPath
-    );
-    if (!alreadyExists) {
-      const upper = fileName.toUpperCase();
-      const quant = upper.includes('Q4_K')
-        ? 'Q4_K_M'
-        : upper.includes('Q5_K')
-          ? 'Q5_K_M'
-          : upper.includes('Q4_0')
-            ? 'Q4_0'
-            : upper.includes('IQ4')
-              ? 'IQ4_XS'
-              : upper.includes('Q8')
-                ? 'Q8_0'
-                : 'Q4_K_M';
-      onAddModel({
-        id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: fileName.replace(/\.gguf$/i, ''),
-        fileName,
-        filePath,
-        category: 'llm',
-        format: 'GGUF',
-        engine: 'llama.cpp',
-        baseArch: 'LLM',
-        quantization: quant,
-        sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024))),
-        addedAt: new Date().toISOString().slice(0, 10),
-        source: 'local',
-      });
-    }
-
-    onUpdateSettings({ llamaDraftModelPath: filePath });
-    setDraftError(null);
-    setDraftNotice(
-      `RONA 드래프트 모델(-md) 연결됨: ${fileName} (비공개 보관함 rona_vault/llm_models/ 격리)`
-    );
-  };
-
-  const handlePickDraftModelFile = async () => {
-    setDraftError(null);
-    setDraftNotice(null);
-    if (!isNative) {
-      draftWebInputRef.current?.click();
-      return;
-    }
-    setPickingDraft(true);
-    try {
-      const picked = await KoraOnDevice.pickModelFile({
-        strictModelExt: true,
-        ggufOnly: true,
-      });
-      if (!picked?.name || !picked?.path) return;
-      registerAndConnectDraftFile(picked.name, picked.path, picked.sizeBytes || 0);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '드래프트 모델 선택 실패';
-      if (!msg.includes('취소')) {
-        setDraftError(msg);
-      }
-    } finally {
-      setPickingDraft(false);
-    }
-  };
-
-  const handleDraftWebFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    registerAndConnectDraftFile(
-      file.name,
-      `rona_vault/llm_models/${file.name}`,
-      file.size
-    );
   };
 
   const handleResetSamplingDefaults = () => {
@@ -3563,29 +3455,16 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             type="button"
                             onClick={() =>
                               onOpenModelHub({
-                                tab: 'civitai',
-                                mode: 'image',
-                                civitaiType: 'Checkpoint',
-                                hfFilter: 'sd_dit',
+                                tab: 'manage',
+                                manageCategory: 'image',
                               })
                             }
                             className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline flex items-center gap-1"
                           >
-                            <Download className="w-3 h-3" />
-                            모델 허브에서 찾기 / 다운로드
+                            <Layers className="w-3 h-3" />
+                            모델 허브 · 모델 관리 열기
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSdPickerAdd(true);
-                            setSdPickerOpen(true);
-                          }}
-                          className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1"
-                        >
-                          <Plus className="w-3 h-3" />
-                          모델 추가
-                        </button>
                       </div>
                     </div>
                     <div className="flex items-center gap-2.5">
@@ -3710,16 +3589,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             type="button"
                             onClick={() =>
                               onOpenModelHub({
-                                tab: 'civitai',
-                                mode: 'lora',
-                                civitaiType: 'LORA',
-                                hfFilter: 'sd_dit',
+                                tab: 'manage',
+                                manageCategory: 'lora',
                               })
                             }
                             className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1"
                           >
-                            <Download className="w-3 h-3" />
-                            허브에서 찾기
+                            <Layers className="w-3 h-3" />
+                            모델 허브
                           </button>
                         )}
                         <button
@@ -3728,12 +3605,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0"
                         >
                           <Plus className="w-3 h-3 text-[#3B9EFF]" />
-                          LoRA 추가
+                          + 추가
                         </button>
                       </div>
                     </div>
                     {sdLoraOpen && (
-                      <div className="space-y-1.5 pt-0.5">
+                      <div className="space-y-2 pt-0.5">
                         <div className="flex items-center gap-1.5">
                           <input
                             type="text"
@@ -3742,7 +3619,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                               setSdLoraInput(e.target.value);
                               setSdLoraFilePath(e.target.value);
                             }}
-                            placeholder="LoRA 파일명 또는 경로"
+                            placeholder="직접 입력 (선택) 또는 아래 보관함 LoRA 선택"
                             className={`${numInputClass} flex-1 min-w-0`}
                           />
                           <input
@@ -3765,69 +3642,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             aria-label="새 LoRA 강도"
                             className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
                           />
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            disabled={sdPickingLora}
-                            onClick={async () => {
-                              if (sdPickingLora) return;
-                              setSdPickingLora(true);
-                              try {
-                                const pickedList = await pickSdFilesWithVaultFallback('loras');
-                                if (!pickedList.length) return;
-                                const parsedW = Number(sdLoraWeight);
-                                const defaultWeight = Number.isFinite(parsedW) ? parsedW : 1;
-                                const existing = [...(settings.activeLoras || [])];
-                                const nextLoras = [...existing];
-                                pickedList.forEach((picked, index) => {
-                                  const strippedName = stripModelFileExtension(picked.name);
-                                  const existingIdx = nextLoras.findIndex(
-                                    (item) =>
-                                      (item.filePath && item.filePath === picked.path) ||
-                                      item.name === strippedName
-                                  );
-                                  if (existingIdx >= 0) {
-                                    nextLoras[existingIdx] = {
-                                      ...nextLoras[existingIdx],
-                                      name: strippedName,
-                                      filePath: picked.path,
-                                      enabled: true,
-                                    };
-                                  } else {
-                                    nextLoras.push({
-                                      id: `sd-lora-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 5)}`,
-                                      name: strippedName,
-                                      filePath: picked.path,
-                                      weight: defaultWeight,
-                                      enabled: true,
-                                    });
-                                  }
-                                });
-                                onUpdateSettings({ activeLoras: nextLoras });
-                                syncSdModelsRegistry(sdStudio.models, nextLoras);
-                                setSdLoraInput('');
-                                setSdLoraFilePath('');
-                                setSdLoraWeight('1.0');
-                              } catch (err) {
-                                setImageApiError(
-                                  err instanceof Error
-                                    ? err.message
-                                    : 'LoRA 파일을 비공개 보관함에 복사하지 못했습니다.'
-                                );
-                              } finally {
-                                setSdPickingLora(false);
-                              }
-                            }}
-                            className="kora-btn-glass w-full h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
-                          >
-                            {sdPickingLora ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
-                            ) : (
-                              <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                            )}
-                            {sdPickingLora ? '복사 중…' : '파일 선택 (다중)'}
-                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -3848,28 +3662,74 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                               setSdLoraFilePath('');
                               setSdLoraWeight('1.0');
                             }}
-                            className="kora-btn-primary w-full h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+                            className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                           >
                             <Plus className="w-3.5 h-3.5" />
                             추가
                           </button>
                         </div>
-                        {onOpenModelHub && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenModelHub({
-                                tab: 'civitai',
-                                mode: 'lora',
-                                civitaiType: 'LORA',
-                                hfFilter: 'sd_dit',
-                              })
-                            }
-                            className="w-full h-8 px-3 rounded-xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center justify-center gap-1.5"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            모델 허브에서 LoRA 찾기 / 다운로드
-                          </button>
+                        {sdVaultFiles.some((f) => f.category === 'loras' && f.path) && (
+                          <div className="space-y-1 max-h-40 overflow-y-auto">
+                            {sdVaultFiles
+                              .filter((f) => f.category === 'loras' && f.path)
+                              .map((vf) => {
+                                const fallbackName = stripModelFileExtension(vf.name);
+                                const vfMeta = getLoraMetadata(
+                                  { name: fallbackName, filePath: vf.path, fileName: vf.name },
+                                  sdLoraMetaMap
+                                );
+                                const displayName = vfMeta?.displayName || fallbackName;
+                                return (
+                                  <button
+                                    key={vf.path}
+                                    type="button"
+                                    onClick={() => {
+                                      const parsedW = Number(sdLoraWeight);
+                                      const recW =
+                                        typeof vfMeta?.recommendedStrength === 'number' &&
+                                        Number.isFinite(vfMeta.recommendedStrength) &&
+                                        (sdLoraWeight.trim() === '' ||
+                                          sdLoraWeight.trim() === '1' ||
+                                          sdLoraWeight.trim() === '1.0')
+                                          ? vfMeta.recommendedStrength
+                                          : Number.isFinite(parsedW)
+                                            ? parsedW
+                                            : 1;
+                                      const exists = (settings.activeLoras || []).some(
+                                        (l) =>
+                                          (l.filePath || '').trim().toLowerCase() ===
+                                          vf.path.trim().toLowerCase()
+                                      );
+                                      if (exists) return;
+                                      const nextLoras = [
+                                        ...(settings.activeLoras || []),
+                                        {
+                                          id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                                          name: displayName,
+                                          filePath: vf.path,
+                                          weight: recW,
+                                          enabled: true,
+                                        },
+                                      ];
+                                      onUpdateSettings({ activeLoras: nextLoras });
+                                      syncSdModelsRegistry(sdStudio.models, nextLoras);
+                                    }}
+                                    className="w-full text-left kora-glass-tile rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 hover:border-[#3B9EFF]/60"
+                                  >
+                                    <div className="min-w-0 space-y-0.5">
+                                      <p className="text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
+                                        + {displayName}
+                                      </p>
+                                      {vfMeta?.baseModel && (
+                                        <span className="inline-block px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[9.5px] font-semibold">
+                                          {vfMeta.baseModel}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                          </div>
                         )}
                       </div>
                     )}
@@ -3879,6 +3739,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           const isEnabled = lora.enabled !== false;
                           const isDragging = sdQuickLoraDrag.draggingIndex === idx;
                           const dropPos = sdQuickLoraDrag.getDropIndicatorPosition(idx);
+                          const loraMeta = getLoraMetadata(lora, sdLoraMetaMap);
+                          const displayName = loraMeta?.displayName || lora.name;
                           return (
                             <div key={lora.id} className="space-y-1">
                               {dropPos === 'top' && (
@@ -3911,7 +3773,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                   type="button"
                                   role="switch"
                                   aria-checked={isEnabled}
-                                  aria-label={`${lora.name} ${isEnabled ? '끄기' : '켜기'}`}
+                                  aria-label={`${displayName} ${isEnabled ? '끄기' : '켜기'}`}
                                   onClick={() => {
                                     const nextLoras = [...(settings.activeLoras || [])];
                                     nextLoras[idx] = { ...lora, enabled: !isEnabled };
@@ -3928,9 +3790,16 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                     }`}
                                   />
                                 </button>
-                                <span className="flex-1 min-w-0 text-xs font-mono truncate text-slate-800 dark:text-slate-100">
-                                  {lora.name}
-                                </span>
+                                <div className="flex-1 min-w-0">
+                                  <span className="block text-xs font-mono truncate text-slate-800 dark:text-slate-100">
+                                    {displayName}
+                                  </span>
+                                  {loraMeta?.baseModel && (
+                                    <span className="inline-block px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[9.5px] font-semibold">
+                                      {loraMeta.baseModel}
+                                    </span>
+                                  )}
+                                </div>
                                 <span
                                   className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
                                     isEnabled
@@ -3954,7 +3823,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                     onUpdateSettings({ activeLoras: nextLoras });
                                     syncSdModelsRegistry(sdStudio.models, nextLoras);
                                   }}
-                                  ariaLabel={`${lora.name} 가중치`}
+                                  ariaLabel={`${displayName} 가중치`}
                                   className="kora-input w-16 h-7 px-1.5 rounded-lg text-[11px] font-mono text-right text-slate-900 dark:text-white"
                                 />
                                 <button
@@ -3965,14 +3834,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                     );
                                     onUpdateSettings({ activeLoras: nextLoras });
                                     syncSdModelsRegistry(sdStudio.models, nextLoras);
-                                    void cleanupUnusedSdVaultFiles(
-                                      [lora.filePath || lora.name],
-                                      sdStudio.models,
-                                      nextLoras
-                                    );
                                   }}
                                   className="text-slate-400 hover:text-rose-500 p-1"
-                                  aria-label={`${lora.name} 제거`}
+                                  aria-label={`${displayName} 목록에서 제거`}
+                                  title="목록에서 제거 (보관함 원본 유지)"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -5760,38 +5625,22 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     )}
                 </select>
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     disabled={!onOpenModelHub}
-                    title="모델 허브에서 찾기"
-                    aria-label="모델 허브에서 찾기"
+                    title="모델 허브 · 모델 관리 열기"
+                    aria-label="모델 허브 · 모델 관리 열기"
                     onClick={() =>
                       onOpenModelHub?.({
-                        tab: 'huggingface',
-                        mode: 'draft',
-                        hfFilter: 'gguf',
-                        hfSort: 'downloads',
-                        query: suggestDraftHubQuery(activeLocalModel?.fileName),
-                        draftForMainModel: activeLocalModel?.fileName || '',
+                        tab: 'manage',
+                        manageCategory: 'llm',
                       })
                     }
                     className="kora-btn-glass h-9 px-2 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
                   >
-                    <CloudDownload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-                    <span>모델 허브</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={pickingDraft}
-                    title="모델 직접 등록 (rona_vault/llm_models/ 비공개 격리)"
-                    aria-label="모델 직접 등록"
-                    onClick={() => void handlePickDraftModelFile()}
-                    className="kora-btn-glass h-9 px-2 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
-                  >
-                    <Upload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-                    <span>{pickingDraft ? '격리 중…' : '모델 등록'}</span>
+                    <Layers className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                    <span>모델 허브 · 모델 관리 열기</span>
                   </button>
 
                   <button
@@ -5808,14 +5657,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     <span>해제</span>
                   </button>
                 </div>
-
-                <input
-                  ref={draftWebInputRef}
-                  type="file"
-                  accept=".gguf"
-                  onChange={handleDraftWebFileSelected}
-                  className="hidden"
-                />
 
                 {activeDraftSameAsMain && (
                   <p className="text-[11px] text-amber-600 dark:text-amber-300">
@@ -7449,6 +7290,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           model={sdEditingModel}
           isNew={sdEditingIsNew}
           sharedPaths={sdStudio.sharedPaths}
+          vaultFiles={sdVaultFiles}
+          onVaultFilesUpdated={() => {
+            if (isNativeAndroidApp()) {
+              void KoraOnDevice.listSdVaultFiles()
+                .then((res) => {
+                  if (res) setSdVaultFiles(Array.isArray(res.files) ? res.files : []);
+                })
+                .catch(() => undefined);
+            }
+          }}
+          onOpenModelHub={onOpenModelHub}
           onClose={() => setSdEditingModel(null)}
           onSave={(updated) => {
             const prevModel = sdStudio.models.find((m) => m.id === updated.id);

@@ -1,0 +1,1885 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  Edit3,
+  FileWarning,
+  FolderInput,
+  HardDrive,
+  Layers,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type {
+  ActiveLoraItem,
+  EngineSettings,
+  LocalModel,
+  LoraMetadataEntry,
+  SdModelConfig,
+} from '../types/studio';
+import { useOverlayBackHandler } from '../utils/backNavigation';
+import { formatHubBytesLabel } from '../utils/modelHubAndComfy';
+import {
+  isNativeAndroidApp,
+  KoraOnDevice,
+  type OnDeviceEngineStatus,
+  type SdVaultFileEntry,
+  type VaultStorageInspectionResult,
+} from '../utils/nativeBridge';
+import {
+  isImageDiffusionGgufFile,
+  isMmprojModelFile,
+  unloadAllLocalLlm,
+} from '../utils/onDeviceLifecycle';
+import {
+  autoPairFamilyEncodersAndVae,
+  collectSdModelVaultPaths,
+  createSdModelConfig,
+  deleteLoraMetadata,
+  deleteVaultAssetDisplayName,
+  extractLoraBaseModelFromSafetensorsMetadata,
+  extractLoraTriggersFromSafetensorsMetadata,
+  getLoraMetadata,
+  getVaultAssetDisplayName,
+  getVaultIsolationStatus,
+  isDitModelCandidate,
+  isExcludedImageModelPath,
+  loadLoraMetadataMap,
+  loadVaultAssetDisplayNames,
+  normalizeModelMatchKey,
+  pickSdFilesWithVaultFallback,
+  pickSdFileWithVaultFallback,
+  resolveSdStudioSettings,
+  saveLoraMetadata,
+  setVaultAssetDisplayName,
+  stripModelFileExtension,
+  syncSdModelsRegistry,
+  type SdCandidateFile,
+} from '../utils/sdStudioHelpers';
+
+export type ModelManageCategory =
+  | 'all'
+  | 'llm'
+  | 'mmproj'
+  | 'image'
+  | 'lora'
+  | 'vae'
+  | 'encoder';
+
+interface ModelHubManageTabProps {
+  settings: EngineSettings;
+  models: LocalModel[];
+  onAddModel: (model: LocalModel) => void;
+  onUpdateModel?: (model: LocalModel) => void;
+  onDeleteModel?: (id: string) => void;
+  onUpdateSettings: (patch: Partial<EngineSettings>) => void;
+  initialCategory?: ModelManageCategory;
+  onOpenChat?: () => void;
+  onOpenSdStudio?: () => void;
+}
+
+interface UnifiedManageItem {
+  key: string;
+  category: Exclude<ModelManageCategory, 'all'>;
+  displayName: string;
+  fileName: string;
+  filePath: string;
+  sizeBytes: number;
+  isolation: 'rona_vault' | 'kora_vault' | 'external' | 'api';
+  subtitle: string;
+  baseModel?: string;
+  isRunning?: boolean;
+  isActive?: boolean;
+  localModel?: LocalModel;
+  sdModel?: SdModelConfig;
+  loraRef?: {
+    name: string;
+    filePath: string;
+    fileName: string;
+  };
+}
+
+const LORA_BASE_MODEL_PRESETS = [
+  'Illustrious',
+  'NoobAI',
+  'Pony',
+  'SDXL 1.0',
+  'Flux.1 D',
+  'Anima',
+  'SD 1.5',
+] as const;
+
+const CATEGORY_TABS: Array<{ id: ModelManageCategory; label: string }> = [
+  { id: 'all', label: '전체' },
+  { id: 'llm', label: '언어모델(LLM/LiteRT)' },
+  { id: 'mmproj', label: '비전(mmproj)' },
+  { id: 'image', label: '이미지 모델(Checkpoint/DiT)' },
+  { id: 'lora', label: 'LoRA' },
+  { id: 'vae', label: 'VAE' },
+  { id: 'encoder', label: '인코더' },
+];
+
+function inferLocalQuantFromName(name: string): LocalModel['quantization'] {
+  const upper = name.toUpperCase();
+  if (upper.includes('Q4_K')) return 'Q4_K_M';
+  if (upper.includes('Q5_K')) return 'Q5_K_M';
+  if (upper.includes('Q4_0')) return 'Q4_0';
+  if (upper.includes('IQ4')) return 'IQ4_XS';
+  if (upper.includes('Q8')) return 'Q8_0';
+  if (upper.includes('FP16')) return 'FP16';
+  if (upper.includes('BF16')) return 'BF16';
+  return 'INT4';
+}
+
+export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
+  settings,
+  models,
+  onAddModel,
+  onUpdateModel,
+  onDeleteModel,
+  onUpdateSettings,
+  initialCategory = 'all',
+  onOpenChat,
+  onOpenSdStudio,
+}) => {
+  const isNative = isNativeAndroidApp();
+  const [categoryFilter, setCategoryFilter] = useState<ModelManageCategory>(initialCategory);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
+  const [vaultFiles, setVaultFiles] = useState<SdVaultFileEntry[]>([]);
+  const [storageInfo, setStorageInfo] = useState<VaultStorageInspectionResult | null>(null);
+  const [loraMetaMap, setLoraMetaMap] = useState<Record<string, LoraMetadataEntry>>(() =>
+    loadLoraMetadataMap()
+  );
+  const [assetNameMap, setAssetNameMap] = useState<Record<string, string>>(() =>
+    loadVaultAssetDisplayNames()
+  );
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [registerModalOpen, setRegisterModalOpen] = useState(false);
+  const [pendingWebRole, setPendingWebRole] = useState<'llm' | 'mmproj' | null>(null);
+  const webLlmInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [renameTarget, setRenameTarget] = useState<UnifiedManageItem | null>(null);
+  const [renameNameInput, setRenameNameInput] = useState('');
+  const [renameBaseModelInput, setRenameBaseModelInput] = useState('');
+
+  const [deleteTarget, setDeleteTarget] = useState<UnifiedManageItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
+  const [cleaningJunk, setCleaningJunk] = useState(false);
+
+  useOverlayBackHandler(registerModalOpen, () => setRegisterModalOpen(false));
+  useOverlayBackHandler(Boolean(renameTarget), () => setRenameTarget(null));
+  useOverlayBackHandler(Boolean(deleteTarget), () => {
+    if (!deleting) setDeleteTarget(null);
+  });
+  useOverlayBackHandler(cleanupModalOpen, () => {
+    if (!cleaningJunk) setCleanupModalOpen(false);
+  });
+
+  useEffect(() => {
+    setCategoryFilter(initialCategory);
+  }, [initialCategory]);
+
+  const sdStudio = useMemo(
+    () => resolveSdStudioSettings(settings.sdStudio),
+    [settings.sdStudio]
+  );
+
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const collectAllReferencedPaths = useCallback((): string[] => {
+    const cur = settingsRef.current;
+    const curStudio = resolveSdStudioSettings(cur.sdStudio);
+    const out = new Set<string>();
+    for (const m of modelsRef.current) {
+      if (m.filePath?.trim()) out.add(m.filePath.trim());
+    }
+    if (cur.llamaDraftModelPath?.trim()) out.add(cur.llamaDraftModelPath.trim());
+    if (cur.mlKitGenAi?.customFeatureModels) {
+      for (const slot of Object.values(cur.mlKitGenAi.customFeatureModels)) {
+        if (slot?.path?.trim()) out.add(slot.path.trim());
+      }
+    }
+    for (const sm of curStudio.models) {
+      for (const p of collectSdModelVaultPaths(sm)) {
+        out.add(p);
+      }
+      for (const pl of sm.pinnedLoras || []) {
+        if (pl.filePath?.trim()) out.add(pl.filePath.trim());
+      }
+    }
+    for (const al of cur.activeLoras || []) {
+      if (al.filePath?.trim()) out.add(al.filePath.trim());
+    }
+    for (const ws of Object.values(curStudio.sdPerModelSettings || {})) {
+      for (const l of ws?.loras || []) {
+        if (l.filePath?.trim()) out.add(l.filePath.trim());
+      }
+    }
+    return Array.from(out);
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    setLoraMetaMap(loadLoraMetadataMap());
+    setAssetNameMap(loadVaultAssetDisplayNames());
+    if (!isNative) return;
+    setRefreshing(true);
+    try {
+      const [statusRes, sdVaultRes, storageRes] = await Promise.all([
+        KoraOnDevice.getEngineStatus({ light: true }).catch(() => null),
+        KoraOnDevice.listSdVaultFiles().catch(() => ({ files: [] as SdVaultFileEntry[] })),
+        KoraOnDevice.inspectVaultStorage({
+          referencedPaths: collectAllReferencedPaths(),
+        }).catch(() => null),
+      ]);
+      if (statusRes) setEngineStatus(statusRes);
+      if (sdVaultRes?.files) setVaultFiles(sdVaultRes.files);
+      if (storageRes) setStorageInfo(storageRes);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [collectAllReferencedPaths, isNative]);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll, models.length, sdStudio.models.length]);
+
+  useEffect(() => {
+    const onMeta = () => setLoraMetaMap(loadLoraMetadataMap());
+    const onAssetNames = () => setAssetNameMap(loadVaultAssetDisplayNames());
+    const onVaultOrEngine = () => {
+      void refreshAll();
+    };
+    window.addEventListener('kora:lora-metadata-updated', onMeta);
+    window.addEventListener('kora:vault-asset-names-updated', onAssetNames);
+    window.addEventListener('kora:sd-vault-updated', onVaultOrEngine);
+    window.addEventListener('kora:engine-unloaded', onVaultOrEngine);
+    window.addEventListener('kora:llama-runtime-updated', onVaultOrEngine);
+    window.addEventListener('kora:litert-runtime-updated', onVaultOrEngine);
+    return () => {
+      window.removeEventListener('kora:lora-metadata-updated', onMeta);
+      window.removeEventListener('kora:vault-asset-names-updated', onAssetNames);
+      window.removeEventListener('kora:sd-vault-updated', onVaultOrEngine);
+      window.removeEventListener('kora:engine-unloaded', onVaultOrEngine);
+      window.removeEventListener('kora:llama-runtime-updated', onVaultOrEngine);
+      window.removeEventListener('kora:litert-runtime-updated', onVaultOrEngine);
+    };
+  }, [refreshAll]);
+
+  const diskBytesByPath = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const vf of vaultFiles) {
+      if (vf.path) map.set(vf.path.trim().toLowerCase(), vf.sizeBytes || 0);
+    }
+    for (const lf of storageInfo?.llmFiles || []) {
+      if (lf.path) map.set(lf.path.trim().toLowerCase(), lf.sizeBytes || 0);
+    }
+    return map;
+  }, [storageInfo?.llmFiles, vaultFiles]);
+
+  const unifiedItems = useMemo<UnifiedManageItem[]>(() => {
+    const out: UnifiedManageItem[] = [];
+
+    // 1 & 2. LLM / mmproj models
+    for (const m of models) {
+      if (!m.filePath || isExcludedImageModelPath(m.filePath)) continue;
+      const lower = (m.fileName || '').toLowerCase();
+      if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) continue;
+      if (lower.endsWith('.gguf') && !isMmprojModelFile(lower) && isImageDiffusionGgufFile(lower)) {
+        continue;
+      }
+      const isMmproj = m.category === 'encoder' || isMmprojModelFile(lower);
+      const normPath = m.filePath.trim().toLowerCase();
+      const diskBytes = diskBytesByPath.get(normPath) ?? Math.max(1, m.sizeMB || 1) * 1024 * 1024;
+      const isRunning = Boolean(
+        (engineStatus?.llamaRunning &&
+          (engineStatus.llamaLoadedPath === m.filePath ||
+            engineStatus.llamaLoadedMmprojPath === m.filePath)) ||
+          (engineStatus?.liteRtLoaded && engineStatus.liteRtLoadedPath === m.filePath)
+      );
+      const isActive = Boolean(
+        (!isMmproj && settings.activeLocalModelId === m.id) ||
+          (isMmproj && settings.llamaMmprojModelId === m.id) ||
+          (settings.llamaDraftModelPath &&
+            settings.llamaDraftModelPath.trim().toLowerCase() === normPath)
+      );
+      out.push({
+        key: `local:${m.id}`,
+        category: isMmproj ? 'mmproj' : 'llm',
+        displayName: m.name || m.fileName,
+        fileName: m.fileName,
+        filePath: m.filePath,
+        sizeBytes: diskBytes,
+        isolation: getVaultIsolationStatus(m.filePath),
+        subtitle: `${m.format} · ${m.quantization}`,
+        isRunning,
+        isActive,
+        localModel: m,
+      });
+    }
+
+    // 3. Image Models (Checkpoint / DiT / API)
+    for (const sm of sdStudio.models) {
+      const primaryPath = (
+        sm.diffusionModelPath ||
+        sm.checkpointPath ||
+        sm.apiEndpoint ||
+        ''
+      ).trim();
+      const fileName = primaryPath ? primaryPath.split(/[\\/]/).pop() || sm.name : sm.name;
+      const diskBytes =
+        sm.kind === 'api'
+          ? 0
+          : diskBytesByPath.get(primaryPath.toLowerCase()) ??
+            vaultFiles.find(
+              (vf) =>
+                vf.category === 'checkpoints' &&
+                primaryPath &&
+                vf.name.toLowerCase() === fileName.toLowerCase()
+            )?.sizeBytes ??
+            0;
+      const isActive = sdStudio.selectedModelId === sm.id;
+      const isRunning = Boolean(
+        isActive && engineStatus?.sdRunning
+      );
+      out.push({
+        key: `sd:${sm.id}`,
+        category: 'image',
+        displayName: sm.name,
+        fileName,
+        filePath: primaryPath,
+        sizeBytes: diskBytes,
+        isolation: sm.kind === 'api' ? 'api' : getVaultIsolationStatus(primaryPath),
+        subtitle:
+          sm.kind === 'api'
+            ? '원격 API'
+            : `${sm.kind === 'dit' ? 'DiT' : 'Checkpoint'}${
+                sm.weightType && sm.weightType !== 'default' ? ` · ${sm.weightType}` : ''
+              }`,
+        isRunning,
+        isActive,
+        sdModel: sm,
+      });
+    }
+
+    // 4. LoRA (vaultFiles + activeLoras + pinnedLoras + per-model loras, deduplicated)
+    const seenLoraKeys = new Set<string>();
+    const addLoraCandidate = (
+      rawName: string,
+      rawPath: string,
+      sizeBytes: number
+    ) => {
+      const cleanPath = (rawPath || '').trim();
+      const fileName = (cleanPath || rawName).split(/[\\/]/).pop() || rawName;
+      const dedupKey =
+        normalizeModelMatchKey(cleanPath || fileName) ||
+        (cleanPath || fileName).toLowerCase();
+      if (!dedupKey || seenLoraKeys.has(dedupKey)) return;
+      seenLoraKeys.add(dedupKey);
+      const fallbackDisplay = stripModelFileExtension(rawName || fileName);
+      const meta = getLoraMetadata(
+        { name: fallbackDisplay, filePath: cleanPath, fileName },
+        loraMetaMap
+      );
+      const displayName = meta?.displayName || fallbackDisplay;
+      const isActiveInLana = (settings.activeLoras || []).some(
+        (l) =>
+          (l.filePath && cleanPath && l.filePath.trim().toLowerCase() === cleanPath.toLowerCase()) ||
+          normalizeModelMatchKey(l.name) === normalizeModelMatchKey(fallbackDisplay)
+      );
+      out.push({
+        key: `lora:${dedupKey}`,
+        category: 'lora',
+        displayName,
+        fileName,
+        filePath: cleanPath,
+        sizeBytes,
+        isolation: cleanPath ? getVaultIsolationStatus(cleanPath) : 'external',
+        subtitle:
+          meta?.triggerWords && meta.triggerWords.length > 0
+            ? `트리거 ${meta.triggerWords.length}개`
+            : 'LoRA',
+        baseModel: meta?.baseModel,
+        isActive: isActiveInLana,
+        loraRef: {
+          name: displayName,
+          filePath: cleanPath,
+          fileName,
+        },
+      });
+    };
+
+    for (const vf of vaultFiles) {
+      if (vf.category === 'loras') {
+        addLoraCandidate(stripModelFileExtension(vf.name), vf.path, vf.sizeBytes || 0);
+      }
+    }
+    for (const al of settings.activeLoras || []) {
+      const path = (al.filePath || '').trim();
+      const size = path ? diskBytesByPath.get(path.toLowerCase()) ?? 0 : 0;
+      addLoraCandidate(al.name, path, size);
+    }
+    for (const sm of sdStudio.models) {
+      for (const pl of sm.pinnedLoras || []) {
+        const path = (pl.filePath || '').trim();
+        const size = path ? diskBytesByPath.get(path.toLowerCase()) ?? 0 : 0;
+        addLoraCandidate(pl.name, path, size);
+      }
+    }
+    for (const ws of Object.values(sdStudio.sdPerModelSettings || {})) {
+      for (const l of ws?.loras || []) {
+        const path = (l.filePath || '').trim();
+        const size = path ? diskBytesByPath.get(path.toLowerCase()) ?? 0 : 0;
+        addLoraCandidate(l.name, path, size);
+      }
+    }
+
+    // 5 & 6. VAE and Encoders from vaultFiles
+    for (const vf of vaultFiles) {
+      if (vf.category !== 'vae' && vf.category !== 'encoders') continue;
+      const fallback = stripModelFileExtension(vf.name);
+      const displayName = getVaultAssetDisplayName(vf.path, fallback, assetNameMap);
+      out.push({
+        key: `${vf.category}:${vf.path}`,
+        category: vf.category === 'vae' ? 'vae' : 'encoder',
+        displayName,
+        fileName: vf.name,
+        filePath: vf.path,
+        sizeBytes: vf.sizeBytes || 0,
+        isolation: getVaultIsolationStatus(vf.path),
+        subtitle: vf.category === 'vae' ? 'VAE' : '텍스트/비전 인코더',
+      });
+    }
+
+    return out;
+  }, [
+    assetNameMap,
+    diskBytesByPath,
+    engineStatus,
+    loraMetaMap,
+    models,
+    sdStudio.models,
+    sdStudio.sdPerModelSettings,
+    sdStudio.selectedModelId,
+    settings.activeLocalModelId,
+    settings.activeLoras,
+    settings.llamaDraftModelPath,
+    settings.llamaMmprojModelId,
+    vaultFiles,
+  ]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<ModelManageCategory, number> = {
+      all: unifiedItems.length,
+      llm: 0,
+      mmproj: 0,
+      image: 0,
+      lora: 0,
+      vae: 0,
+      encoder: 0,
+    };
+    for (const item of unifiedItems) {
+      counts[item.category] += 1;
+    }
+    return counts;
+  }, [unifiedItems]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return unifiedItems.filter((item) => {
+      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
+      if (!q) return true;
+      return `${item.displayName} ${item.fileName} ${item.baseModel || ''} ${item.subtitle}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [categoryFilter, searchQuery, unifiedItems]);
+
+  const totalUsedBytes = useMemo(() => {
+    if (storageInfo && storageInfo.totalVaultBytes > 0) {
+      return storageInfo.totalVaultBytes;
+    }
+    return unifiedItems.reduce((acc, item) => acc + (item.sizeBytes || 0), 0);
+  }, [storageInfo, unifiedItems]);
+
+  const registerLocalLlmOrMmproj = useCallback(
+    (
+      fileName: string,
+      filePath: string,
+      sizeBytes: number,
+      forceRole?: 'llm' | 'mmproj'
+    ): boolean => {
+      if (isExcludedImageModelPath(filePath)) return false;
+      const lower = fileName.toLowerCase();
+      if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) return false;
+      const normPath = filePath.trim().toLowerCase();
+      const existing = modelsRef.current.find((m) => {
+        const mp = (m.filePath || '').trim().toLowerCase();
+        return (normPath && mp === normPath) || m.fileName.trim().toLowerCase() === lower;
+      });
+      if (existing) return false;
+
+      const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
+      const isTflite = lower.endsWith('.tflite');
+      const isOnnx = lower.endsWith('.onnx');
+      const isMmproj =
+        forceRole === 'mmproj' ||
+        isMmprojModelFile(fileName) ||
+        isTflite ||
+        isOnnx ||
+        lower.includes('embedding');
+      const format: LocalModel['format'] = isLiteRt
+        ? 'LITERT'
+        : isTflite
+          ? 'TFLITE'
+          : isOnnx
+            ? 'ONNX'
+            : 'GGUF';
+      const newId = `hub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      onAddModel({
+        id: newId,
+        name: fileName.replace(/\.(gguf|litertlm|task|tflite|onnx)$/i, ''),
+        fileName,
+        filePath,
+        category: isMmproj ? 'encoder' : 'llm',
+        format,
+        engine: isLiteRt || isTflite ? 'litert' : isOnnx ? 'external' : 'llama.cpp',
+        baseArch: 'LLM',
+        quantization: inferLocalQuantFromName(fileName),
+        sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024))),
+        addedAt: new Date().toISOString().slice(0, 10),
+        source: 'local',
+      });
+      if (isMmproj && !settingsRef.current.llamaMmprojModelId) {
+        onUpdateSettings({ llamaMmprojModelId: newId });
+      }
+      return true;
+    },
+    [onAddModel, onUpdateSettings]
+  );
+
+  const handleRegisterByCategory = async (
+    target: 'llm' | 'mmproj' | 'image' | 'lora' | 'vae' | 'encoder'
+  ) => {
+    setError(null);
+    setNotice(null);
+    setRegisterModalOpen(false);
+
+    if (target === 'llm' || target === 'mmproj') {
+      if (!isNative) {
+        setPendingWebRole(target);
+        webLlmInputRef.current?.click();
+        return;
+      }
+      setBusyKey(`register:${target}`);
+      try {
+        const picked = await KoraOnDevice.pickModelFile(
+          target === 'mmproj' ? { strictModelExt: true, ggufOnly: true } : { strictModelExt: true }
+        );
+        if (!picked?.name || !picked?.path) return;
+        const lower = picked.name.toLowerCase();
+        if (isExcludedImageModelPath(picked.path) || !/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) {
+          setError('지원하지 않는 모델 형식입니다 (.gguf, .litertlm, .task, .tflite, .onnx).');
+          return;
+        }
+        const added = registerLocalLlmOrMmproj(
+          picked.name,
+          picked.path,
+          picked.sizeBytes || 0,
+          target
+        );
+        setNotice(
+          added
+            ? `${picked.name} 등록 완료 (비공개 보관함 rona_vault/llm_models/ 격리 저장)`
+            : `${picked.name} 파일은 이미 등록되어 있습니다.`
+        );
+        await refreshAll();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg && !/취소|cancel/i.test(msg)) setError(msg);
+      } finally {
+        setBusyKey(null);
+      }
+      return;
+    }
+
+    if (target === 'lora') {
+      setBusyKey('register:lora');
+      try {
+        const pickedList = await pickSdFilesWithVaultFallback('loras');
+        if (pickedList.length === 0) return;
+        let count = 0;
+        for (const picked of pickedList) {
+          const pathTrim = (picked.path || picked.name).trim();
+          const displayName = stripModelFileExtension(picked.name || pathTrim);
+          if (!pathTrim && !displayName) continue;
+          const triggers =
+            picked.extractedTriggers && picked.extractedTriggers.length > 0
+              ? picked.extractedTriggers
+              : extractLoraTriggersFromSafetensorsMetadata(picked.safetensorsMetadataJson);
+          const baseModel =
+            picked.extractedBaseModel ||
+            extractLoraBaseModelFromSafetensorsMetadata(
+              picked.safetensorsMetadataJson,
+              picked.name
+            );
+          saveLoraMetadata(
+            { name: displayName, filePath: pathTrim, fileName: picked.name },
+            {
+              triggerWords: triggers,
+              ...(baseModel ? { baseModel } : {}),
+              displayName,
+            },
+            { overwriteExisting: false }
+          );
+          count++;
+        }
+        window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+        await refreshAll();
+        setCategoryFilter('lora');
+        setNotice(
+          `LoRA ${count}개를 비공개 보관함(rona_vault/sd_models/loras/)에 등록했습니다. 라나(SD Studio)의 [+ 추가]에서 바로 선택할 수 있습니다.`
+        );
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'LoRA 파일 가져오기에 실패했습니다.');
+      } finally {
+        setBusyKey(null);
+      }
+      return;
+    }
+
+    if (target === 'image') {
+      setBusyKey('register:image');
+      try {
+        const picked = await pickSdFileWithVaultFallback('checkpoints');
+        if (!picked) return;
+        const cleanName = stripModelFileExtension(picked.name || picked.path);
+        const isDit = isDitModelCandidate({
+          name: picked.name,
+          diffusionModelPath: picked.path,
+        });
+        const curStudio = resolveSdStudioSettings(settingsRef.current.sdStudio);
+        const candidates: SdCandidateFile[] = [
+          ...vaultFiles.map((vf) => ({ path: vf.path, name: vf.name, category: vf.category })),
+          { path: picked.path, name: picked.name, category: 'checkpoints' },
+        ];
+        const baseInput: Partial<SdModelConfig> & { name: string } = {
+          name: cleanName,
+          kind: isDit ? 'dit' : 'checkpoint',
+          diffusionModelPath: isDit ? picked.path : undefined,
+          checkpointPath: !isDit ? picked.path : undefined,
+          weightType: isDit ? 'q4_0' : 'default',
+          downloaded: true,
+        };
+        const paired = autoPairFamilyEncodersAndVae(baseInput, candidates, {
+          replaceExisting: false,
+          existingModels: curStudio.models,
+        });
+        const existingIdx = curStudio.models.findIndex((m) => {
+          const norm = picked.path.trim().toLowerCase();
+          return (
+            (m.checkpointPath || '').trim().toLowerCase() === norm ||
+            (m.diffusionModelPath || '').trim().toLowerCase() === norm
+          );
+        });
+        const created = createSdModelConfig({
+          ...paired,
+          id: existingIdx >= 0 ? curStudio.models[existingIdx].id : undefined,
+          name: cleanName,
+          kind: isDit ? 'dit' : 'checkpoint',
+        });
+        const nextModels =
+          existingIdx >= 0
+            ? curStudio.models.map((m, i) => (i === existingIdx ? created : m))
+            : [created, ...curStudio.models];
+        const shouldAutoSelect = !curStudio.selectedModelId;
+        onUpdateSettings({
+          ...(shouldAutoSelect ? { sdModelName: picked.path } : {}),
+          sdStudio: {
+            ...curStudio,
+            models: nextModels,
+            selectedModelId: shouldAutoSelect ? created.id : curStudio.selectedModelId,
+          },
+        });
+        syncSdModelsRegistry(nextModels, settingsRef.current.activeLoras || []);
+        window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+        await refreshAll();
+        setCategoryFilter('image');
+        setNotice(`이미지 모델 "${created.name}" 등록 완료 (비공개 보관함 격리 저장)`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '이미지 모델 가져오기에 실패했습니다.');
+      } finally {
+        setBusyKey(null);
+      }
+      return;
+    }
+
+    // VAE or Encoder
+    const vaultCat = target === 'vae' ? 'vae' : 'encoders';
+    setBusyKey(`register:${target}`);
+    try {
+      const picked = await pickSdFileWithVaultFallback(vaultCat);
+      if (!picked) return;
+      const curStudio = resolveSdStudioSettings(settingsRef.current.sdStudio);
+      const candidates: SdCandidateFile[] = [
+        ...vaultFiles.map((vf) => ({ path: vf.path, name: vf.name, category: vf.category })),
+        { path: picked.path, name: picked.name, category: vaultCat },
+      ];
+      const nextModels = curStudio.models.map((m) => {
+        if (m.kind === 'api') return m;
+        const paired = autoPairFamilyEncodersAndVae(m, candidates, {
+          replaceExisting: false,
+          existingModels: curStudio.models,
+        });
+        return createSdModelConfig({
+          ...m,
+          ...paired,
+          id: m.id,
+          name: m.name,
+        });
+      });
+      onUpdateSettings({
+        sdStudio: {
+          ...curStudio,
+          models: nextModels,
+        },
+      });
+      syncSdModelsRegistry(nextModels, settingsRef.current.activeLoras || []);
+      window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+      await refreshAll();
+      setCategoryFilter(target);
+      setNotice(
+        `${target === 'vae' ? 'VAE' : '인코더'} "${picked.name}" 등록 완료 (비공개 보관함 rona_vault/sd_models/${vaultCat}/ 격리 저장)`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '보관함 파일 가져오기에 실패했습니다.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleWebLlmSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const role = pendingWebRole || 'llm';
+    e.target.value = '';
+    setPendingWebRole(null);
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) {
+      setError('지원하지 않는 모델 형식입니다 (.gguf, .litertlm, .task, .tflite, .onnx).');
+      return;
+    }
+    const vaultPath = `rona_vault/llm_models/${file.name}`;
+    const added = registerLocalLlmOrMmproj(file.name, vaultPath, file.size, role);
+    setNotice(
+      added
+        ? `${file.name} 등록 완료 (실제 파일 격리 복사는 Android APK에서 실행됩니다)`
+        : `${file.name}은 이미 등록되어 있습니다.`
+    );
+  };
+
+  const handleIsolateToVault = async (item: UnifiedManageItem) => {
+    if (!isNative || !item.filePath || item.isolation !== 'external') return;
+    setBusyKey(`isolate:${item.key}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const isLlmSide = item.category === 'llm' || item.category === 'mmproj';
+      const sdCategory =
+        item.category === 'lora'
+          ? 'loras'
+          : item.category === 'vae'
+            ? 'vae'
+            : item.category === 'encoder'
+              ? 'encoders'
+              : 'checkpoints';
+      const res = await KoraOnDevice.importFileToVault({
+        sourcePath: item.filePath,
+        targetVault: isLlmSide ? 'llm_vault' : 'sd_vault',
+        sdCategory: isLlmSide ? undefined : sdCategory,
+      });
+      if (!res?.ok || !res.path) return;
+      const oldLower = item.filePath.trim().toLowerCase();
+
+      if (item.localModel && onUpdateModel) {
+        onUpdateModel({
+          ...item.localModel,
+          filePath: res.path,
+          fileName: res.name || item.localModel.fileName,
+          sizeMB: Math.max(1, Math.round((res.sizeBytes || 0) / (1024 * 1024))),
+        });
+        if (
+          settings.llamaDraftModelPath &&
+          settings.llamaDraftModelPath.trim().toLowerCase() === oldLower
+        ) {
+          onUpdateSettings({ llamaDraftModelPath: res.path });
+        }
+      } else if (item.sdModel) {
+        const curStudio = resolveSdStudioSettings(settingsRef.current.sdStudio);
+        const nextModels = curStudio.models.map((m) => {
+          if (m.id !== item.sdModel!.id) return m;
+          return {
+            ...m,
+            checkpointPath:
+              (m.checkpointPath || '').trim().toLowerCase() === oldLower ? res.path : m.checkpointPath,
+            diffusionModelPath:
+              (m.diffusionModelPath || '').trim().toLowerCase() === oldLower
+                ? res.path
+                : m.diffusionModelPath,
+          };
+        });
+        onUpdateSettings({
+          ...(curStudio.selectedModelId === item.sdModel.id ? { sdModelName: res.path } : {}),
+          sdStudio: { ...curStudio, models: nextModels },
+        });
+        syncSdModelsRegistry(nextModels, settingsRef.current.activeLoras || []);
+      } else if (item.category === 'lora') {
+        const cur = settingsRef.current;
+        const curStudio = resolveSdStudioSettings(cur.sdStudio);
+        const existingMeta = getLoraMetadata(
+          { name: item.displayName, filePath: item.filePath, fileName: item.fileName },
+          loraMetaMap
+        );
+        saveLoraMetadata(
+          { name: item.displayName, filePath: res.path, fileName: res.name },
+          {
+            triggerWords: existingMeta?.triggerWords || [],
+            recommendedStrength: existingMeta?.recommendedStrength,
+            baseModel: existingMeta?.baseModel,
+            displayName: existingMeta?.displayName || item.displayName,
+            notes: existingMeta?.notes,
+            sourceUrl: existingMeta?.sourceUrl,
+          },
+          { overwriteExisting: true }
+        );
+        const updateLoraPath = (list: ActiveLoraItem[]) =>
+          list.map((l) =>
+            (l.filePath || '').trim().toLowerCase() === oldLower
+              ? { ...l, filePath: res.path }
+              : l
+          );
+        const nextActive = updateLoraPath(cur.activeLoras || []);
+        const nextModels = curStudio.models.map((m) =>
+          m.pinnedLoras ? { ...m, pinnedLoras: updateLoraPath(m.pinnedLoras) } : m
+        );
+        const nextPerModel = { ...(curStudio.sdPerModelSettings || {}) };
+        for (const [k, ws] of Object.entries(nextPerModel)) {
+          if (ws?.loras) {
+            nextPerModel[k] = { ...ws, loras: updateLoraPath(ws.loras) };
+          }
+        }
+        onUpdateSettings({
+          activeLoras: nextActive,
+          sdStudio: { ...curStudio, models: nextModels, sdPerModelSettings: nextPerModel },
+        });
+        syncSdModelsRegistry(nextModels, nextActive);
+      }
+      window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+      await refreshAll();
+      setNotice(`"${item.displayName}" 파일을 RONA 비공개 보관함으로 격리 복사했습니다.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '보관함 격리 복사에 실패했습니다.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const openRenameModal = (item: UnifiedManageItem) => {
+    setRenameTarget(item);
+    setRenameNameInput(item.displayName);
+    setRenameBaseModelInput(item.baseModel || '');
+  };
+
+  const handleConfirmRename = () => {
+    if (!renameTarget) return;
+    const trimmedName = renameNameInput.trim();
+    if (!trimmedName) {
+      setError('표시 이름을 입력해 주세요.');
+      return;
+    }
+
+    if (renameTarget.localModel) {
+      if (onUpdateModel) {
+        onUpdateModel({
+          ...renameTarget.localModel,
+          name: trimmedName,
+        });
+      }
+    } else if (renameTarget.sdModel) {
+      const curStudio = resolveSdStudioSettings(settingsRef.current.sdStudio);
+      const nextModels = curStudio.models.map((m) =>
+        m.id === renameTarget.sdModel!.id ? { ...m, name: trimmedName } : m
+      );
+      onUpdateSettings({
+        sdStudio: { ...curStudio, models: nextModels },
+      });
+      syncSdModelsRegistry(nextModels, settingsRef.current.activeLoras || []);
+    } else if (renameTarget.category === 'lora') {
+      const cleanBase = renameBaseModelInput.trim();
+      const targetPath = (renameTarget.filePath || '').trim();
+      const targetPathLower = targetPath.toLowerCase();
+      const oldNameKey = normalizeModelMatchKey(renameTarget.displayName);
+      const existingMeta = getLoraMetadata(
+        {
+          name: renameTarget.displayName,
+          filePath: targetPath,
+          fileName: renameTarget.fileName,
+        },
+        loraMetaMap
+      );
+      saveLoraMetadata(
+        {
+          name: trimmedName,
+          filePath: targetPath,
+          fileName: renameTarget.fileName,
+        },
+        {
+          triggerWords: existingMeta?.triggerWords || [],
+          recommendedStrength: existingMeta?.recommendedStrength,
+          baseModel: cleanBase,
+          displayName: trimmedName,
+          notes: existingMeta?.notes,
+          sourceUrl: existingMeta?.sourceUrl,
+        },
+        { overwriteExisting: true }
+      );
+
+      const matchesLora = (l: ActiveLoraItem): boolean => {
+        if (targetPathLower && (l.filePath || '').trim().toLowerCase() === targetPathLower) {
+          return true;
+        }
+        return Boolean(oldNameKey && normalizeModelMatchKey(l.name) === oldNameKey);
+      };
+      const cur = settingsRef.current;
+      const curStudio = resolveSdStudioSettings(cur.sdStudio);
+      const nextActive = (cur.activeLoras || []).map((l) =>
+        matchesLora(l) ? { ...l, name: trimmedName } : l
+      );
+      const nextModels = curStudio.models.map((m) =>
+        m.pinnedLoras
+          ? {
+              ...m,
+              pinnedLoras: m.pinnedLoras.map((l) =>
+                matchesLora(l) ? { ...l, name: trimmedName } : l
+              ),
+            }
+          : m
+      );
+      const nextPerModel = { ...(curStudio.sdPerModelSettings || {}) };
+      for (const [k, ws] of Object.entries(nextPerModel)) {
+        if (ws?.loras) {
+          nextPerModel[k] = {
+            ...ws,
+            loras: ws.loras.map((l) => (matchesLora(l) ? { ...l, name: trimmedName } : l)),
+          };
+        }
+      }
+      onUpdateSettings({
+        activeLoras: nextActive,
+        sdStudio: { ...curStudio, models: nextModels, sdPerModelSettings: nextPerModel },
+      });
+      syncSdModelsRegistry(nextModels, nextActive);
+      setLoraMetaMap(loadLoraMetadataMap());
+    } else if (renameTarget.category === 'vae' || renameTarget.category === 'encoder') {
+      setVaultAssetDisplayName(renameTarget.filePath, trimmedName);
+      setAssetNameMap(loadVaultAssetDisplayNames());
+    }
+
+    setNotice(`"${trimmedName}"(으)로 표시 이름을 변경했습니다.`);
+    setRenameTarget(null);
+  };
+
+  const handleConfirmHardDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setError(null);
+    setNotice(null);
+    const target = deleteTarget;
+
+    try {
+      const cur = settingsRef.current;
+      const curStudio = resolveSdStudioSettings(cur.sdStudio);
+
+      if (target.localModel) {
+        const lm = target.localModel;
+        if (isNative) {
+          if (target.isRunning) {
+            await unloadAllLocalLlm().catch(() => undefined);
+          }
+          if (lm.filePath) {
+            const delRes = await KoraOnDevice.deleteLocalModelFile({
+              filePath: lm.filePath,
+              fileName: lm.fileName,
+            });
+            if (!delRes.deleted) {
+              setError('실제 디스크 파일 삭제에 실패했습니다. Android 파일 접근 권한을 확인해 주세요.');
+              return;
+            }
+          }
+        }
+        const normPath = (lm.filePath || '').trim().toLowerCase();
+        const patch: Partial<EngineSettings> = {};
+        if (cur.activeLocalModelId === lm.id) {
+          patch.activeLocalModelId = '';
+          if (
+            cur.activeLlmRuntime === 'llama_native' ||
+            cur.activeLlmRuntime === 'litert_native'
+          ) {
+            patch.activeLlmRuntime = 'api';
+          }
+        }
+        if (cur.llamaMmprojModelId === lm.id) patch.llamaMmprojModelId = '';
+        if (normPath && (cur.llamaDraftModelPath || '').trim().toLowerCase() === normPath) {
+          patch.llamaDraftModelPath = '';
+        }
+        if (cur.llmModelName === lm.fileName || cur.llmModelName === lm.name) {
+          patch.llmModelName = '';
+        }
+        if (normPath && cur.mlKitGenAi?.customFeatureModels) {
+          const nextCustom = { ...cur.mlKitGenAi.customFeatureModels };
+          let touched = false;
+          for (const [fid, slot] of Object.entries(nextCustom)) {
+            if (slot?.path?.trim().toLowerCase() === normPath) {
+              delete nextCustom[fid as keyof typeof nextCustom];
+              touched = true;
+            }
+          }
+          if (touched) {
+            patch.mlKitGenAi = { ...cur.mlKitGenAi, customFeatureModels: nextCustom };
+          }
+        }
+        if (Object.keys(patch).length > 0) onUpdateSettings(patch);
+        onDeleteModel?.(lm.id);
+        setNotice(`"${target.displayName}" 모델과 디스크 파일을 완전히 삭제했습니다.`);
+      } else if (target.sdModel) {
+        const sm = target.sdModel;
+        if (isNative) {
+          await KoraOnDevice.stopSdServer().catch(() => undefined);
+        }
+        const remainingModels = curStudio.models.filter((m) => m.id !== sm.id);
+        const stillUsed = new Set<string>();
+        for (const rm of remainingModels) {
+          for (const p of collectSdModelVaultPaths(rm)) {
+            stillUsed.add(p.trim().toLowerCase());
+          }
+        }
+        const primaryCandidatePaths = [
+          sm.checkpointPath,
+          sm.diffusionModelPath,
+          sm.highNoiseDiffusionModelPath,
+          sm.uncondDiffusionModelPath,
+        ]
+          .map((p) => (p || '').trim())
+          .filter((p) => p && !stillUsed.has(p.toLowerCase()));
+
+        if (isNative && sm.kind !== 'api') {
+          for (const fp of primaryCandidatePaths) {
+            await KoraOnDevice.deleteSdVaultFile({ filePath: fp }).catch(() => undefined);
+          }
+        }
+
+        const clearedSelection = curStudio.selectedModelId === sm.id;
+        const nextPerModel = { ...(curStudio.sdPerModelSettings || {}) };
+        delete nextPerModel[sm.id];
+        onUpdateSettings({
+          ...(clearedSelection ? { sdModelName: '' } : {}),
+          sdStudio: {
+            ...curStudio,
+            models: remainingModels,
+            selectedModelId: clearedSelection ? '' : curStudio.selectedModelId,
+            sdPerModelSettings: nextPerModel,
+          },
+        });
+        syncSdModelsRegistry(remainingModels, cur.activeLoras || []);
+        window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+        setNotice(`"${target.displayName}" 이미지 모델과 디스크 파일을 완전히 삭제했습니다.`);
+      } else if (target.category === 'lora') {
+        if (isNative) {
+          await KoraOnDevice.stopSdServer().catch(() => undefined);
+          if (target.filePath) {
+            await KoraOnDevice.deleteSdVaultFile({ filePath: target.filePath }).catch(
+              () => undefined
+            );
+          }
+        }
+        const targetPathLower = (target.filePath || '').trim().toLowerCase();
+        const targetNameKey = normalizeModelMatchKey(target.displayName);
+        const targetFileKey = normalizeModelMatchKey(target.fileName);
+        const isSameLora = (l: ActiveLoraItem): boolean => {
+          const lp = (l.filePath || '').trim().toLowerCase();
+          if (targetPathLower && lp && lp === targetPathLower) return true;
+          const lk = normalizeModelMatchKey(l.name);
+          return Boolean(
+            lk && ((targetNameKey && lk === targetNameKey) || (targetFileKey && lk === targetFileKey))
+          );
+        };
+        const nextActive = (cur.activeLoras || []).filter((l) => !isSameLora(l));
+        const nextModels = curStudio.models.map((m) =>
+          m.pinnedLoras
+            ? { ...m, pinnedLoras: m.pinnedLoras.filter((l) => !isSameLora(l)) }
+            : m
+        );
+        const nextPerModel = { ...(curStudio.sdPerModelSettings || {}) };
+        for (const [k, ws] of Object.entries(nextPerModel)) {
+          if (ws?.loras) {
+            nextPerModel[k] = { ...ws, loras: ws.loras.filter((l) => !isSameLora(l)) };
+          }
+        }
+        onUpdateSettings({
+          activeLoras: nextActive,
+          sdStudio: { ...curStudio, models: nextModels, sdPerModelSettings: nextPerModel },
+        });
+        deleteLoraMetadata({
+          name: target.displayName,
+          filePath: target.filePath,
+          fileName: target.fileName,
+        });
+        syncSdModelsRegistry(nextModels, nextActive);
+        window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+        setNotice(`"${target.displayName}" LoRA 파일과 메타데이터를 완전히 삭제했습니다.`);
+      } else if (target.category === 'vae' || target.category === 'encoder') {
+        if (isNative) {
+          await KoraOnDevice.stopSdServer().catch(() => undefined);
+          if (target.filePath) {
+            await KoraOnDevice.deleteSdVaultFile({ filePath: target.filePath }).catch(
+              () => undefined
+            );
+          }
+        }
+        const targetLower = target.filePath.trim().toLowerCase();
+        const clearIfMatch = (val?: string) =>
+          val && val.trim().toLowerCase() === targetLower ? undefined : val;
+        const nextModels = curStudio.models.map((m) => ({
+          ...m,
+          vaePath: clearIfMatch(m.vaePath),
+          taePath: clearIfMatch(m.taePath),
+          clipLPath: clearIfMatch(m.clipLPath),
+          clipGPath: clearIfMatch(m.clipGPath),
+          t5xxlPath: clearIfMatch(m.t5xxlPath),
+          llmPath: clearIfMatch(m.llmPath),
+          llmVisionPath: clearIfMatch(m.llmVisionPath),
+          clipVisionPath: clearIfMatch(m.clipVisionPath),
+          tokenizerPath: clearIfMatch(m.tokenizerPath),
+        }));
+        onUpdateSettings({ sdStudio: { ...curStudio, models: nextModels } });
+        deleteVaultAssetDisplayName(target.filePath);
+        syncSdModelsRegistry(nextModels, cur.activeLoras || []);
+        window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+        setNotice(`"${target.displayName}" 파일과 연결 정보를 완전히 삭제했습니다.`);
+      }
+
+      await refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '완전 삭제 처리 중 오류가 발생했습니다.');
+    } finally {
+      setDeleting(false);
+      setDeleteTarget(null);
+    }
+  };
+
+  const handleConfirmCleanupJunk = async () => {
+    if (!isNative || !storageInfo || storageInfo.junkFiles.length === 0 || cleaningJunk) return;
+    setCleaningJunk(true);
+    setError(null);
+    try {
+      const res = await KoraOnDevice.cleanupVaultJunk({
+        paths: storageInfo.junkFiles.map((j) => j.path),
+      });
+      setCleanupModalOpen(false);
+      await refreshAll();
+      setNotice(
+        `불필요한 파일 ${res.deletedCount}개 정리 완료 (${
+          res.freedMB > 0 ? `${res.freedMB} MB 확보` : formatHubBytesLabel(res.freedBytes)
+        }).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '임시/원본 파일 정리에 실패했습니다.');
+    } finally {
+      setCleaningJunk(false);
+    }
+  };
+
+  const junkReasonLabel = (reason: 'temp_part' | 'unconverted_original' | 'orphan'): string => {
+    if (reason === 'unconverted_original') return '양자화 완료 후 잔여 원본';
+    if (reason === 'temp_part') return '미완료 임시(.part/.tmp) 파일';
+    return '목록 미참조 고아 파일';
+  };
+
+  const categoryBadgeLabel = (cat: UnifiedManageItem['category']): string => {
+    switch (cat) {
+      case 'llm':
+        return 'LLM';
+      case 'mmproj':
+        return 'mmproj';
+      case 'image':
+        return '이미지';
+      case 'lora':
+        return 'LoRA';
+      case 'vae':
+        return 'VAE';
+      case 'encoder':
+        return '인코더';
+    }
+  };
+
+  return (
+    <div className="space-y-3.5">
+      <input
+        ref={webLlmInputRef}
+        type="file"
+        accept=".gguf,.litertlm,.task,.tflite,.onnx"
+        className="hidden"
+        onChange={handleWebLlmSelected}
+      />
+
+      {/* Top Storage Summary & Primary Registration Bar */}
+      <div className="kora-surface rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <HardDrive className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                RONA 통합 모델 보관함
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-semibold bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]">
+                사용 중 {formatHubBytesLabel(totalUsedBytes)}
+              </span>
+              {engineStatus && (
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  기기 여유 {engineStatus.freeStorageGB} GB
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              직접 등록한 모델·LoRA·VAE·인코더는 모두 앱 비공개 보관함(rona_vault/)에 격리 저장되며, 여기에서 삭제하면 디스크 파일까지 완전히 삭제됩니다.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              disabled={refreshing}
+              className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              새로고침
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(busyKey)}
+              onClick={() => setRegisterModalOpen(true)}
+              className="kora-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+            >
+              {busyKey?.startsWith('register:') ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Plus className="w-3.5 h-3.5" />
+              )}
+              + 로컬 모델 / LoRA 직접 등록
+            </button>
+          </div>
+        </div>
+
+        {/* Detected Leftover Originals / Temp Files Banner */}
+        {storageInfo && storageInfo.junkFiles.length > 0 && (
+          <div className="rounded-xl bg-amber-500/12 border border-amber-500/35 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <FileWarning className="w-4 h-4 text-amber-500 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
+                  정리 가능한 잔여 원본 / 임시 파일 {storageInfo.junkFiles.length}개 감지됨 (
+                  {formatHubBytesLabel(storageInfo.junkTotalBytes)} 회수 가능)
+                </p>
+                <p className="text-[10.5px] text-amber-700/85 dark:text-amber-300/80">
+                  양자화 후 남은 원본, 중단된 .part 임시 파일 또는 미참조 파일을 안전하게 정리할 수 있습니다.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCleanupModalOpen(true)}
+              className="h-8 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-white text-[11px] font-bold whitespace-nowrap shrink-0"
+            >
+              불필요한 원본/임시 파일 정리
+            </button>
+          </div>
+        )}
+
+        {/* Search & Category Filter Pills */}
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="등록된 모델 이름, 파일명, LoRA 베이스 모델 검색..."
+              aria-label="등록된 모델 검색"
+              className="kora-input w-full h-9 pl-8 pr-3 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {CATEGORY_TABS.map((cat) => {
+              const active = categoryFilter === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat.id)}
+                  className={`min-h-[32px] px-3 rounded-xl text-[11px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                    active
+                      ? 'bg-[#3B9EFF] text-white shadow-sm'
+                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <span>{cat.label}</span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                      active ? 'bg-white/20 text-white' : 'bg-black/10 dark:bg-white/10'
+                    }`}
+                  >
+                    {categoryCounts[cat.id]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Check className="w-4 h-4 shrink-0" />
+            <span className="break-words">{notice}</span>
+          </div>
+          <button type="button" onClick={() => setNotice(null)} className="text-[11px] shrink-0">
+            닫기
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="break-words">{error}</span>
+          </div>
+          <button type="button" onClick={() => setError(null)} className="text-[11px] shrink-0">
+            닫기
+          </button>
+        </div>
+      )}
+
+      {/* Model Cards List */}
+      {filteredItems.length === 0 ? (
+        <div className="kora-surface rounded-2xl border-dashed p-8 text-center space-y-2.5">
+          <Layers className="w-8 h-8 text-[#3B9EFF] mx-auto opacity-75" />
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            표시할 모델이 없습니다
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            상단의 [+ 로컬 모델 / LoRA 직접 등록] 버튼으로 기기 파일을 가져오거나, HuggingFace · Civitai 탭에서 다운로드해 주세요.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {filteredItems.map((item) => {
+            const isIsolating = busyKey === `isolate:${item.key}`;
+            return (
+              <div
+                key={item.key}
+                className={`kora-surface rounded-2xl p-4 flex flex-col justify-between gap-3 border ${
+                  item.isRunning || item.isActive
+                    ? 'border-[#3B9EFF]/60 ring-1 ring-[#3B9EFF]/35'
+                    : 'border-slate-200/75 dark:border-white/[0.08]'
+                }`}
+              >
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF] shrink-0">
+                          {categoryBadgeLabel(item.category)}
+                        </span>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {item.displayName}
+                        </h3>
+                        {item.isRunning && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/18 text-emerald-600 dark:text-emerald-300 shrink-0">
+                            실행 중
+                          </span>
+                        )}
+                      </div>
+
+                      {/* LoRA Base Model Tag always visible right below LoRA name */}
+                      {item.category === 'lora' && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                              item.baseModel
+                                ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300 border border-violet-500/30'
+                                : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {item.baseModel || '베이스 모델 미지정'}
+                          </span>
+                          {item.isActive && (
+                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-pink-500/15 text-pink-600 dark:text-pink-300">
+                              라나 목록 연결됨
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <span className="text-xs font-mono tabular-nums text-[#3B9EFF] font-semibold shrink-0">
+                      {item.sizeBytes > 0 ? formatHubBytesLabel(item.sizeBytes) : item.isolation === 'api' ? 'API' : '용량 미상'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                    <span className="font-mono text-slate-500 dark:text-slate-400">
+                      {item.subtitle}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    {item.isolation === 'rona_vault' ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-semibold">
+                        <ShieldCheck className="w-3 h-3" />
+                        비공개 보관함 격리됨
+                      </span>
+                    ) : item.isolation === 'kora_vault' ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-sky-500/12 text-sky-700 dark:text-sky-300 font-semibold">
+                        <ShieldCheck className="w-3 h-3" />
+                        기존 보관함 (호환)
+                      </span>
+                    ) : item.isolation === 'api' ? (
+                      <span className="px-1.5 py-0.5 rounded-md bg-slate-500/12 text-slate-500 dark:text-slate-400 font-semibold">
+                        원격 엔드포인트
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold">
+                        외부 경로 (미격리)
+                      </span>
+                    )}
+                  </div>
+
+                  {item.fileName && item.fileName !== item.displayName && (
+                    <p className="text-[10.5px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                      원본 파일: {item.fileName}
+                    </p>
+                  )}
+                  {item.filePath && (
+                    <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                      {item.filePath}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-200/60 dark:border-white/[0.06]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {isNative && item.isolation === 'external' && item.filePath && (
+                      <button
+                        type="button"
+                        disabled={isIsolating}
+                        onClick={() => void handleIsolateToVault(item)}
+                        className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1 disabled:opacity-50"
+                      >
+                        {isIsolating ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <FolderInput className="w-3 h-3" />
+                        )}
+                        보관함 격리 복사
+                      </button>
+                    )}
+                    {item.category === 'llm' && onOpenChat && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (item.localModel) {
+                            const isLiteRt =
+                              item.localModel.format === 'LITERT' ||
+                              /\.(litertlm|task)$/i.test(item.localModel.fileName);
+                            onUpdateSettings({
+                              activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+                              activeLocalModelId: item.localModel.id,
+                            });
+                          }
+                          onOpenChat();
+                        }}
+                        className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] inline-flex items-center gap-1"
+                      >
+                        채팅에 사용
+                      </button>
+                    )}
+                    {item.category === 'image' && onOpenSdStudio && (
+                      <button
+                        type="button"
+                        onClick={onOpenSdStudio}
+                        className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] inline-flex items-center gap-1"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        라나 열기
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => openRenameModal(item)}
+                      className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      이름 변경
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(item)}
+                      className="h-8 px-2.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/30 text-[11px] font-semibold text-rose-600 dark:text-rose-300 inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      삭제
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Register Local Model / LoRA Category Picker Modal */}
+      {registerModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="로컬 모델 및 LoRA 직접 등록"
+          onClick={() => setRegisterModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-[#11151E] w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-white/[0.12] p-4 sm:p-5 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Upload className="w-4 h-4 text-[#3B9EFF]" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  로컬 모델 / LoRA 직접 등록
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRegisterModalOpen(false)}
+                className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-500"
+                aria-label="닫기"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              선택한 파일은 모두 앱 전용 비공개 보관함(rona_vault/)으로 안전하게 복사 격리된 뒤 등록됩니다.
+            </p>
+            <div className="grid grid-cols-1 gap-2">
+              {(
+                [
+                  {
+                    id: 'llm',
+                    title: '언어모델 (LLM / LiteRT)',
+                    desc: '.gguf, .litertlm, .task → rona_vault/llm_models/',
+                  },
+                  {
+                    id: 'mmproj',
+                    title: '비전 프로젝터 (mmproj)',
+                    desc: '비전 GGUF mmproj → rona_vault/llm_models/',
+                  },
+                  {
+                    id: 'image',
+                    title: '이미지 모델 (Checkpoint / DiT)',
+                    desc: '.safetensors, .ckpt, .gguf → rona_vault/sd_models/checkpoints/',
+                  },
+                  {
+                    id: 'lora',
+                    title: 'LoRA (다중 선택 가능)',
+                    desc: '.safetensors · 트리거·베이스 모델 자동 추출 → rona_vault/sd_models/loras/',
+                  },
+                  {
+                    id: 'vae',
+                    title: 'VAE',
+                    desc: '외부 VAE → rona_vault/sd_models/vae/',
+                  },
+                  {
+                    id: 'encoder',
+                    title: '인코더 (CLIP / T5 / LLM / Tokenizer)',
+                    desc: '텍스트·비전 인코더 → rona_vault/sd_models/encoders/',
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => void handleRegisterByCategory(opt.id)}
+                  className="kora-glass-tile text-left rounded-2xl px-3.5 py-2.5 hover:border-[#3B9EFF]/60 transition-colors space-y-0.5"
+                >
+                  <p className="text-xs font-bold text-slate-900 dark:text-white">{opt.title}</p>
+                  <p className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
+                    {opt.desc}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rename Modal (+ Base Model tag editor for LoRA) */}
+      {renameTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="모델 표시 이름 변경"
+          onClick={() => setRenameTarget(null)}
+        >
+          <div
+            className="bg-white dark:bg-[#11151E] w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-white/[0.12] p-4 sm:p-5 space-y-3.5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                {renameTarget.category === 'lora' ? 'LoRA 이름 · 베이스 모델 편집' : '모델 이름 변경'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  표시 이름 (디스크 파일 경로·모델 설정 연결은 그대로 유지됨)
+                </label>
+                <input
+                  type="text"
+                  value={renameNameInput}
+                  onChange={(e) => setRenameNameInput(e.target.value)}
+                  placeholder="예: 아로나, 프라나, Qwen3-8B"
+                  className="kora-input w-full h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none"
+                />
+              </div>
+
+              {renameTarget.category === 'lora' && (
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    베이스 모델 태그 (이름을 바꿔도 항상 유지됨)
+                  </label>
+                  <input
+                    type="text"
+                    value={renameBaseModelInput}
+                    onChange={(e) => setRenameBaseModelInput(e.target.value)}
+                    placeholder="예: Illustrious, NoobAI, Pony, SDXL 1.0, Flux.1 D"
+                    className="kora-input w-full h-9 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-white focus:outline-none"
+                  />
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {LORA_BASE_MODEL_PRESETS.map((bm) => (
+                      <button
+                        key={bm}
+                        type="button"
+                        onClick={() => setRenameBaseModelInput(bm)}
+                        className={`px-2 py-0.5 rounded-lg text-[10.5px] font-semibold border transition-colors ${
+                          renameBaseModelInput.trim().toLowerCase() === bm.toLowerCase()
+                            ? 'bg-violet-500 border-violet-500 text-white'
+                            : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {bm}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="kora-btn-glass h-9 px-3.5 rounded-xl text-xs font-semibold"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRename}
+                className="kora-btn-primary h-9 px-4 rounded-xl text-xs font-semibold"
+              >
+                저장
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Permanent Hard Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="모델 완전 삭제 확인"
+          onClick={() => {
+            if (!deleting) setDeleteTarget(null);
+          }}
+        >
+          <div
+            className="bg-white dark:bg-[#11151E] w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-rose-500/35 p-4 sm:p-5 space-y-3.5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0">
+                <Trash2 className="w-4 h-4" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  모델을 기기에서 완전히 삭제할까요?
+                </h2>
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                  {deleteTarget.displayName}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  실행 중인 엔진은 먼저 안전하게 언로드되며, 비공개 보관함의 실제 디스크 파일(
+                  {deleteTarget.sizeBytes > 0
+                    ? formatHubBytesLabel(deleteTarget.sizeBytes)
+                    : '파일'}
+                  )과 레지스트리·라나 참조까지 모두 영구 삭제되어 저장 공간이 확보됩니다.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="kora-btn-glass h-9 px-3.5 rounded-xl text-xs font-semibold disabled:opacity-50"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmHardDelete()}
+                className="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {deleting ? '삭제 중...' : '완전 삭제 (용량 확보)'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Junk / Leftover Original Cleanup Confirmation Modal */}
+      {cleanupModalOpen && storageInfo && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="불필요한 원본/임시 파일 정리"
+          onClick={() => {
+            if (!cleaningJunk) setCleanupModalOpen(false);
+          }}
+        >
+          <div
+            className="bg-white dark:bg-[#11151E] w-full sm:max-w-lg max-h-[82vh] rounded-t-3xl sm:rounded-3xl border border-amber-500/35 flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3.5 border-b border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FileWarning className="w-4 h-4 text-amber-500" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  불필요한 원본 / 임시 파일 정리
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={cleaningJunk}
+                onClick={() => setCleanupModalOpen(false)}
+                className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2">
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                총 {storageInfo.junkFiles.length}개 파일 ·{' '}
+                <span className="font-mono font-bold text-amber-600 dark:text-amber-300">
+                  {formatHubBytesLabel(storageInfo.junkTotalBytes)}
+                </span>{' '}
+                확보 가능 (정상 LoRA · VAE · 인코더는 절대 삭제되지 않습니다)
+              </p>
+              {storageInfo.junkFiles.map((jf) => (
+                <div
+                  key={jf.path}
+                  className="kora-glass-tile rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      {jf.name}
+                    </p>
+                    <p className="text-[10.5px] text-amber-600 dark:text-amber-300">
+                      {junkReasonLabel(jf.reason)}
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono text-slate-500 shrink-0">
+                    {formatHubBytesLabel(jf.sizeBytes)}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-white/[0.08] flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={cleaningJunk}
+                onClick={() => setCleanupModalOpen(false)}
+                className="kora-btn-glass h-9 px-3.5 rounded-xl text-xs font-semibold"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={cleaningJunk}
+                onClick={() => void handleConfirmCleanupJunk()}
+                className="h-9 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {cleaningJunk && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {cleaningJunk ? '정리 중...' : '모두 정리하기'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

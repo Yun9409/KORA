@@ -1,26 +1,18 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
   Check,
   Cpu,
-  Download,
-  FolderOpen,
   HardDrive,
+  Layers,
   MessageSquare,
   Play,
   RefreshCw,
-  Search,
   ShieldCheck,
   Square,
-  Trash2,
 } from 'lucide-react';
-import type {
-  EngineSettings,
-  LocalModel,
-  ModelFormat,
-  QuantType,
-} from '../types/studio';
+import type { EngineSettings, LocalModel } from '../types/studio';
 import {
   isNativeAndroidApp,
   KoraOnDevice,
@@ -34,7 +26,6 @@ import {
 } from '../utils/onDeviceLifecycle';
 import { isExcludedImageModelPath } from '../utils/sdStudioHelpers';
 import { CollapsibleBlock } from './CollapsibleBlock';
-import { ModelHubPanel } from './ModelHubPanel';
 import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
 
 interface LocalModelsViewProps {
@@ -51,19 +42,6 @@ interface LocalModelsViewProps {
 }
 
 type ModelFilterTab = 'all' | 'llm' | 'mmproj';
-
-function inferQuantFromName(name: string): QuantType {
-  const upper = name.toUpperCase();
-  if (upper.includes('Q4_K_M') || upper.includes('Q4KM')) return 'Q4_K_M';
-  if (upper.includes('Q5_K_M') || upper.includes('Q5KM')) return 'Q5_K_M';
-  if (upper.includes('Q8_0') || upper.includes('Q8')) return 'Q8_0';
-  if (upper.includes('IQ4')) return 'IQ4_XS';
-  if (upper.includes('Q4_0')) return 'Q4_0';
-  if (upper.includes('FP16')) return 'FP16';
-  if (upper.includes('BF16')) return 'BF16';
-  if (upper.includes('W4A16')) return 'W4A16';
-  return 'INT4';
-}
 
 function isMmprojName(lower: string): boolean {
   return (
@@ -109,26 +87,6 @@ function isSupportedLocalLlmFile(fileName: string): boolean {
   return true;
 }
 
-function inferCategoryFromFile(
-  fileName: string,
-  nativeCategory?: LocalModel['category']
-): 'llm' | 'encoder' {
-  const lowerName = fileName.toLowerCase();
-  if (lowerName.endsWith('.litertlm') || lowerName.endsWith('.task')) return 'llm';
-  if (lowerName.endsWith('.tflite') || lowerName.endsWith('.onnx')) return 'encoder';
-  if (isMmprojName(lowerName)) return 'encoder';
-  if (nativeCategory === 'encoder' && isMmprojName(lowerName)) return 'encoder';
-  return 'llm';
-}
-
-function inferFormatFromFile(fileName: string): ModelFormat {
-  const lower = fileName.toLowerCase();
-  if (lower.endsWith('.litertlm') || lower.endsWith('.task')) return 'LITERT';
-  if (lower.endsWith('.tflite')) return 'TFLITE';
-  if (lower.endsWith('.onnx')) return 'ONNX';
-  return 'GGUF';
-}
-
 function formatSize(sizeMB: number): string {
   if (sizeMB >= 1024) {
     return `${(sizeMB / 1024).toFixed(2)} GB`;
@@ -153,17 +111,15 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   onOpenModelHub,
   embedded = false,
 }) => {
+  void onAddModel;
+  void onDeleteModel;
+  void onOpenImageStudio;
   const isNative = isNativeAndroidApp();
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const [filterTab, setFilterTab] = useState<ModelFilterTab>('all');
-  const [scanning, setScanning] = useState(false);
-  const [picking, setPicking] = useState(false);
   const [unloading, setUnloading] = useState(false);
-  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const webFileInputRef = useRef<HTMLInputElement>(null);
 
   const validModels = useMemo(
     () =>
@@ -226,49 +182,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const registerLocalFile = (
-    fileName: string,
-    filePath: string,
-    sizeBytes: number,
-    nativeCategory?: LocalModel['category']
-  ): boolean => {
-    const lower = fileName.toLowerCase();
-    if (!isSupportedLocalLlmFile(lower)) return false;
-
-    const normPath = filePath.trim().toLowerCase();
-    const alreadyExists = models.some((m) => {
-      const mPath = (m.filePath || '').trim().toLowerCase();
-      if (normPath && mPath) {
-        return mPath === normPath;
-      }
-      return m.fileName.trim().toLowerCase() === lower;
-    });
-    if (alreadyExists) return false;
-
-    const category = inferCategoryFromFile(fileName, nativeCategory);
-    const format = inferFormatFromFile(fileName);
-    const isLiteRt = format === 'LITERT' || format === 'TFLITE';
-    const isOnnx = format === 'ONNX';
-    const cleanName = fileName.replace(/\.(gguf|litertlm|task|tflite|onnx)$/i, '');
-
-    const model: LocalModel = {
-      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name: cleanName,
-      fileName,
-      filePath,
-      category,
-      format,
-      engine: isLiteRt ? 'litert' : isOnnx ? 'external' : 'llama.cpp',
-      baseArch: 'LLM',
-      quantization: inferQuantFromName(fileName),
-      sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024))),
-      addedAt: new Date().toISOString().slice(0, 10),
-      source: 'local',
-    };
-    onAddModel(model);
-    return true;
-  };
-
   const handleToggleCategory = (model: LocalModel) => {
     if (!onUpdateModel) return;
     const isLiteRt = /\.(litertlm|task)$/i.test(model.fileName);
@@ -312,114 +225,12 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       if (res.granted) {
         setNotice('모든 파일 접근 권한이 이미 허용되어 있습니다.');
       } else {
-        setNotice('안드로이드 설정에서 권한을 허용한 뒤 돌아와서 자동 스캔을 눌러주세요.');
+        setNotice('안드로이드 설정에서 권한을 허용한 뒤 [모델 허브 · 모델 관리]에서 파일을 등록해 주세요.');
       }
       await refreshStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : '권한 요청 실패');
     }
-  };
-
-  const handleScanDevice = async () => {
-    if (!isNative) {
-      setError('기기 저장소 자동 스캔은 Android APK에서 사용할 수 있습니다.');
-      return;
-    }
-    setScanning(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await KoraOnDevice.scanLocalModels();
-      let added = 0;
-      let validFound = 0;
-      const seenScanPaths = new Set<string>();
-      const seenScanNames = new Set<string>();
-      for (const f of res.files || []) {
-        if (isExcludedImageModelPath(f.path)) continue;
-        if (!isSupportedLocalLlmFile(f.name)) continue;
-        const normPath = (f.path || '').trim().toLowerCase();
-        const normName = f.name.trim().toLowerCase();
-        if (normPath) {
-          if (seenScanPaths.has(normPath)) continue;
-          seenScanPaths.add(normPath);
-        } else {
-          if (seenScanNames.has(normName)) continue;
-          seenScanNames.add(normName);
-        }
-        validFound++;
-        if (registerLocalFile(f.name, f.path, f.sizeBytes, f.category)) {
-          added++;
-        }
-      }
-      if (validFound === 0) {
-        setNotice(
-          res.hasAllFilesAccess
-            ? '비공개 보관함(rona_vault/llm_models/) 및 기존 폴더에서 LLM 모델 파일(.gguf, .litertlm, .task)을 찾지 못했습니다. [LLM 파일 직접 선택]을 사용해 보세요.'
-            : '스캔된 LLM 파일이 없습니다. [LLM 파일 직접 선택] 또는 [모델 허브]를 사용해 주세요.'
-        );
-      } else {
-        setNotice(
-          `총 ${validFound}개 로컬 LLM 발견 · 새로 ${added}개 등록되었습니다.`
-        );
-      }
-      await refreshStatus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '기기 스캔 실패');
-    } finally {
-      setScanning(false);
-    }
-  };
-
-  const handlePickFile = async () => {
-    setError(null);
-    setNotice(null);
-    if (!isNative) {
-      webFileInputRef.current?.click();
-      return;
-    }
-    setPicking(true);
-    try {
-      const picked = await KoraOnDevice.pickModelFile();
-      const lower = picked.name.toLowerCase();
-      if (isExcludedImageModelPath(picked.path) || !isSupportedLocalLlmFile(lower)) {
-        setError(
-          `지원하지 않는 파일입니다 (${picked.name}). 로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용이며, 이미지 모델은 Lana(이미지 생성) 또는 ComfyUI/Forge에서 관리해 주세요.`
-        );
-        return;
-      }
-      const added = registerLocalFile(picked.name, picked.path, picked.sizeBytes);
-      setNotice(
-        added
-          ? `${picked.name} 등록 완료${picked.copied ? ' (비공개 보관함 rona_vault/llm_models/로 격리 저장됨)' : ' (비공개 보관함 연결됨)'}`
-          : `${picked.name} 파일은 이미 목록에 등록되어 있습니다.`
-      );
-      await refreshStatus();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '파일 선택 취소됨';
-      if (!msg.includes('취소')) {
-        setError(msg);
-      }
-    } finally {
-      setPicking(false);
-    }
-  };
-
-  const handleWebFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!isSupportedLocalLlmFile(file.name)) {
-      setError(
-        '로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용입니다. 이미지 모델은 Lana(이미지 생성) 또는 ComfyUI/Forge에서 설정해 주세요.'
-      );
-      return;
-    }
-    const added = registerLocalFile(file.name, `rona_vault/llm_models/${file.name}`, file.size);
-    setNotice(
-      added
-        ? `${file.name} 등록됨 (실제 온디바이스 추론은 Android APK에서 실행됩니다)`
-        : `${file.name}은 이미 등록되어 있습니다.`
-    );
   };
 
   const handleLoadModel = async (model: LocalModel) => {
@@ -481,76 +292,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     }
   };
 
-  const handleDeleteModel = async (model: LocalModel, deleteFileOnDisk: boolean) => {
-    setDeletingId(model.id);
-    setError(null);
-    setNotice(null);
-    try {
-      if (isModelRunning(model)) {
-        await unloadAllLocalLlm().catch(() => undefined);
-      }
-      const clearDeletedSettings = () => {
-        const patch: Partial<EngineSettings> = {};
-        if (settings.llamaMmprojModelId === model.id) {
-          patch.llamaMmprojModelId = '';
-        }
-        if (
-          model.filePath &&
-          (settings.llamaDraftModelPath || '').trim().toLowerCase() ===
-            model.filePath.trim().toLowerCase()
-        ) {
-          patch.llamaDraftModelPath = '';
-        }
-        if (settings.activeLocalModelId === model.id) {
-          patch.activeLocalModelId = '';
-          if (
-            settings.activeLlmRuntime === 'llama_native' ||
-            settings.activeLlmRuntime === 'litert_native'
-          ) {
-            patch.activeLlmRuntime = 'api';
-          }
-        }
-        if (
-          settings.llmModelName === model.fileName ||
-          settings.llmModelName === model.name
-        ) {
-          patch.llmModelName = '';
-        }
-        if (Object.keys(patch).length > 0) {
-          onUpdateSettings(patch);
-        }
-      };
-
-      if (deleteFileOnDisk && isNative) {
-        const res = await KoraOnDevice.deleteLocalModelFile({
-          filePath: model.filePath || '',
-          fileName: model.fileName,
-        });
-        if (!res.deleted && model.filePath) {
-          setError('파일 삭제에 실패했습니다. Android 파일 접근 권한을 확인해 주세요.');
-          return;
-        }
-        clearDeletedSettings();
-        onDeleteModel(model.id);
-        await refreshStatus();
-        setNotice(
-          `"${model.fileName}" 파일까지 완전히 삭제했습니다 (${
-            res.freedMB > 0 ? `${res.freedMB} MB 확보` : '저장공간 정리 완료'
-          }).`
-        );
-      } else {
-        clearDeletedSettings();
-        onDeleteModel(model.id);
-        setNotice(`"${model.name}" 항목을 목록에서 제거했습니다.`);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '모델 삭제에 실패했습니다.');
-    } finally {
-      setPendingDeleteId(null);
-      setDeletingId(null);
-    }
-  };
-
   const isModelRunning = (model: LocalModel): boolean => {
     if (!model.filePath) return false;
     if (
@@ -580,14 +321,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           : 'kora-studio-canvas flex-1 overflow-y-auto overscroll-contain'
       }
     >
-      <input
-        ref={webFileInputRef}
-        type="file"
-        accept=".gguf,.litertlm,.task"
-        className="hidden"
-        onChange={handleWebFileSelected}
-      />
-
       <div
         className={
           embedded
@@ -626,41 +359,20 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={scanning}
-              onClick={() => void handleScanDevice()}
-              className="kora-btn-primary w-full sm:w-auto min-h-[44px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
-            >
-              <Search className={`w-4 h-4 shrink-0 ${scanning ? 'animate-spin' : ''}`} />
-              {scanning ? '스캔 중...' : '기기 LLM 자동 스캔'}
-            </button>
-
-            <button
-              type="button"
-              disabled={picking}
-              onClick={() => void handlePickFile()}
-              className="kora-btn-glass w-full sm:w-auto min-h-[44px] px-4 rounded-full text-slate-800 dark:text-[#E3E3E3] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
-            >
-              <FolderOpen className="w-4 h-4 text-[var(--kora-accent-text)] shrink-0" />
-              {picking ? '선택 중...' : 'LLM 파일 직접 선택'}
-            </button>
-
+          <div className="flex flex-wrap items-center gap-2">
             {onOpenModelHub && (
               <button
                 type="button"
                 onClick={() =>
                   onOpenModelHub({
-                    tab: 'huggingface',
-                    mode: 'llm',
-                    hfFilter: 'gguf',
+                    tab: 'manage',
+                    manageCategory: 'llm',
                   })
                 }
-                className="col-span-2 sm:col-span-1 kora-btn-tonal w-full sm:w-auto min-h-[44px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-primary w-full sm:w-auto min-h-[44px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <Download className="w-4 h-4 shrink-0" />
-                모델 허브에서 찾기 / 다운로드
+                <Layers className="w-4 h-4 shrink-0" />
+                모델 허브 · 모델 관리 열기
               </button>
             )}
 
@@ -668,13 +380,16 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => void handleRequestPermission()}
-                className="col-span-2 sm:col-span-1 w-full sm:w-auto min-h-[44px] px-4 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                className="w-full sm:w-auto min-h-[44px] px-4 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 모든 파일 접근 권한
               </button>
             )}
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            모델 파일 등록·이름 변경·완전 삭제는 [모델 허브 · 모델 관리]에서 통합 관리됩니다. 여기에서는 사용할 로컬 모델을 선택할 수 있습니다.
+          </p>
 
           {notice && (
             <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
@@ -778,23 +493,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           )}
         </CollapsibleBlock>
 
-        {/* LLM-Only Model Hub (Hugging Face Search & Curated GGUF Downloads) */}
-        <CollapsibleBlock
-          className={embedded ? '!bg-[var(--kora-surface-2)] rounded-2xl' : ''}
-          title="모델 허브 (Hugging Face)"
-          subtitle="추천 GGUF · Hugging Face 검색 및 다운로드"
-          defaultOpen={false}
-        >
-          <div className="pt-2">
-            <ModelHubPanel
-              settings={settings}
-              models={validModels}
-              onAddModel={onAddModel}
-              onUpdateSettings={onUpdateSettings}
-            />
-          </div>
-        </CollapsibleBlock>
-
         {/* Registered Local Models List + Segmented Filter */}
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
@@ -853,7 +551,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 등록된 로컬 LLM 모델이 없습니다
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-                상단의 [기기 LLM 자동 스캔], [LLM 파일 직접 선택], 또는 [LLM 모델 허브]에서 .gguf / .litertlm / .task 언어 모델을 등록해 주세요.
+                [모델 허브 · 모델 관리 열기]에서 .gguf / .litertlm / .task 언어 모델을 다운로드하거나 직접 등록해 주세요.
               </p>
             </div>
           ) : (
@@ -1029,71 +727,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                           <ArrowLeftRight className="w-4 h-4" />
                         </button>
                       )}
-
-                      <button
-                        type="button"
-                        disabled={deletingId === model.id}
-                        onClick={() =>
-                          setPendingDeleteId((prev) =>
-                            prev === model.id ? null : model.id
-                          )
-                        }
-                        className="kora-btn-glass min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 disabled:opacity-45 shrink-0"
-                        aria-label="모델 삭제 옵션 열기"
-                        title="모델 파일 삭제 또는 목록에서 제거"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
                     </div>
-
-                    {pendingDeleteId === model.id && (
-                      <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] text-rose-600 dark:text-rose-300 font-medium">
-                          {isNative
-                            ? '저장된 모델 파일까지 함께 삭제할까요?'
-                            : '이 모델을 목록에서 삭제할까요?'}
-                        </span>
-                        <div className="flex items-center gap-1.5 ml-auto">
-                          {isNative ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={deletingId === model.id}
-                                onClick={() => void handleDeleteModel(model, true)}
-                                className="h-8 px-2.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
-                              >
-                                {deletingId === model.id ? '삭제 중...' : '파일까지 완전 삭제'}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deletingId === model.id}
-                                onClick={() => void handleDeleteModel(model, false)}
-                                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap disabled:opacity-50"
-                              >
-                                목록에서만 제거
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={deletingId === model.id}
-                              onClick={() => void handleDeleteModel(model, false)}
-                              className="h-8 px-2.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
-                            >
-                              삭제 확인
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={deletingId === model.id}
-                            onClick={() => setPendingDeleteId(null)}
-                            className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-300 whitespace-nowrap"
-                          >
-                            취소
-                          </button>
-                        </div>
-                      </div>
-                    )}
                   </div>
                 );
               })}

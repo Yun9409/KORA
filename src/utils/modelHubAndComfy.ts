@@ -81,6 +81,7 @@ export interface HubDownloadItem {
   civitaiVersionId?: number;
   civitaiType?: string;
   civitaiBaseModel?: string;
+  baseModel?: string;
   thumbnailUrl?: string;
   trainedWords?: string[];
   modelDescriptionSummary?: string;
@@ -162,8 +163,9 @@ export const CIVITAI_PERIOD_OPTIONS: ReadonlyArray<{
 ];
 
 export interface ModelHubLaunchContext {
-  tab: 'huggingface' | 'civitai';
+  tab: 'huggingface' | 'civitai' | 'manage';
   mode?: 'all' | 'llm' | 'image' | 'lora' | 'vae' | 'encoder' | 'draft';
+  manageCategory?: 'all' | 'llm' | 'mmproj' | 'image' | 'lora' | 'vae' | 'encoder';
   draftForMainModel?: string;
   hfFilter?: HuggingFaceSearchFilter;
   hfSort?: HuggingFaceSortOption;

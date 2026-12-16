@@ -30,11 +30,11 @@ import type {
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { useLongPressReorder } from '../utils/useLongPressReorder';
 import { isNativeAndroidApp, KoraOnDevice, type SdVaultCategory, type SdVaultFileEntry } from '../utils/nativeBridge';
+import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
 import {
   createSdModelConfig,
   dedupeSdTags,
   detectSdModelFamily,
-  extractLoraTriggersFromSafetensorsMetadata,
   getLoraMetadata,
   getMissingRequiredSdComponents,
   getSdFamilyComponentSlots,
@@ -43,8 +43,8 @@ import {
   isSdModelConvertibleToGguf,
   loadLoraMetadataMap,
   normalizeLoraTriggerWords,
+  normalizeModelMatchKey,
   normalizeSdWeightType,
-  pickSdFilesWithVaultFallback,
   pickSdFileWithVaultFallback,
   saveLoraMetadata,
   SD_CHECKPOINT_ARCH_OPTIONS,
@@ -71,6 +71,7 @@ interface SdModelConfigModalProps {
   existingModels?: SdModelConfig[];
   vaultFiles?: SdVaultFileEntry[];
   onVaultFilesUpdated?: () => void;
+  onOpenModelHub?: (ctx: ModelHubLaunchContext) => void;
   onClose: () => void;
   onSave: (updated: SdModelConfig) => void;
   onDelete?: (id: string) => void;
@@ -125,13 +126,13 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   existingModels,
   vaultFiles,
   onVaultFilesUpdated,
+  onOpenModelHub,
   onClose,
   onSave,
   onDelete,
 }) => {
   void sharedPaths;
   void existingModels;
-  void vaultFiles;
   useOverlayBackHandler(open, onClose);
 
   const [draft, setDraft] = useState<SdModelConfig | null>(null);
@@ -153,6 +154,8 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   const [editingPinnedLoraId, setEditingPinnedLoraId] = useState<string | null>(null);
   const [editPinnedTriggers, setEditPinnedTriggers] = useState('');
   const [editPinnedStrength, setEditPinnedStrength] = useState('');
+  const [editPinnedBaseModel, setEditPinnedBaseModel] = useState('');
+  const [pinnedPickerOpen, setPinnedPickerOpen] = useState(false);
   const [newEmbName, setNewEmbName] = useState('');
   const [newEmbPath, setNewEmbPath] = useState('');
   const [pickingFieldKey, setPickingFieldKey] = useState<string | null>(null);
@@ -245,6 +248,10 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           weightType: wt,
         });
         setConvertNotice(`GGUF(${wt}) 변환 완료: ${res.outputPath}`);
+        onVaultFilesUpdated?.();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+        }
       }
     } catch (err) {
       setPickErrorMsg(
@@ -291,6 +298,10 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
               [primaryModelField]: conv.outputPath,
               weightType: wt,
             };
+            onVaultFilesUpdated?.();
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+            }
           }
         }
       } catch (err) {
@@ -311,6 +322,35 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
     });
     onSave(finalized);
     onClose();
+  };
+
+  const vaultLoras = (vaultFiles || []).filter((f) => f.category === 'loras' && f.path);
+
+  const addPinnedLoraFromVault = (vf: SdVaultFileEntry) => {
+    const fallbackName = stripModelFileExtension(vf.name);
+    const meta = getLoraMetadata(
+      { name: fallbackName, filePath: vf.path, fileName: vf.name },
+      loraMetaMap
+    );
+    const displayName = meta?.displayName || fallbackName;
+    const exists = (draft.pinnedLoras || []).some(
+      (item) =>
+        (item.filePath && item.filePath.trim().toLowerCase() === vf.path.trim().toLowerCase()) ||
+        normalizeModelMatchKey(item.name) === normalizeModelMatchKey(displayName)
+    );
+    if (exists) return;
+    const weight =
+      typeof meta?.recommendedStrength === 'number' && Number.isFinite(meta.recommendedStrength)
+        ? meta.recommendedStrength
+        : 1;
+    const item: ActiveLoraItem = {
+      id: `pin-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: displayName,
+      filePath: vf.path,
+      weight,
+      enabled: true,
+    };
+    patchDraft({ pinnedLoras: [...(draft.pinnedLoras || []), item] });
   };
 
   const addPinnedLora = () => {
@@ -334,7 +374,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           : 1;
     const item: ActiveLoraItem = {
       id: `pin-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      name: displayName,
+      name: meta?.displayName || displayName,
       filePath: resolvedPath,
       weight,
       enabled: true,
@@ -920,6 +960,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     const isDragging = pinnedLoraDrag.draggingIndex === idx;
                     const dropPos = pinnedLoraDrag.getDropIndicatorPosition(idx);
                     const pinnedMeta = getLoraMetadata(l, loraMetaMap);
+                    const pinnedDisplayName = pinnedMeta?.displayName || l.name;
                     const pinnedTriggers = pinnedMeta?.triggerWords || [];
                     const isEditingPinnedMeta = editingPinnedLoraId === l.id;
                     return (
@@ -971,9 +1012,20 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                                 }`}
                               />
                             </button>
-                            <span className="flex-1 min-w-0 text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
-                              {l.name}
-                            </span>
+                            <div className="flex-1 min-w-0 space-y-0.5">
+                              <span className="block text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
+                                {pinnedDisplayName}
+                              </span>
+                              <span
+                                className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
+                                  pinnedMeta?.baseModel
+                                    ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
+                                    : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {pinnedMeta?.baseModel || '베이스 모델 미지정'}
+                              </span>
+                            </div>
                             <button
                               type="button"
                               onClick={() =>
@@ -982,7 +1034,8 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                                 })
                               }
                               className="text-slate-400 hover:text-rose-500 p-1"
-                              aria-label="고정 LoRA 제거"
+                              aria-label="고정 LoRA 목록에서 제거 (보관함 원본 유지)"
+                              title="고정 목록에서 제거 (보관함 원본 유지)"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1054,11 +1107,12 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                                       ? String(pinnedMeta.recommendedStrength)
                                       : ''
                                   );
+                                  setEditPinnedBaseModel(pinnedMeta?.baseModel || '');
                                 }}
                                 className="kora-btn-glass h-6 px-2 rounded-lg text-[10px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1"
                               >
                                 <Edit3 className="w-2.5 h-2.5" />
-                                트리거 편집
+                                트리거/정보 편집
                               </button>
                             </div>
 
@@ -1082,6 +1136,13 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                                   value={editPinnedTriggers}
                                   onChange={(e) => setEditPinnedTriggers(e.target.value)}
                                   placeholder="트리거워드 (쉼표 구분)"
+                                  className="kora-input w-full h-8 px-2 rounded-lg text-[11px] font-mono text-slate-900 dark:text-white"
+                                />
+                                <input
+                                  type="text"
+                                  value={editPinnedBaseModel}
+                                  onChange={(e) => setEditPinnedBaseModel(e.target.value)}
+                                  placeholder="베이스 모델 태그 (예: Illustrious, Pony, Flux.1 D)"
                                   className="kora-input w-full h-8 px-2 rounded-lg text-[11px] font-mono text-slate-900 dark:text-white"
                                 />
                                 <div className="flex items-center gap-1.5">
@@ -1126,6 +1187,8 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                                           triggerWords:
                                             normalizeLoraTriggerWords(editPinnedTriggers),
                                           recommendedStrength: validStr,
+                                          baseModel: editPinnedBaseModel.trim(),
+                                          displayName: pinnedMeta?.displayName,
                                           notes: pinnedMeta?.notes,
                                           sourceUrl: pinnedMeta?.sourceUrl,
                                         },
@@ -1153,125 +1216,126 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       </div>
                     );
                   })}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={newLoraName}
-                        onChange={(e) => {
-                          setNewLoraName(e.target.value);
-                          setNewLoraFilePath(e.target.value);
-                        }}
-                        placeholder="LoRA 파일명 또는 경로"
-                        className={`${inputCls} flex-1 min-w-0`}
-                      />
-                      <input
-                        type="text"
-                        inputMode="text"
-                        value={newLoraWeight}
-                        onChange={(e) => {
-                          const clean = normalizeNumericDraftInput(e.target.value, true);
-                          if (clean === '' || clean === '-' || clean === '.' || clean === '-.' || /^-?\d*\.?\d*$/.test(clean)) {
-                            setNewLoraWeight(clean);
-                          }
-                        }}
-                        placeholder="1.0"
-                        aria-label="고정 LoRA 강도"
-                        className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {onOpenModelHub && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenModelHub({
+                              tab: 'manage',
+                              manageCategory: 'lora',
+                            });
+                          }}
+                          className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          모델 허브
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={Boolean(pickingFieldKey)}
-                        onClick={async () => {
-                          if (pickingFieldKey) return;
-                          setPickErrorMsg(null);
-                          setPickingFieldKey('pinnedLora');
-                          try {
-                            const pickedList = await pickSdFilesWithVaultFallback('loras');
-                            if (pickedList.length === 0) return;
-                            const trimmedW = newLoraWeight.trim();
-                            const parsedW = Number(trimmedW);
-                            const userLeftDefault =
-                              trimmedW === '' || trimmedW === '1' || trimmedW === '1.0';
-                            const w = Number.isFinite(parsedW) ? parsedW : 1;
-                            const nextPinned = [...(draft.pinnedLoras || [])];
-                            for (const picked of pickedList) {
-                              const pathTrim = (picked.path || picked.name).trim();
-                              const displayName = stripModelFileExtension(picked.name || pathTrim);
-                              if (!pathTrim && !displayName) continue;
-                              const extractedTriggers =
-                                picked.extractedTriggers && picked.extractedTriggers.length > 0
-                                  ? picked.extractedTriggers
-                                  : extractLoraTriggersFromSafetensorsMetadata(
-                                      picked.safetensorsMetadataJson
-                                    );
-                              if (extractedTriggers.length > 0) {
-                                saveLoraMetadata(
-                                  { name: displayName, filePath: pathTrim, fileName: picked.name },
-                                  { triggerWords: extractedTriggers },
-                                  { overwriteExisting: false }
-                                );
-                              }
-                              const meta = getLoraMetadata({
-                                name: displayName,
-                                filePath: pathTrim,
-                                fileName: picked.name,
-                              });
-                              const effectiveW =
-                                userLeftDefault &&
-                                typeof meta?.recommendedStrength === 'number' &&
-                                Number.isFinite(meta.recommendedStrength)
-                                  ? meta.recommendedStrength
-                                  : w;
-                              const exists = nextPinned.some(
-                                (item) =>
-                                  (item.filePath && item.filePath === pathTrim) ||
-                                  item.name === displayName
-                              );
-                              if (exists) continue;
-                              nextPinned.push({
-                                id: `pin-lora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                                name: displayName,
-                                filePath: pathTrim,
-                                weight: effectiveW,
-                                enabled: true,
-                              });
-                            }
-                            patchDraft({ pinnedLoras: nextPinned });
-                            setNewLoraName('');
-                            setNewLoraFilePath('');
-                            setNewLoraWeight('1.0');
-                          } catch (err) {
-                            setPickErrorMsg(
-                              err instanceof Error
-                                ? err.message
-                                : 'LoRA 파일을 KORA 비공개 보관함으로 복사하지 못했습니다.'
-                            );
-                          } finally {
-                            setPickingFieldKey(null);
-                          }
-                        }}
-                        className="kora-btn-glass w-full h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
-                        title="기기 파일 탐색기에서 여러 LoRA를 다중 선택해 KORA 비공개 보관함으로 복사"
-                      >
-                        {pickingFieldKey === 'pinnedLora' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
-                        ) : (
-                          <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                        )}
-                        {pickingFieldKey === 'pinnedLora' ? '복사 중…' : '파일 선택 (다중)'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={addPinnedLora}
-                        className="kora-btn-primary w-full h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+                        onClick={() => setPinnedPickerOpen((v) => !v)}
+                        className="kora-btn-primary h-8 px-3 rounded-xl text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        추가
+                        + 추가
                       </button>
                     </div>
+
+                    {pinnedPickerOpen && (
+                      <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 space-y-2 border border-[#3B9EFF]/35">
+                        {vaultLoras.length > 0 ? (
+                          <div className="space-y-1 max-h-40 overflow-y-auto">
+                            {vaultLoras.map((vf) => {
+                              const fallbackName = stripModelFileExtension(vf.name);
+                              const vfMeta = getLoraMetadata(
+                                { name: fallbackName, filePath: vf.path, fileName: vf.name },
+                                loraMetaMap
+                              );
+                              const vfDisplay = vfMeta?.displayName || fallbackName;
+                              const already = (draft.pinnedLoras || []).some(
+                                (item) =>
+                                  (item.filePath || '').trim().toLowerCase() ===
+                                    vf.path.trim().toLowerCase() ||
+                                  normalizeModelMatchKey(item.name) ===
+                                    normalizeModelMatchKey(vfDisplay)
+                              );
+                              return (
+                                <button
+                                  key={vf.path}
+                                  type="button"
+                                  disabled={already}
+                                  onClick={() => addPinnedLoraFromVault(vf)}
+                                  className={`w-full text-left rounded-lg px-2.5 py-1.5 border flex items-center justify-between gap-2 ${
+                                    already
+                                      ? 'bg-emerald-500/10 border-emerald-500/30 opacity-70 cursor-default'
+                                      : 'kora-glass-tile hover:border-[#3B9EFF]/60'
+                                  }`}
+                                >
+                                  <div className="min-w-0 space-y-0.5">
+                                    <p className="text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
+                                      {vfDisplay}
+                                    </p>
+                                    <span
+                                      className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
+                                        vfMeta?.baseModel
+                                          ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
+                                          : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {vfMeta?.baseModel || '베이스 모델 미지정'}
+                                    </span>
+                                  </div>
+                                  <span className="text-[10.5px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] shrink-0">
+                                    {already ? '추가됨' : '+ 추가'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            보관함에 등록된 LoRA가 없습니다. [모델 허브]에서 먼저 LoRA를 등록해 주세요.
+                          </p>
+                        )}
+                        <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/60 dark:border-white/[0.06]">
+                          <input
+                            type="text"
+                            value={newLoraName}
+                            onChange={(e) => {
+                              setNewLoraName(e.target.value);
+                              setNewLoraFilePath(e.target.value);
+                            }}
+                            placeholder="원격 LoRA 파일명 또는 경로 직접 입력"
+                            className={`${inputCls} flex-1 min-w-0`}
+                          />
+                          <input
+                            type="text"
+                            inputMode="text"
+                            value={newLoraWeight}
+                            onChange={(e) => {
+                              const clean = normalizeNumericDraftInput(e.target.value, true);
+                              if (clean === '' || clean === '-' || clean === '.' || clean === '-.' || /^-?\d*\.?\d*$/.test(clean)) {
+                                setNewLoraWeight(clean);
+                              }
+                            }}
+                            placeholder="1.0"
+                            aria-label="고정 LoRA 강도"
+                            className="kora-input w-16 h-9 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
+                          />
+                          <button
+                            type="button"
+                            onClick={addPinnedLora}
+                            className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            추가
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 

@@ -10,16 +10,15 @@ import {
   ExternalLink,
   EyeOff,
   FileText,
-  FolderSearch,
   Image as ImageIcon,
   KeyRound,
+  Layers,
   Lock,
   RefreshCw,
   Search,
   Sparkles,
   Square,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import type { EngineSettings, LocalModel } from '../types/studio';
@@ -64,32 +63,36 @@ import {
   removeQueuedHubDownload,
   useHubDownloadManager,
 } from '../utils/modelHubDownloader';
-import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
-import { isImageDiffusionGgufFile, isMmprojModelFile } from '../utils/onDeviceLifecycle';
+import { isImageDiffusionGgufFile } from '../utils/onDeviceLifecycle';
 import {
-  isExcludedImageModelPath,
+  inferLoraBaseModelFromHints,
   resolveSdStudioSettings,
   stripModelFileExtension,
 } from '../utils/sdStudioHelpers';
+import { ModelHubManageTab, type ModelManageCategory } from './ModelHubManageTab';
 import { ModelHubTokenCard } from './ModelHubTokenCard';
 
 export interface ModelHubPanelProps {
   settings: EngineSettings;
   models: LocalModel[];
   onAddModel: (model: LocalModel) => void;
+  onUpdateModel?: (model: LocalModel) => void;
+  onDeleteModel?: (id: string) => void;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenSettingsApp?: () => void;
   onOpenTokenSettingsInApp?: () => void;
+  onOpenChat?: () => void;
+  onOpenSdStudio?: () => void;
   initialContext?: ModelHubLaunchContext | null;
   fullScreen?: boolean;
 }
 
-type PrimaryHubTab = 'huggingface' | 'civitai';
+type PrimaryHubTab = 'huggingface' | 'civitai' | 'manage';
 
 const MODEL_HUB_PREFS_STORAGE_KEY = 'kora_model_hub_prefs_v1';
 
 interface ModelHubPersistedPrefs {
-  primaryTab: PrimaryHubTab;
+  primaryTab: 'huggingface' | 'civitai';
   hfFilter: HuggingFaceSearchFilter;
   hfSort: HuggingFaceSortOption;
   civitaiNsfw: boolean;
@@ -182,18 +185,24 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   settings,
   models,
   onAddModel,
+  onUpdateModel,
+  onDeleteModel,
   onUpdateSettings,
   onOpenSettingsApp,
   onOpenTokenSettingsInApp,
+  onOpenChat,
+  onOpenSdStudio,
   initialContext,
   fullScreen = false,
 }) => {
-  const isNative = isNativeAndroidApp();
   const dlSnap = useHubDownloadManager();
   const savedPrefs = useMemo(() => loadModelHubPrefs(), []);
 
   const [primaryTab, setPrimaryTab] = useState<PrimaryHubTab>(
     initialContext?.tab || savedPrefs.primaryTab
+  );
+  const [manageInitialCategory, setManageInitialCategory] = useState<ModelManageCategory>(
+    initialContext?.manageCategory || 'all'
   );
   const [draftModeActive, setDraftModeActive] = useState<boolean>(
     initialContext?.mode === 'draft'
@@ -367,16 +376,12 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     return !q || 'all base models'.includes(q) || '전체'.includes(q);
   }, [baseSearchText]);
 
-  // Local feedback & folder scan state
-  const [scanningLocal, setScanningLocal] = useState(false);
+  // Local feedback state
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [localError, setLocalError] = useState<{
     message: string;
     isGated: boolean;
   } | null>(null);
-  const webFileInputRef = useRef<HTMLInputElement | null>(null);
-  const modelsRef = useRef(models);
-  modelsRef.current = models;
 
   const sdStudio = useMemo(
     () => resolveSdStudioSettings(settings.sdStudio),
@@ -631,12 +636,15 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       }
       return;
     }
-    const ctxKey = `${initialContext.nonce || 0}|${initialContext.tab}|${initialContext.mode || ''}|${initialContext.hfFilter || ''}|${initialContext.hfSort || ''}|${initialContext.civitaiType || ''}|${initialContext.civitaiBase || ''}|${initialContext.civitaiSort || ''}|${initialContext.civitaiPeriod || ''}|${initialContext.query || ''}`;
+    const ctxKey = `${initialContext.nonce || 0}|${initialContext.tab}|${initialContext.mode || ''}|${initialContext.manageCategory || ''}|${initialContext.hfFilter || ''}|${initialContext.hfSort || ''}|${initialContext.civitaiType || ''}|${initialContext.civitaiBase || ''}|${initialContext.civitaiSort || ''}|${initialContext.civitaiPeriod || ''}|${initialContext.query || ''}`;
     if (appliedNonceRef.current === ctxKey) return;
     appliedNonceRef.current = ctxKey;
 
     const nextTab = initialContext.tab || latestPrefs.primaryTab;
     setPrimaryTab(nextTab);
+    if (initialContext.manageCategory) {
+      setManageInitialCategory(initialContext.manageCategory);
+    }
     setDraftModeActive(initialContext.mode === 'draft');
     setCivitaiNsfw(latestPrefs.civitaiNsfw);
     if (initialContext.hfFilter) setHfFilter(initialContext.hfFilter);
@@ -646,6 +654,9 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     if (initialContext.civitaiSort) setCivitaiSort(initialContext.civitaiSort);
     if (initialContext.civitaiPeriod) setCivitaiPeriod(initialContext.civitaiPeriod);
 
+    if (nextTab === 'manage') {
+      return;
+    }
     if (nextTab === 'civitai') {
       const q = initialContext.query ?? '';
       setCivitaiQuery(q);
@@ -668,7 +679,9 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
 
   const handleSwitchPrimaryTab = (tab: PrimaryHubTab) => {
     setPrimaryTab(tab);
-    saveModelHubPrefs({ primaryTab: tab });
+    if (tab === 'huggingface' || tab === 'civitai') {
+      saveModelHubPrefs({ primaryTab: tab });
+    }
     setLocalError(null);
     setLocalNotice(null);
     if (tab === 'civitai' && civitaiItems.length === 0 && !civitaiSearching) {
@@ -712,194 +725,10 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     }
   };
 
-  const registerLocalLlmDirect = (
-    fileName: string,
-    filePath: string,
-    sizeBytes: number
-  ): boolean => {
-    if (isExcludedImageModelPath(filePath)) return false;
-    const normalizedPath = (filePath || '').trim().toLowerCase();
-    const lower = fileName.toLowerCase();
-    if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) return false;
-
-    const existing = modelsRef.current.find((m) => {
-      const mPath = (m.filePath || '').trim().toLowerCase();
-      if (normalizedPath && mPath) return mPath === normalizedPath;
-      return m.fileName.trim().toLowerCase() === lower;
-    });
-    if (existing) return false;
-
-    const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
-    const isTflite = lower.endsWith('.tflite');
-    const isOnnx = lower.endsWith('.onnx');
-    const isMmproj = isMmprojModelFile(fileName);
-    const format: LocalModel['format'] = isLiteRt
-      ? 'LITERT'
-      : isTflite
-        ? 'TFLITE'
-        : isOnnx
-          ? 'ONNX'
-          : 'GGUF';
-    const category: LocalModel['category'] =
-      isMmproj || isTflite || isOnnx || lower.includes('embedding') ? 'encoder' : 'llm';
-    const newId = `hub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-
-    const newModel: LocalModel = {
-      id: newId,
-      name: fileName.replace(/\.(gguf|litertlm|task|tflite|onnx)$/i, ''),
-      fileName,
-      filePath,
-      category,
-      format,
-      engine: isLiteRt || isTflite ? 'litert' : isOnnx ? 'external' : 'llama.cpp',
-      baseArch: 'LLM',
-      quantization: lower.includes('q4_k')
-        ? 'Q4_K_M'
-        : lower.includes('q5_k')
-          ? 'Q5_K_M'
-          : lower.includes('q4_0')
-            ? 'Q4_0'
-            : lower.includes('iq4')
-              ? 'IQ4_XS'
-              : lower.includes('q8')
-                ? 'Q8_0'
-                : isLiteRt || isTflite || isOnnx
-                  ? 'INT4'
-                  : 'Q4_K_M',
-      sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024))),
-      addedAt: new Date().toISOString().slice(0, 10),
-      source: 'local',
-    };
-    onAddModel(newModel);
-    if (isMmproj && !settings.llamaMmprojModelId) {
-      onUpdateSettings({ llamaMmprojModelId: newId });
-    }
-    return true;
-  };
-
-  const handleScanKoraModelsFolder = async () => {
-    setLocalError(null);
-    setLocalNotice(null);
-    if (!isNative) {
-      setLocalNotice('비공개 보관함(rona_vault/llm_models/) 및 기존 폴더 자동 스캔은 Android APK에서 동작합니다.');
-      return;
-    }
-    setScanningLocal(true);
-    try {
-      const res = await KoraOnDevice.scanLocalModels();
-      let found = 0;
-      let added = 0;
-      for (const f of res.files || []) {
-        if (isExcludedImageModelPath(f.path)) continue;
-        const lower = (f.name || '').toLowerCase();
-        if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) continue;
-        found++;
-        if (registerLocalLlmDirect(f.name, f.path, f.sizeBytes)) {
-          added++;
-        }
-      }
-      setLocalNotice(
-        found === 0
-          ? '비공개 보관함(rona_vault/llm_models/) 및 기존 폴더에서 LLM 파일(.gguf, .litertlm, .task)을 찾지 못했습니다.'
-          : `보관함 스캔 완료: 모델 ${found}개 확인 (신규 ${added}개 등록).`
-      );
-    } catch (err) {
-      setLocalError({
-        message: err instanceof Error ? err.message : '로컬 LLM 보관함 스캔 실패',
-        isGated: false,
-      });
-    } finally {
-      setScanningLocal(false);
-    }
-  };
-
   const activeMainModelPath = useMemo(() => {
     const activeMain = models.find((m) => m.id === settings.activeLocalModelId);
     return (activeMain?.filePath || '').trim().toLowerCase();
   }, [models, settings.activeLocalModelId]);
-
-  const maybeAutoLinkDraftModel = useCallback(
-    (fileName: string, filePath: string): boolean => {
-      if (!draftModeActive) return false;
-      const lowerName = (fileName || '').toLowerCase();
-      if (!lowerName.endsWith('.gguf')) return false;
-      if (
-        isMmprojModelFile(fileName) ||
-        isImageDiffusionGgufFile(fileName) ||
-        isExcludedImageModelPath(filePath)
-      ) {
-        return false;
-      }
-      if (activeMainModelPath && filePath.trim().toLowerCase() === activeMainModelPath) {
-        return false;
-      }
-      onUpdateSettings({ llamaDraftModelPath: filePath });
-      return true;
-    },
-    [activeMainModelPath, draftModeActive, onUpdateSettings]
-  );
-
-  const handlePickLocalModelFile = async () => {
-    setLocalError(null);
-    setLocalNotice(null);
-    if (!isNative) {
-      webFileInputRef.current?.click();
-      return;
-    }
-    try {
-      const picked = await KoraOnDevice.pickModelFile(
-        draftModeActive ? { strictModelExt: true, ggufOnly: true } : undefined
-      );
-      if (!picked?.name) return;
-      const lower = picked.name.toLowerCase();
-      if (
-        isExcludedImageModelPath(picked.path) ||
-        !/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)
-      ) {
-        setLocalError({
-          message: '로컬 LLM 가져오기는 .gguf, .litertlm, .task, .tflite, .onnx 파일만 지원합니다.',
-          isGated: false,
-        });
-        return;
-      }
-      const added = registerLocalLlmDirect(picked.name, picked.path, picked.sizeBytes);
-      const linkedDraft = maybeAutoLinkDraftModel(picked.name, picked.path);
-      setLocalNotice(
-        linkedDraft
-          ? `RONA 드래프트 모델(-md) 연결 완료: ${picked.name} (비공개 보관함 rona_vault/llm_models/ 격리)`
-          : added
-            ? `로컬 모델 등록 완료: ${picked.name}`
-            : `${picked.name} 파일은 이미 등록되어 있습니다.`
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '로컬 파일 가져오기 실패';
-      if (!msg.includes('취소')) {
-        setLocalError({ message: msg, isGated: false });
-      }
-    }
-  };
-
-  const handleWebFileImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const lower = file.name.toLowerCase();
-    if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) {
-      setLocalError({
-        message: '지원 형식(.gguf, .litertlm, .task, .tflite, .onnx) 파일만 가져올 수 있습니다.',
-        isGated: false,
-      });
-      return;
-    }
-    const vaultPath = `rona_vault/llm_models/${file.name}`;
-    registerLocalLlmDirect(file.name, vaultPath, file.size);
-    const linkedDraft = maybeAutoLinkDraftModel(file.name, vaultPath);
-    setLocalNotice(
-      linkedDraft
-        ? `RONA 드래프트 모델(-md) 연결 완료: ${file.name}`
-        : `모델 파일 등록 완료: ${file.name}`
-    );
-  };
 
   const isFileInstalled = useCallback(
     (fileName: string, targetVault?: 'sd_vault' | 'llm_vault' | 'kora_models', role?: string): boolean => {
@@ -947,31 +776,46 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
 
   const content = (
     <div className="space-y-4">
-      {/* Top Bar: HuggingFace | Civitai Tabs + Token Shortcut + Download Queue Badge */}
+      {/* Top Bar: HuggingFace | Civitai Tabs + [모델 관리] + Token Shortcut + Download Queue Badge */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl">
-          {(
-            [
-              { id: 'huggingface', label: 'HuggingFace' },
-              { id: 'civitai', label: 'Civitai' },
-            ] as const
-          ).map((tab) => {
-            const active = primaryTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => handleSwitchPrimaryTab(tab.id)}
-                className={`min-h-[38px] px-4 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-[#3B9EFF] text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl">
+            {(
+              [
+                { id: 'huggingface', label: 'HuggingFace' },
+                { id: 'civitai', label: 'Civitai' },
+              ] as const
+            ).map((tab) => {
+              const active = primaryTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleSwitchPrimaryTab(tab.id)}
+                  className={`min-h-[38px] px-4 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
+                    active
+                      ? 'bg-[#3B9EFF] text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleSwitchPrimaryTab('manage')}
+            className={`min-h-[40px] px-3.5 rounded-2xl text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition-colors ${
+              primaryTab === 'manage'
+                ? 'bg-[#3B9EFF] text-white shadow-sm'
+                : 'kora-surface text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span>모델 관리</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1326,30 +1170,12 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={scanningLocal}
-                  onClick={() => void handleScanKoraModelsFolder()}
-                  className="kora-btn-glass min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 disabled:opacity-50"
-                >
-                  <FolderSearch
-                    className={`w-3.5 h-3.5 ${scanningLocal ? 'animate-spin' : ''}`}
-                  />
-                  보관함 스캔
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handlePickLocalModelFile()}
+                  onClick={() => handleSwitchPrimaryTab('manage')}
                   className="kora-btn-glass min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
                 >
-                  <Upload className="w-3 h-3" />
-                  로컬 파일
+                  <Layers className="w-3 h-3 text-[#3B9EFF]" />
+                  로컬 등록 · 관리
                 </button>
-                <input
-                  ref={webFileInputRef}
-                  type="file"
-                  accept=".task,.tflite,.litertlm,.gguf,.onnx"
-                  onChange={handleWebFileImport}
-                  className="hidden"
-                />
               </div>
             </div>
 
@@ -1745,6 +1571,12 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                       targetVault:
                                         isDraftCandidateFile ? 'llm_vault' : f.targetVault,
                                       sdCategory: f.sdCategory,
+                                      baseModel: inferLoraBaseModelFromHints({
+                                        baseModels: hfDetail?.baseModels,
+                                        tags: repo.tags,
+                                        repoId: repo.repoId,
+                                        fileName: baseName,
+                                      }),
                                       sourceUrl: `https://huggingface.co/${repo.repoId}`,
                                       ...(hfDetail?.instancePrompt
                                         ? { trainedWords: [hfDetail.instancePrompt] }
@@ -2414,6 +2246,23 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 3: UNIFIED MODEL MANAGEMENT                                       */}
+      {/* ===================================================================== */}
+      {primaryTab === 'manage' && (
+        <ModelHubManageTab
+          settings={settings}
+          models={models}
+          onAddModel={onAddModel}
+          onUpdateModel={onUpdateModel}
+          onDeleteModel={onDeleteModel}
+          onUpdateSettings={onUpdateSettings}
+          initialCategory={manageInitialCategory}
+          onOpenChat={onOpenChat}
+          onOpenSdStudio={onOpenSdStudio}
+        />
       )}
 
       {/* Shared Token Management Modal (linked 1:1 with Settings Token Store) */}

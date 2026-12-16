@@ -9,7 +9,6 @@ import {
   Edit3,
   ExternalLink,
   Eye,
-  FolderOpen,
   GripVertical,
   Image as ImageIcon,
   Images,
@@ -73,7 +72,6 @@ import {
   cleanupUnusedSdVaultFiles,
   collectSdModelVaultPaths,
   createSdModelConfig,
-  extractLoraTriggersFromSafetensorsMetadata,
   extractSdModelWorkStateFromSettings,
   findLatestGalleryImageForModel,
   getLoraMetadata,
@@ -86,7 +84,6 @@ import {
   loadLoraMetadataMap,
   normalizeLoraTriggerWords,
   normalizeModelMatchKey,
-  pickSdFilesWithVaultFallback,
   resolveSdStudioSettings,
   saveLoraMetadata,
   SD_HIRES_UPSCALERS,
@@ -302,13 +299,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [newLoraInput, setNewLoraInput] = useState('');
   const [newLoraFilePath, setNewLoraFilePath] = useState('');
   const [newLoraWeightInput, setNewLoraWeightInput] = useState('1.0');
-  const [pickingLoraFile, setPickingLoraFile] = useState(false);
   const [loraMetaMap, setLoraMetaMap] = useState<Record<string, LoraMetadataEntry>>(() =>
     loadLoraMetadataMap()
   );
   const [editingLoraMetaId, setEditingLoraMetaId] = useState<string | null>(null);
   const [editLoraTriggersText, setEditLoraTriggersText] = useState('');
   const [editLoraRecStrength, setEditLoraRecStrength] = useState('');
+  const [editLoraBaseModel, setEditLoraBaseModel] = useState('');
   const [editLoraNotes, setEditLoraNotes] = useState('');
   const [advancedSearch, setAdvancedSearch] = useState('');
   const [galleryPickerTarget, setGalleryPickerTarget] = useState<
@@ -619,94 +616,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         : 1;
     const item: ActiveLoraItem = {
       id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      name: displayName,
+      name: meta?.displayName || displayName,
       filePath: resolvedPath || clean,
       weight: w,
       enabled: true,
     };
     const nextLoras = [...(settings.activeLoras || []), item];
     updateActiveLoras(nextLoras);
-  };
-
-  const handlePickLoraFile = async () => {
-    if (pickingLoraFile) return;
-    setPickingLoraFile(true);
-    try {
-      const pickedList = await pickSdFilesWithVaultFallback('loras');
-      if (pickedList.length === 0) return;
-      const trimmedInputWeight = newLoraWeightInput.trim();
-      const parsedWeight = Number(trimmedInputWeight);
-      const userLeftDefaultWeight =
-        trimmedInputWeight === '' || trimmedInputWeight === '1' || trimmedInputWeight === '1.0';
-      const defaultWeight = Number.isFinite(parsedWeight) ? parsedWeight : 1;
-      const existing = [...(settings.activeLoras || [])];
-      let addedCount = 0;
-      let enabledCount = 0;
-      for (const picked of pickedList) {
-        const pathTrim = (picked.path || picked.name).trim();
-        const displayName = stripModelFileExtension(picked.name || pathTrim);
-        if (!pathTrim && !displayName) continue;
-        const extractedTriggers =
-          picked.extractedTriggers && picked.extractedTriggers.length > 0
-            ? picked.extractedTriggers
-            : extractLoraTriggersFromSafetensorsMetadata(picked.safetensorsMetadataJson);
-        if (extractedTriggers.length > 0) {
-          saveLoraMetadata(
-            { name: displayName, filePath: pathTrim, fileName: picked.name },
-            { triggerWords: extractedTriggers },
-            { overwriteExisting: false }
-          );
-        }
-        const meta = getLoraMetadata({
-          name: displayName,
-          filePath: pathTrim,
-          fileName: picked.name,
-        });
-        const initialWeight =
-          userLeftDefaultWeight &&
-          typeof meta?.recommendedStrength === 'number' &&
-          Number.isFinite(meta.recommendedStrength)
-            ? meta.recommendedStrength
-            : defaultWeight;
-
-        const matchIdx = existing.findIndex(
-          (item) =>
-            (item.filePath && item.filePath === pathTrim) ||
-            item.name === displayName
-        );
-        if (matchIdx >= 0) {
-          if (existing[matchIdx].enabled === false) {
-            existing[matchIdx] = { ...existing[matchIdx], enabled: true };
-            enabledCount += 1;
-          }
-          continue;
-        }
-        existing.push({
-          id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: displayName,
-          filePath: pathTrim,
-          weight: initialWeight,
-          enabled: true,
-        });
-        addedCount += 1;
-      }
-      if (addedCount > 0 || enabledCount > 0) {
-        updateActiveLoras(existing);
-      }
-      setNewLoraInput('');
-      setNewLoraFilePath('');
-      setNewLoraWeightInput('1.0');
-      setOpenCards((prev) => ({ ...prev, loras: true }));
-      if (addedCount > 0) {
-        setProbeMsg(`LoRA ${addedCount}개를 KORA 보관함에 저장하고 고정 목록에 추가했습니다.`);
-      }
-    } catch (err) {
-      setGenError(
-        err instanceof Error ? err.message : 'LoRA 파일을 비공개 보관함에 복사하지 못했습니다.'
-      );
-    } finally {
-      setPickingLoraFile(false);
-    }
   };
 
   const handleGenerate = async () => {
@@ -793,6 +709,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 },
               });
               syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+              refreshVaultFiles();
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+              }
             },
           }),
         {
@@ -1654,46 +1574,123 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         type="button"
                         onClick={() =>
                           onOpenModelHub({
-                            tab: 'civitai',
-                            mode: 'lora',
-                            civitaiType: 'LORA',
-                            hfFilter: 'sd_dit',
+                            tab: 'manage',
+                            manageCategory: 'lora',
                           })
                         }
                         className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1 whitespace-nowrap"
                       >
-                        <Download className="w-3.5 h-3.5" />
-                        모델 허브에서 찾기 / 다운로드
+                        <Layers className="w-3.5 h-3.5" />
+                        모델 허브
                       </button>
                     )}
-                    <button
-                      type="button"
-                      disabled={pickingLoraFile}
-                      onClick={() => void handlePickLoraFile()}
-                      className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
-                      title="기기에서 여러 LoRA 파일을 다중 선택해 KORA 비공개 보관함으로 일괄 복사"
-                    >
-                      {pickingLoraFile ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
-                      ) : (
-                        <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                      )}
-                      {pickingLoraFile ? '복사 중…' : '다중 선택'}
-                    </button>
                     <button
                       type="button"
                       onClick={() => setLoraPickerOpen((v) => !v)}
                       className="kora-btn-primary h-8 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      LoRA 추가
+                      + 추가
                     </button>
                   </div>
                 </div>
 
                 {loraPickerOpen && (
                   <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 space-y-2 border border-[#3B9EFF]/35">
-                    <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        보관함 LoRA에서 선택하여 추가
+                      </span>
+                      {onOpenModelHub && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenModelHub({
+                              tab: 'manage',
+                              manageCategory: 'lora',
+                            })
+                          }
+                          className="text-[10.5px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline"
+                        >
+                          새 LoRA 파일 등록/다운로드 →
+                        </button>
+                      )}
+                    </div>
+
+                    {vaultLoraSuggestions.length > 0 ? (
+                      <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
+                        {vaultLoraSuggestions.map((f) => {
+                          const fallbackName = stripModelFileExtension(f.name);
+                          const fMeta = getLoraMetadata(
+                            { name: fallbackName, filePath: f.path, fileName: f.name },
+                            loraMetaMap
+                          );
+                          const displayName = fMeta?.displayName || fallbackName;
+                          const alreadyAdded = (settings.activeLoras || []).some(
+                            (l) =>
+                              (l.filePath || '').trim().toLowerCase() ===
+                                f.path.trim().toLowerCase() ||
+                              normalizeModelMatchKey(l.name) ===
+                                normalizeModelMatchKey(displayName)
+                          );
+                          return (
+                            <button
+                              key={f.path}
+                              type="button"
+                              disabled={alreadyAdded}
+                              onClick={() =>
+                                handleAddLora(displayName, undefined, f.path, {
+                                  useRecommendedIfDefault: true,
+                                })
+                              }
+                              className={`w-full text-left rounded-xl px-2.5 py-2 border flex items-center justify-between gap-2 transition-colors ${
+                                alreadyAdded
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 opacity-70 cursor-default'
+                                  : 'kora-glass-tile hover:border-[#3B9EFF]/60'
+                              }`}
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <p className="text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                  {displayName}
+                                </p>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
+                                      fMeta?.baseModel
+                                        ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
+                                        : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {fMeta?.baseModel || '베이스 모델 미지정'}
+                                  </span>
+                                  {typeof fMeta?.recommendedStrength === 'number' && (
+                                    <span className="text-[9.5px] font-mono text-amber-600 dark:text-amber-300">
+                                      추천 {fMeta.recommendedStrength}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <span
+                                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold shrink-0 ${
+                                  alreadyAdded
+                                    ? 'text-emerald-600 dark:text-emerald-300'
+                                    : 'bg-[#3B9EFF] text-white'
+                                }`}
+                              >
+                                {alreadyAdded ? '추가됨' : '+ 추가'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 py-1">
+                        모델 허브 보관함에 등록된 LoRA가 없습니다. [모델 허브]에서 LoRA를 다운로드하거나 직접 등록해 주세요.
+                      </p>
+                    )}
+
+                    {/* Optional manual/remote server LoRA input */}
+                    <div className="pt-1.5 border-t border-slate-200/60 dark:border-white/[0.06] space-y-1.5">
                       <div className="flex items-center gap-1.5">
                         <ViewportComboInput
                           value={newLoraInput}
@@ -1705,7 +1702,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             ...vaultLoraSuggestions.map((f) => f.path),
                             ...serverLoras,
                           ]}
-                          placeholder="LoRA 이름 또는 파일 경로"
+                          placeholder="서버 LoRA 이름 또는 경로 직접 입력"
                           ariaLabel="LoRA 이름 또는 파일 경로"
                           className={`${inputCls} flex-1 min-w-0`}
                         />
@@ -1727,24 +1724,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           }}
                           placeholder="1.0"
                           aria-label="새 LoRA 강도"
-                          className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
+                          className="kora-input w-16 h-9 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
                         />
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          disabled={pickingLoraFile}
-                          onClick={() => void handlePickLoraFile()}
-                          className="kora-btn-glass w-full h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
-                          title="기기에서 LoRA 파일을 다중 선택해 KORA 비공개 보관함으로 일괄 복사"
-                        >
-                          {pickingLoraFile ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
-                          ) : (
-                            <FolderOpen className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                          )}
-                          {pickingLoraFile ? '복사 중…' : '파일 선택 (다중)'}
-                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -1762,68 +1743,37 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             setNewLoraFilePath('');
                             setNewLoraWeightInput('1.0');
                           }}
-                          className="kora-btn-primary w-full h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+                          className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           추가
                         </button>
                       </div>
-                      {onOpenModelHub && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onOpenModelHub({
-                              tab: 'civitai',
-                              mode: 'lora',
-                              civitaiType: 'LORA',
-                              hfFilter: 'sd_dit',
-                            })
-                          }
-                          className="w-full h-8 px-3 rounded-xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center justify-center gap-1.5"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          모델 허브에서 LoRA 찾기 / 다운로드
-                        </button>
+                      {serverLoras.length > 0 && (
+                        <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                          {serverLoras.map((l) => (
+                            <button
+                              key={l}
+                              type="button"
+                              onClick={() =>
+                                handleAddLora(l, undefined, undefined, {
+                                  useRecommendedIfDefault: true,
+                                })
+                              }
+                              className="kora-btn-glass px-2 py-0.5 rounded-lg text-[10px] font-mono text-slate-700 dark:text-slate-200"
+                            >
+                              + {l}
+                            </button>
+                          ))}
+                        </div>
                       )}
                     </div>
-                    {(serverLoras.length > 0 || vaultLoraSuggestions.length > 0) && (
-                      <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
-                        {vaultLoraSuggestions.map((f) => (
-                          <button
-                            key={f.path}
-                            type="button"
-                            onClick={() =>
-                              handleAddLora(stripModelFileExtension(f.name), undefined, f.path, {
-                                useRecommendedIfDefault: true,
-                              })
-                            }
-                            className="px-2 py-0.5 rounded-lg bg-violet-500/15 border border-violet-500/30 text-[10px] font-mono text-violet-600 dark:text-violet-300"
-                          >
-                            + {f.name}
-                          </button>
-                        ))}
-                        {serverLoras.map((l) => (
-                          <button
-                            key={l}
-                            type="button"
-                            onClick={() =>
-                              handleAddLora(l, undefined, undefined, {
-                                useRecommendedIfDefault: true,
-                              })
-                            }
-                            className="kora-btn-glass px-2 py-0.5 rounded-lg text-[10px] font-mono text-slate-700 dark:text-slate-200"
-                          >
-                            + {l}
-                          </button>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 )}
 
                 {(settings.activeLoras || []).length === 0 ? (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 py-1">
-                    보관된 LoRA가 없습니다. [다중 선택] 또는 [+ LoRA 추가]로 불러오면 목록에 영구 고정됩니다.
+                    목록에 추가된 LoRA가 없습니다. [+ 추가]로 보관함 LoRA를 선택하거나 [모델 허브]에서 새 LoRA를 등록해 주세요.
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -1832,6 +1782,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       const isDragging = studioLoraDrag.draggingIndex === idx;
                       const dropPos = studioLoraDrag.getDropIndicatorPosition(idx);
                       const loraMeta = getLoraMetadata(lora, loraMetaMap);
+                      const displayName = loraMeta?.displayName || lora.name;
                       const triggers = loraMeta?.triggerWords || [];
                       const isEditingMeta = editingLoraMetaId === lora.id;
                       return (
@@ -1867,7 +1818,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                 type="button"
                                 role="switch"
                                 aria-checked={enabled}
-                                aria-label={`${lora.name} ON/OFF`}
+                                aria-label={`${displayName} ON/OFF`}
                                 onClick={() => {
                                   const next = [...(settings.activeLoras || [])];
                                   next[idx] = { ...lora, enabled: !enabled };
@@ -1892,16 +1843,27 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                               >
                                 {enabled ? 'ON' : 'OFF'}
                               </span>
-                              <span
-                                className={`flex-1 min-w-0 text-xs font-mono truncate ${
-                                  enabled
-                                    ? 'text-slate-900 dark:text-white'
-                                    : 'text-slate-400 dark:text-slate-500'
-                                }`}
-                                title={lora.filePath || lora.name}
-                              >
-                                {lora.name}
-                              </span>
+                              <div className="flex-1 min-w-0 space-y-0.5">
+                                <span
+                                  className={`block text-xs font-mono truncate ${
+                                    enabled
+                                      ? 'text-slate-900 dark:text-white'
+                                      : 'text-slate-400 dark:text-slate-500'
+                                  }`}
+                                  title={lora.filePath || displayName}
+                                >
+                                  {displayName}
+                                </span>
+                                <span
+                                  className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
+                                    loraMeta?.baseModel
+                                      ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
+                                      : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {loraMeta?.baseModel || '베이스 모델 미지정'}
+                                </span>
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1909,15 +1871,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                     (_, i) => i !== idx
                                   );
                                   updateActiveLoras(nextLoras);
-                                  void cleanupUnusedSdVaultFiles(
-                                    [lora.filePath || lora.name],
-                                    studio.models,
-                                    nextLoras
-                                  );
                                 }}
                                 className="text-slate-400 hover:text-rose-500 p-1 shrink-0"
-                                aria-label={`${lora.name} 완전 삭제`}
-                                title="목록에서 제거"
+                                aria-label={`${displayName} 목록에서 제거 (보관함 원본 유지)`}
+                                title="목록에서 제거 (보관함 원본 유지)"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -2058,12 +2015,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                           ? String(loraMeta.recommendedStrength)
                                           : ''
                                       );
+                                      setEditLoraBaseModel(loraMeta?.baseModel || '');
                                       setEditLoraNotes(loraMeta?.notes || '');
                                     }}
                                     className="kora-btn-glass h-6 px-2 rounded-lg text-[10px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1"
                                   >
                                     <Edit3 className="w-2.5 h-2.5" />
-                                    트리거 편집
+                                    트리거/정보 편집
                                   </button>
                                 </div>
                               </div>
@@ -2157,47 +2115,61 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                         className="kora-input w-full h-8 px-2 rounded-lg text-[11px] font-mono text-slate-900 dark:text-white"
                                       />
                                     </div>
-                                    <div>
-                                      <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                                        메모 (선택)
-                                      </label>
-                                      <input
-                                        type="text"
-                                        value={editLoraNotes}
-                                        onChange={(e) => setEditLoraNotes(e.target.value)}
-                                        placeholder="권장 스텝/사용 팁"
-                                        className="kora-input w-full h-8 px-2 rounded-lg text-[11px] text-slate-900 dark:text-white"
-                                      />
+                                      <div>
+                                        <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                          베이스 모델 태그 (예: Illustrious, Pony, Flux.1 D)
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={editLoraBaseModel}
+                                          onChange={(e) => setEditLoraBaseModel(e.target.value)}
+                                          placeholder="예: Illustrious, NoobAI, Pony, SDXL 1.0"
+                                          className="kora-input w-full h-8 px-2 rounded-lg text-[11px] font-mono text-slate-900 dark:text-white"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                          메모 (선택)
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={editLoraNotes}
+                                          onChange={(e) => setEditLoraNotes(e.target.value)}
+                                          placeholder="권장 스텝/사용 팁"
+                                          className="kora-input w-full h-8 px-2 rounded-lg text-[11px] text-slate-900 dark:text-white"
+                                        />
+                                      </div>
                                     </div>
-                                  </div>
-                                  <div className="flex justify-end gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => setEditingLoraMetaId(null)}
-                                      className="kora-btn-glass h-7 px-2.5 rounded-lg text-[10.5px] font-semibold"
-                                    >
-                                      취소
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const parsedStrength = editLoraRecStrength.trim()
-                                          ? Number(editLoraRecStrength.trim())
-                                          : NaN;
-                                        const validStrength = Number.isFinite(parsedStrength)
-                                          ? parsedStrength
-                                          : undefined;
-                                        saveLoraMetadata(
-                                          lora,
-                                          {
-                                            triggerWords:
-                                              normalizeLoraTriggerWords(editLoraTriggersText),
-                                            recommendedStrength: validStrength,
-                                            notes: editLoraNotes.trim() || undefined,
-                                            sourceUrl: loraMeta?.sourceUrl,
-                                          },
-                                          { overwriteExisting: true }
-                                        );
+                                    <div className="flex justify-end gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingLoraMetaId(null)}
+                                        className="kora-btn-glass h-7 px-2.5 rounded-lg text-[10.5px] font-semibold"
+                                      >
+                                        취소
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const parsedStrength = editLoraRecStrength.trim()
+                                            ? Number(editLoraRecStrength.trim())
+                                            : NaN;
+                                          const validStrength = Number.isFinite(parsedStrength)
+                                            ? parsedStrength
+                                            : undefined;
+                                          saveLoraMetadata(
+                                            lora,
+                                            {
+                                              triggerWords:
+                                                normalizeLoraTriggerWords(editLoraTriggersText),
+                                              recommendedStrength: validStrength,
+                                              baseModel: editLoraBaseModel.trim(),
+                                              displayName: loraMeta?.displayName,
+                                              notes: editLoraNotes.trim() || undefined,
+                                              sourceUrl: loraMeta?.sourceUrl,
+                                            },
+                                            { overwriteExisting: true }
+                                          );
                                         if (validStrength !== undefined) {
                                           const next = [...(settings.activeLoras || [])];
                                           next[idx] = { ...lora, weight: validStrength };
@@ -3796,6 +3768,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         existingModels={studio.models}
         vaultFiles={vaultFiles}
         onVaultFilesUpdated={refreshVaultFiles}
+        onOpenModelHub={onOpenModelHub}
         onClose={() => setEditingModel(null)}
         onSave={handleSaveModelConfig}
         onDelete={handleDeleteModel}

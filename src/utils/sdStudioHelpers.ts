@@ -37,6 +37,41 @@ export function isSdVaultModelPath(filePath?: string): boolean {
   );
 }
 
+export function isSdVaultLoraPath(filePath?: string): boolean {
+  if (!filePath) return false;
+  const norm = filePath.replace(/\\/g, '/').toLowerCase();
+  return (
+    norm.includes('/rona_vault/sd_models/loras/') ||
+    norm.includes('/kora_vault/sd_models/loras/') ||
+    norm.startsWith('rona_vault/sd_models/loras/') ||
+    norm.startsWith('kora_vault/sd_models/loras/')
+  );
+}
+
+export function getVaultIsolationStatus(
+  filePath?: string
+): 'rona_vault' | 'kora_vault' | 'external' {
+  if (!filePath) return 'external';
+  const norm = filePath.replace(/\\/g, '/').toLowerCase();
+  if (
+    norm.includes('/rona_vault/llm_models/') ||
+    norm.includes('/rona_vault/sd_models/') ||
+    norm.startsWith('rona_vault/llm_models/') ||
+    norm.startsWith('rona_vault/sd_models/')
+  ) {
+    return 'rona_vault';
+  }
+  if (
+    norm.includes('/kora_vault/llm_models/') ||
+    norm.includes('/kora_vault/sd_models/') ||
+    norm.startsWith('kora_vault/llm_models/') ||
+    norm.startsWith('kora_vault/sd_models/')
+  ) {
+    return 'kora_vault';
+  }
+  return 'external';
+}
+
 export function isExcludedImageModelPath(filePath?: string): boolean {
   if (!filePath) return false;
   if (isSdVaultModelPath(filePath)) return true;
@@ -72,23 +107,30 @@ export function syncSdModelsRegistry(
   }
 }
 
-async function extractSafetensorsTriggersFromBrowserFile(file: File): Promise<string[]> {
+async function extractSafetensorsMetaFromBrowserFile(
+  file: File
+): Promise<{ triggers: string[]; baseModel?: string }> {
   try {
-    if (!file.name.toLowerCase().endsWith('.safetensors') || file.size < 12) return [];
+    if (!file.name.toLowerCase().endsWith('.safetensors') || file.size < 12) {
+      return { triggers: [] };
+    }
     const lenBuf = await file.slice(0, 8).arrayBuffer();
     const view = new DataView(lenBuf);
     const low = view.getUint32(0, true);
     const high = view.getUint32(4, true);
     const headerLen = low + high * 0x100000000;
     if (!Number.isFinite(headerLen) || headerLen <= 2 || headerLen > 2 * 1024 * 1024) {
-      return [];
+      return { triggers: [] };
     }
     const headerBuf = await file.slice(8, 8 + headerLen).arrayBuffer();
     const jsonText = new TextDecoder('utf-8', { fatal: false }).decode(headerBuf);
     const parsed = JSON.parse(jsonText) as { __metadata__?: Record<string, unknown> };
-    return extractLoraTriggersFromSafetensorsMetadata(parsed?.__metadata__);
+    return {
+      triggers: extractLoraTriggersFromSafetensorsMetadata(parsed?.__metadata__),
+      baseModel: extractLoraBaseModelFromSafetensorsMetadata(parsed?.__metadata__, file.name),
+    };
   } catch {
-    return [];
+    return { triggers: [] };
   }
 }
 
@@ -96,15 +138,23 @@ function enrichPickedVaultFileTriggers(
   entry: PickedSdVaultFile,
   category: SdVaultCategory
 ): PickedSdVaultFile {
-  if (
-    category !== 'loras' ||
-    (entry.extractedTriggers && entry.extractedTriggers.length > 0) ||
-    !entry.safetensorsMetadataJson
-  ) {
+  if (category !== 'loras') {
     return entry;
   }
-  const triggers = extractLoraTriggersFromSafetensorsMetadata(entry.safetensorsMetadataJson);
-  return triggers.length > 0 ? { ...entry, extractedTriggers: triggers } : entry;
+  const triggers =
+    entry.extractedTriggers && entry.extractedTriggers.length > 0
+      ? entry.extractedTriggers
+      : entry.safetensorsMetadataJson
+        ? extractLoraTriggersFromSafetensorsMetadata(entry.safetensorsMetadataJson)
+        : [];
+  const baseModel =
+    entry.extractedBaseModel ||
+    extractLoraBaseModelFromSafetensorsMetadata(entry.safetensorsMetadataJson, entry.name);
+  return {
+    ...entry,
+    ...(triggers.length > 0 ? { extractedTriggers: triggers } : {}),
+    ...(baseModel ? { extractedBaseModel: baseModel } : {}),
+  };
 }
 
 export async function pickSdFilesWithVaultFallback(
@@ -148,10 +198,10 @@ export async function pickSdFilesWithVaultFallback(
       }
       const mapped = await Promise.all(
         list.map(async (file) => {
-          const extractedTriggers =
+          const meta =
             category === 'loras' && file.name.toLowerCase().endsWith('.safetensors')
-              ? await extractSafetensorsTriggersFromBrowserFile(file)
-              : [];
+              ? await extractSafetensorsMetaFromBrowserFile(file)
+              : { triggers: [] as string[], baseModel: undefined };
           return {
             path: file.name,
             name: file.name,
@@ -159,7 +209,8 @@ export async function pickSdFilesWithVaultFallback(
             category,
             copied: false,
             inVault: false,
-            ...(extractedTriggers.length > 0 ? { extractedTriggers } : {}),
+            ...(meta.triggers.length > 0 ? { extractedTriggers: meta.triggers } : {}),
+            ...(meta.baseModel ? { extractedBaseModel: meta.baseModel } : {}),
           };
         })
       );
@@ -205,10 +256,10 @@ export async function pickSdFileWithVaultFallback(
         finish(null);
         return;
       }
-      const extractedTriggers =
+      const meta =
         category === 'loras' && file.name.toLowerCase().endsWith('.safetensors')
-          ? await extractSafetensorsTriggersFromBrowserFile(file)
-          : [];
+          ? await extractSafetensorsMetaFromBrowserFile(file)
+          : { triggers: [] as string[], baseModel: undefined };
       finish({
         path: file.name,
         name: file.name,
@@ -216,7 +267,8 @@ export async function pickSdFileWithVaultFallback(
         category,
         copied: false,
         inVault: false,
-        ...(extractedTriggers.length > 0 ? { extractedTriggers } : {}),
+        ...(meta.triggers.length > 0 ? { extractedTriggers: meta.triggers } : {}),
+        ...(meta.baseModel ? { extractedBaseModel: meta.baseModel } : {}),
       });
     };
     input.oncancel = () => finish(null);
@@ -247,7 +299,6 @@ export function collectSdModelVaultPaths(model?: SdModelConfig | null): string[]
     model.photoMakerPath,
     model.pulidPath,
     model.motionModulePath,
-    ...(model.pinnedLoras || []).map((l) => l.filePath || l.name),
     ...(model.embeddings || []).map((e) => e.path),
   ];
   return raw.filter((p): p is string => Boolean(p && p.trim()));
@@ -273,7 +324,7 @@ export async function cleanupUnusedSdVaultFiles(
     new Set(
       candidatePaths
         .map((p) => (p || '').trim())
-        .filter((p) => p && isSdVaultModelPath(p) && !stillReferenced.has(p))
+        .filter((p) => p && isSdVaultModelPath(p) && !isSdVaultLoraPath(p) && !stillReferenced.has(p))
     )
   );
   for (const filePath of uniqueCandidates) {
@@ -2093,6 +2144,14 @@ export function getLoraMetadata(
           typeof hit.recommendedStrength === 'number' && Number.isFinite(hit.recommendedStrength)
             ? hit.recommendedStrength
             : undefined,
+        baseModel:
+          typeof hit.baseModel === 'string' && hit.baseModel.trim()
+            ? hit.baseModel.trim()
+            : undefined,
+        displayName:
+          typeof hit.displayName === 'string' && hit.displayName.trim()
+            ? hit.displayName.trim()
+            : undefined,
         notes: typeof hit.notes === 'string' ? hit.notes : undefined,
         sourceUrl: typeof hit.sourceUrl === 'string' ? hit.sourceUrl : undefined,
         updatedAt: typeof hit.updatedAt === 'string' ? hit.updatedAt : undefined,
@@ -2137,17 +2196,38 @@ export function saveLoraMetadata(
     ? incomingUrl || existing?.sourceUrl
     : existing?.sourceUrl || incomingUrl || undefined;
 
+  const hasBaseModelPatch = 'baseModel' in patch;
+  const incomingBaseModel =
+    typeof patch.baseModel === 'string' ? patch.baseModel.trim() : undefined;
+  const baseModel = hasBaseModelPatch
+    ? overwrite
+      ? incomingBaseModel || undefined
+      : existing?.baseModel || incomingBaseModel || undefined
+    : existing?.baseModel;
+
+  const hasDisplayNamePatch = 'displayName' in patch;
+  const incomingDisplayName =
+    typeof patch.displayName === 'string' ? patch.displayName.trim() : undefined;
+  const displayName = hasDisplayNamePatch
+    ? overwrite
+      ? incomingDisplayName || undefined
+      : existing?.displayName || incomingDisplayName || undefined
+    : existing?.displayName;
+
   const entry: LoraMetadataEntry = {
     triggerWords,
     ...(recommendedStrength !== undefined ? { recommendedStrength } : {}),
+    ...(baseModel ? { baseModel } : {}),
+    ...(displayName ? { displayName } : {}),
     ...(notes ? { notes } : {}),
     ...(sourceUrl ? { sourceUrl } : {}),
     updatedAt: new Date().toISOString(),
   };
 
   const keys = buildLoraMetadataKeys(ref);
+  const fileKeys = keys.filter((k) => k.startsWith('file:'));
   const stableKeys = keys.filter((k) => k.startsWith('file:') || k.startsWith('name:'));
-  const targetKeys = stableKeys.length > 0 ? stableKeys : keys;
+  const targetKeys = fileKeys.length > 0 ? Array.from(new Set([...fileKeys, ...stableKeys])) : stableKeys.length > 0 ? stableKeys : keys;
 
   if (targetKeys.length > 0) {
     for (const k of targetKeys) {
@@ -2297,4 +2377,203 @@ export function extractLoraTriggersFromSafetensorsMetadata(
     }
   }
   return [];
+}
+
+export function deleteLoraMetadata(ref: {
+  id?: string;
+  name?: string;
+  filePath?: string;
+  fileName?: string;
+}): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const map = loadLoraMetadataMap();
+    const keys = buildLoraMetadataKeys(ref);
+    const fileKey = normalizeModelMatchKey(ref.filePath || ref.fileName);
+    const nameKey = normalizeModelMatchKey(ref.name);
+    const allTargets = new Set<string>([
+      ...keys,
+      ...(fileKey ? [fileKey] : []),
+      ...(nameKey ? [nameKey] : []),
+    ]);
+    let changed = false;
+    for (const k of allTargets) {
+      if (k && k in map) {
+        delete map[k];
+        changed = true;
+      }
+    }
+    if (changed) {
+      localStorage.setItem(LORA_METADATA_STORAGE_KEY, JSON.stringify(map));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('kora:lora-metadata-updated'));
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function normalizeLoraBaseModelLabel(raw?: string): string {
+  const clean = String(raw || '').replace(/^base_model:/i, '').trim();
+  if (!clean) return '';
+  const lower = clean.toLowerCase();
+  if (/illustrious/i.test(lower)) return 'Illustrious';
+  if (/noobai|\bnoob\b/i.test(lower)) return 'NoobAI';
+  if (/pony/i.test(lower)) return 'Pony';
+  if (/flux\.?2|flux2/i.test(lower)) return 'Flux.2';
+  if (/flux\.?1[\s._-]*s|flux1[\s._-]*schnell|flux[\s._-]*schnell/i.test(lower)) return 'Flux.1 S';
+  if (/flux\.?1[\s._-]*d|flux1[\s._-]*dev|flux[\s._-]*dev|\bflux\b/i.test(lower)) return 'Flux.1 D';
+  if (/anima/i.test(lower)) return 'Anima';
+  if (/qwen[\s._-]*image/i.test(lower)) return 'Qwen-Image';
+  if (/moss/i.test(lower)) return 'MOSS';
+  if (/z[\s._-]*image/i.test(lower)) return 'Z-Image';
+  if (/wan[\s._-]*2\.?2/i.test(lower)) return 'Wan 2.2';
+  if (/wan[\s._-]*2\.?1|\bwan\b/i.test(lower)) return 'Wan 2.1';
+  if (/sd[\s._-]*3\.?5/i.test(lower)) return 'SD 3.5';
+  if (/sd[\s._-]*3(\.0)?\b/i.test(lower)) return 'SD 3';
+  if (/chroma/i.test(lower)) return 'Chroma';
+  if (/sdxl|stable[-_ ]?diffusion[-_ ]?xl|xl_base/i.test(lower)) return 'SDXL 1.0';
+  if (/sd[\s._-]*1\.?5|sd15|v1[-_.]?5|sd_v1/i.test(lower)) return 'SD 1.5';
+  return clean;
+}
+
+export function extractLoraBaseModelFromSafetensorsMetadata(
+  metaInput: string | Record<string, unknown> | null | undefined,
+  fileNameHint?: string
+): string | undefined {
+  let meta: Record<string, unknown> | null = null;
+  if (typeof metaInput === 'string') {
+    try {
+      const parsed = JSON.parse(metaInput);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        meta = parsed as Record<string, unknown>;
+      }
+    } catch {
+      meta = null;
+    }
+  } else if (metaInput && typeof metaInput === 'object' && !Array.isArray(metaInput)) {
+    meta = metaInput;
+  }
+
+  if (meta) {
+    const candidateFields = [
+      'ss_base_model_version',
+      'modelspec.architecture',
+      'modelspec.base_model',
+      'ss_sd_model_name',
+      'modelspec.title',
+    ];
+    for (const key of candidateFields) {
+      const val = meta[key];
+      if (typeof val === 'string' && val.trim()) {
+        const norm = normalizeLoraBaseModelLabel(val);
+        if (norm) return norm;
+      }
+    }
+    const netMod = typeof meta.ss_network_module === 'string' ? meta.ss_network_module : '';
+    if (/flux/i.test(netMod)) return 'Flux.1 D';
+    if (/sdxl/i.test(netMod)) return 'SDXL 1.0';
+    if (String(meta.ss_v2 || '').toLowerCase() === 'true') return 'SD 2.1';
+  }
+
+  if (fileNameHint) {
+    const inferred = normalizeLoraBaseModelLabel(
+      fileNameHint.match(
+        /(illustrious|noobai|pony|flux\.?2|flux\.?1[\s._-]*[ds]|flux|anima|qwen[-_ ]?image|moss|z[-_ ]?image|wan[\s._-]*2\.?[12]|sd[\s._-]*3\.?5|chroma|sdxl|sd15|sd1\.5)/i
+      )?.[0]
+    );
+    if (inferred) return inferred;
+  }
+  return undefined;
+}
+
+export function inferLoraBaseModelFromHints(hints: {
+  explicitBaseModel?: string;
+  baseModels?: string[];
+  tags?: string[];
+  repoId?: string;
+  fileName?: string;
+}): string | undefined {
+  if (hints.explicitBaseModel?.trim()) {
+    return normalizeLoraBaseModelLabel(hints.explicitBaseModel);
+  }
+  for (const bm of hints.baseModels || []) {
+    const norm = normalizeLoraBaseModelLabel(bm);
+    if (norm) return norm;
+  }
+  for (const tg of hints.tags || []) {
+    if (/^base_model:/i.test(tg)) {
+      const raw = tg.replace(/^base_model:(?:adapter:|quantized:|finetune:)?/i, '');
+      const norm = normalizeLoraBaseModelLabel(raw);
+      if (norm) return norm;
+    }
+  }
+  const combined = `${(hints.tags || []).join(' ')} ${hints.repoId || ''} ${hints.fileName || ''}`;
+  const match = combined.match(
+    /(illustrious|noobai|pony|flux\.?2|flux\.?1[\s._-]*[ds]|flux|anima|qwen[-_ ]?image|moss|z[-_ ]?image|wan[\s._-]*2\.?[12]|sd[\s._-]*3\.?5|chroma|sdxl|sd15|sd1\.5)/i
+  );
+  if (match?.[0]) {
+    const norm = normalizeLoraBaseModelLabel(match[0]);
+    if (norm) return norm;
+  }
+  return undefined;
+}
+
+export const VAULT_ASSET_DISPLAY_NAMES_KEY = 'kora_vault_asset_display_names_v1';
+
+function buildVaultAssetNameKey(filePath: string): string {
+  const clean = (filePath || '').trim();
+  if (!clean) return '';
+  return normalizeModelMatchKey(clean) || clean.toLowerCase();
+}
+
+export function loadVaultAssetDisplayNames(): Record<string, string> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(VAULT_ASSET_DISPLAY_NAMES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+export function getVaultAssetDisplayName(
+  filePath: string,
+  fallbackName: string,
+  mapOverride?: Record<string, string>
+): string {
+  const map = mapOverride || loadVaultAssetDisplayNames();
+  const key = buildVaultAssetNameKey(filePath);
+  const rawKey = (filePath || '').trim().toLowerCase();
+  const hit = (key && map[key]) || (rawKey && map[rawKey]);
+  return typeof hit === 'string' && hit.trim() ? hit.trim() : fallbackName;
+}
+
+export function setVaultAssetDisplayName(filePath: string, displayName: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const map = loadVaultAssetDisplayNames();
+    const key = buildVaultAssetNameKey(filePath);
+    const trimmed = (displayName || '').trim();
+    if (!key) return;
+    if (!trimmed) {
+      delete map[key];
+    } else {
+      map[key] = trimmed;
+    }
+    localStorage.setItem(VAULT_ASSET_DISPLAY_NAMES_KEY, JSON.stringify(map));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kora:vault-asset-names-updated'));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function deleteVaultAssetDisplayName(filePath: string): void {
+  setVaultAssetDisplayName(filePath, '');
 }

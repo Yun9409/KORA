@@ -2767,10 +2767,18 @@ export default function App() {
                 settings={settings}
                 models={models}
                 onAddModel={(m) => setModels((prev) => [m, ...prev])}
+                onUpdateModel={(m) =>
+                  setModels((prev) => prev.map((x) => (x.id === m.id ? m : x)))
+                }
+                onDeleteModel={(id) =>
+                  setModels((prev) => prev.filter((x) => x.id !== id))
+                }
                 onUpdateSettings={updateSettings}
                 initialContext={modelHubContext}
                 onOpenSettingsApp={() => navigateToTab('settings')}
                 onOpenTokenSettingsInApp={openHubTokenSettingsInSettingsView}
+                onOpenChat={() => navigateToTab('chat')}
+                onOpenSdStudio={() => navigateToTab('sd_studio')}
               />
             )}
 
