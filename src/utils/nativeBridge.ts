@@ -529,6 +529,7 @@ export interface StartSdServerParams {
   keepVaeOnCpu?: string;
   diffusionFlashAttn?: string;
   vaeTiling?: string;
+  forceVaeOnCpu?: boolean;
   vulkanSafeMode?: boolean;
   vulkanCompatLevel?: 0 | 1 | 2;
 }

@@ -2111,6 +2111,21 @@ export async function dedicateResourcesForLocalImageGeneration(options?: {
 }): Promise<void> {
   if (!isNativeAndroidApp()) return;
 
+  // Fast-path: when sd-server is already alive and no local LLM/LiteRT/AICore/MLKit is active,
+  // avoid 5 ML Kit cancel RPCs, WebView cache clears, GC, and sleep delays between consecutive images.
+  if (activeLlmRequests === 0 && activeAuxRequests === 0 && activeMlKitRequests === 0) {
+    const fastStatus = await KoraOnDevice.getEngineStatus({ light: true }).catch(() => null);
+    if (
+      fastStatus &&
+      fastStatus.sdRunning &&
+      !fastStatus.llamaRunning &&
+      !fastStatus.liteRtLoaded &&
+      !fastStatus.aiCoreLoaded
+    ) {
+      return;
+    }
+  }
+
   // Stage 1: Abort background tasks, active local LLM/ML Kit work, and pending idle timers
   options?.onStatus?.('백그라운드 작업 및 로컬 추론 중단 중...');
   abortBackgroundLlm();

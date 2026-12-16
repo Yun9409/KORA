@@ -184,7 +184,7 @@ export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> =
           onClick={() => void handleRefine()}
           className={`${
             compact ? 'h-7 px-2.5 text-[10.5px]' : 'h-8 px-2.5 text-[11px]'
-          } rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/14 hover:bg-[#3B9EFF]/22 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold flex items-center gap-1 whitespace-nowrap transition-colors disabled:opacity-45`}
+          } rounded-lg border border-[var(--kora-accent)]/45 bg-[var(--kora-accent-soft)] hover:brightness-105 text-[var(--kora-accent-text)] font-semibold flex items-center gap-1 whitespace-nowrap transition-colors disabled:opacity-45`}
           title="한글 초안을 디테일한 영문 이미지 생성 프롬프트로 다듬어 번역합니다"
         >
           {refining ? (

@@ -3114,6 +3114,7 @@ async function ensureEmbeddedLocalSdServer(
     vulkanCompatLevel?: 0 | 1 | 2;
     forceCpu?: boolean;
     forceBackend?: 'opencl' | 'vulkan' | 'cpu';
+    forceVaeOnCpu?: boolean;
   }
 ): Promise<{
   token: string;
@@ -3122,8 +3123,11 @@ async function ensureEmbeddedLocalSdServer(
   diagSummary?: string;
   availRamMb?: number;
   totalRamMb?: number;
+  reused?: boolean;
+  prepMs: number;
   selectedModel: Awaited<ReturnType<typeof resolveSelectedSdModelWithVaultPairing>>['selectedModel'];
 }> {
+  const prepStartMs = Date.now();
   const rootBase = normalizeUrl(targetBase).replace(/\/(sdapi|sdcpp)\/v1.*$/i, '');
   let port = 8081;
   try {
@@ -3250,6 +3254,7 @@ async function ensureEmbeddedLocalSdServer(
     keepVaeOnCpu: selectedModel?.keepVaeOnCpu || undefined,
     diffusionFlashAttn: selectedModel?.diffusionFlashAttn || undefined,
     vaeTiling: selectedModel?.vaeTilingDefault || undefined,
+    forceVaeOnCpu: Boolean(runtimeOverrides?.forceVaeOnCpu),
     vulkanSafeMode: Boolean(runtimeOverrides?.vulkanSafeMode),
     vulkanCompatLevel: runtimeOverrides?.vulkanCompatLevel,
   });
@@ -3265,7 +3270,9 @@ async function ensureEmbeddedLocalSdServer(
       accelerator: startRes.backend,
       fallbackReason: startRes.fallbackReason || undefined,
       diagSummary: startRes.diagSummary || undefined,
-      phase: `${startRes.backend} 엔진 준비 완료 — 요청 전송 중...`,
+      phase: startRes.reused
+        ? `${startRes.backend} 엔진 재사용 준비 완료 — 요청 전송 중...`
+        : `${startRes.backend} 엔진 준비 완료 — 요청 전송 중...`,
     });
   }
   if (startRes?.convertedModelPath && selectedModel?.id && normalizedWeightType) {
@@ -3284,6 +3291,8 @@ async function ensureEmbeddedLocalSdServer(
     diagSummary: startRes?.diagSummary || undefined,
     availRamMb: startRes?.availRamMb,
     totalRamMb: startRes?.totalRamMb,
+    reused: Boolean(startRes?.reused),
+    prepMs: Math.max(0, Date.now() - prepStartMs),
     selectedModel,
   };
 }
@@ -3310,8 +3319,18 @@ function buildSdCppImgGenPayload(options: {
   resolvedLoras: Array<{ path: string; multiplier: number }>;
   availRamMb?: number;
   totalRamMb?: number;
+  serverReused?: boolean;
 }): Record<string, unknown> {
-  const { settings, params, usedSeed, selectedModel, resolvedLoras, availRamMb, totalRamMb } = options;
+  const {
+    settings,
+    params,
+    usedSeed,
+    selectedModel,
+    resolvedLoras,
+    availRamMb,
+    totalRamMb,
+    serverReused,
+  } = options;
   const sdStudio = resolveSdStudioSettings(settings.sdStudio);
   const showPreview = sdStudio.showDiffusionProcess ?? true;
 
@@ -3380,7 +3399,7 @@ function buildSdCppImgGenPayload(options: {
     output_format: 'png',
     output_compression: 100,
     preview: showPreview ? (selectedModel?.taePath?.trim() ? 'tae' : 'proj') : 'none',
-    preview_interval: Math.max(1, Math.round(sdStudio.previewStride || 1)),
+    preview_interval: Math.max(1, Math.round(sdStudio.previewStride || 2)),
     sample_params: sampleParams,
   };
 
@@ -3410,7 +3429,10 @@ function buildSdCppImgGenPayload(options: {
         : 'default';
   const pixels = width * height;
   const isImg2Img = Boolean(params.initImageDataUrl);
-  const hasRoomyRam = availRamMb === undefined || availRamMb <= 0 || availRamMb >= 4608;
+  // When sd-server is already running (reused), DiT weights are already allocated in RAM,
+  // so 1.5 GiB free headroom is sufficient for untiled VAE decode; cold boot checks 4 GiB.
+  const roomyThresholdMb = serverReused ? 1536 : 4096;
+  const hasRoomyRam = availRamMb === undefined || availRamMb <= 0 || availRamMb >= roomyThresholdMb;
   const autoTileAbovePixels = !hasRoomyRam
     ? 512 * 512
     : isImg2Img
@@ -3640,18 +3662,22 @@ async function drainResidualNativeSdCppJob(
   }
 }
 
-function formatSdThreeStageTimingSummary(
-  teMs: number,
-  ditMs: number,
-  steps: number,
-  vaeMs: number
-): string {
-  const teSec = Math.max(0, teMs) / 1000;
-  const ditSec = Math.max(0, ditMs) / 1000;
-  const vaeSec = Math.max(0, vaeMs) / 1000;
-  const effSteps = Math.max(1, steps);
+function formatSdStageTimingSummary(options: {
+  prepMs: number;
+  serverReused?: boolean;
+  teMs: number;
+  ditMs: number;
+  steps: number;
+  vaeMs: number;
+}): string {
+  const prepSec = Math.max(0, options.prepMs) / 1000;
+  const teSec = Math.max(0, options.teMs) / 1000;
+  const ditSec = Math.max(0, options.ditMs) / 1000;
+  const vaeSec = Math.max(0, options.vaeMs) / 1000;
+  const effSteps = Math.max(1, options.steps);
   const perStep = ditSec / effSteps;
-  return `TE(인코딩) ${teSec.toFixed(1)}s · DiT(샘플링) ${ditSec.toFixed(1)}s (${perStep.toFixed(1)}s/step) · VAE(디코딩) ${vaeSec.toFixed(1)}s`;
+  const reusedTag = options.serverReused ? '(재사용)' : '';
+  return `준비/로드 ${prepSec.toFixed(1)}s${reusedTag} · TE 인코딩 ${teSec.toFixed(1)}s · DiT 샘플링 ${ditSec.toFixed(1)}s (${perStep.toFixed(1)}s/step) · VAE 디코딩 ${vaeSec.toFixed(1)}s`;
 }
 
 async function generateViaNativeSdCpp(options: {
@@ -3667,6 +3693,8 @@ async function generateViaNativeSdCpp(options: {
   initialDiagSummary?: string;
   availRamMb?: number;
   totalRamMb?: number;
+  prepMs?: number;
+  serverReused?: boolean;
 }): Promise<GenerateImageResult> {
   const {
     rootBase,
@@ -3681,6 +3709,8 @@ async function generateViaNativeSdCpp(options: {
     initialDiagSummary,
     availRamMb,
     totalRamMb,
+    prepMs = 0,
+    serverReused = false,
   } = options;
 
   const selectedModel = getSelectedSdModelConfig(settings);
@@ -3713,6 +3743,7 @@ async function generateViaNativeSdCpp(options: {
     resolvedLoras,
     availRamMb,
     totalRamMb,
+    serverReused,
   });
 
   await drainResidualNativeSdCppJob(rootBase, token, extraHeaders, params.signal);
@@ -3785,7 +3816,7 @@ async function generateViaNativeSdCpp(options: {
   let cachedNativeStatus: Awaited<ReturnType<typeof KoraOnDevice.getSdServerStatus>> | null = null;
   let pollTick = 0;
   let consecutiveHttpErrors = 0;
-  const POLL_INTERVAL_MS = 800;
+  const POLL_INTERVAL_MS = 450;
   const expectedSamplingSteps = Math.max(1, Math.round(settings.imgSteps || 20));
   let lastSamplingStep = 0;
   let lastSamplingTotal = expectedSamplingSteps;
@@ -3804,7 +3835,7 @@ async function generateViaNativeSdCpp(options: {
         throw createAbortError();
       }
 
-      const shouldQueryNativeStatus = isNativeLoopback && (pollTick === 0 || pollTick % 3 === 0);
+      const shouldQueryNativeStatus = isNativeLoopback && (pollTick === 0 || pollTick % 4 === 0);
       pollTick += 1;
 
       const [jobOutcome, freshNativeStatus] = await Promise.all([
@@ -3928,14 +3959,20 @@ async function generateViaNativeSdCpp(options: {
             : postSamplingStartWallMs > 0
               ? Math.max(100, nowWall - postSamplingStartWallMs)
               : 0;
-        const timingSummary =
-          nativeStatus?.timingSummary?.trim() ||
-          formatSdThreeStageTimingSummary(
-            fallbackTeMs,
-            fallbackDitMs,
-            lastSamplingTotal,
-            fallbackVaeMs
-          );
+        const prepLabel = `준비/로드 ${(Math.max(0, prepMs) / 1000).toFixed(1)}s${serverReused ? '(재사용)' : ''}`;
+        const nativeThreeStage = nativeStatus?.timingSummary?.trim() || '';
+        const timingSummary = nativeThreeStage
+          ? nativeThreeStage.startsWith('준비/로드')
+            ? nativeThreeStage
+            : `${prepLabel} · ${nativeThreeStage}`
+          : formatSdStageTimingSummary({
+              prepMs,
+              serverReused,
+              teMs: fallbackTeMs,
+              ditMs: fallbackDitMs,
+              steps: lastSamplingTotal,
+              vaeMs: fallbackVaeMs,
+            });
         const baseDiag = formatDiagWithPreview(nativeStatus?.diagSummary || initialDiagSummary);
         const finalDiag =
           timingSummary && baseDiag && !baseDiag.includes('[KORA-SD-TIME]')
@@ -4092,7 +4129,48 @@ async function generateViaNativeSdCpp(options: {
       const effAccel = nativeStatus?.backend || initialBackendLabel || '';
       const effFallback = nativeStatus?.fallbackReason || initialFallbackReason;
       const effDiag = formatDiagWithPreview(nativeStatus?.diagSummary || initialDiagSummary);
-      const nextProgressSig = `${phaseText}|${lastSamplingStep}/${lastSamplingTotal}|${percent}|${etaSeconds ?? -1}|${lastPreviewStepKey}|${effAccel}|${effFallback || ''}|${nativeStatus?.lastLog || ''}`;
+      const prepSec = (Math.max(0, prepMs) / 1000).toFixed(1);
+      const reusedTag = serverReused ? '(재사용)' : '';
+      const liveTimingParts: string[] = [`준비/로드 ${prepSec}s${reusedTag}`];
+      const liveTeMs =
+        polledTeMs > 0
+          ? polledTeMs
+          : samplingStartWallMs > jobWallStartMs
+            ? samplingStartWallMs - jobWallStartMs
+            : 0;
+      if (liveTeMs > 0) {
+        liveTimingParts.push(`TE 인코딩 ${(liveTeMs / 1000).toFixed(1)}s`);
+      }
+      if (hasEnteredSampling) {
+        const liveDitMs =
+          polledDitMs > 0
+            ? polledDitMs
+            : samplingStartWallMs > 0
+              ? (postSamplingStartWallMs > samplingStartWallMs
+                  ? postSamplingStartWallMs
+                  : Date.now()) - samplingStartWallMs
+              : 0;
+        if (liveDitMs > 0) {
+          const perStepStr =
+            lastSamplingStep > 0
+              ? ` (${(liveDitMs / 1000 / lastSamplingStep).toFixed(1)}s/step)`
+              : '';
+          liveTimingParts.push(`DiT 샘플링 ${(liveDitMs / 1000).toFixed(1)}s${perStepStr}`);
+        }
+      }
+      if (isPostSamplingStage) {
+        const liveVaeMs =
+          polledVaeMs > 0
+            ? polledVaeMs
+            : postSamplingStartWallMs > 0
+              ? Date.now() - postSamplingStartWallMs
+              : 0;
+        if (liveVaeMs > 0) {
+          liveTimingParts.push(`VAE 디코딩 ${(liveVaeMs / 1000).toFixed(1)}s`);
+        }
+      }
+      const liveTimingSummary = liveTimingParts.join(' · ');
+      const nextProgressSig = `${phaseText}|${lastSamplingStep}/${lastSamplingTotal}|${percent}|${etaSeconds ?? -1}|${lastPreviewStepKey}|${effAccel}|${effFallback || ''}|${liveTimingSummary}|${nativeStatus?.lastLog || ''}`;
 
       if (nextProgressSig !== lastProgressSignature) {
         lastProgressSignature = nextProgressSig;
@@ -4106,6 +4184,7 @@ async function generateViaNativeSdCpp(options: {
           accelerator: effAccel || undefined,
           fallbackReason: effFallback || undefined,
           diagSummary: effDiag,
+          timingSummary: liveTimingSummary,
           previewDataUrl: showPreview ? lastPreviewDataUrl : undefined,
           lastLog: nativeStatus?.lastLog,
           logTail: nativeStatus?.logTail,
@@ -4209,10 +4288,12 @@ async function generateViaLanaLocalSd(
     });
   }
 
+  let lastAttemptBackendLabel = '';
   const runSdGenerationOnce = async (runtimeOverrides?: {
     vulkanSafeMode?: boolean;
     vulkanCompatLevel?: 0 | 1 | 2;
     forceBackend?: 'opencl' | 'vulkan' | 'cpu';
+    forceVaeOnCpu?: boolean;
     explicitFallbackReason?: string;
   }): Promise<GenerateImageResult> => {
     let backendLabel: string | undefined;
@@ -4220,6 +4301,9 @@ async function generateViaLanaLocalSd(
     let diagSummary: string | undefined;
     let availRamMb: number | undefined;
     let totalRamMb: number | undefined;
+    let prepMs = 0;
+    let serverReused = false;
+    const capStartMs = Date.now();
     if (isNativeLoopbackSd) {
       const ensured = await ensureEmbeddedLocalSdServer(
         settings,
@@ -4230,13 +4314,19 @@ async function generateViaLanaLocalSd(
       );
       token = ensured.token;
       backendLabel = ensured.backendLabel;
+      if (backendLabel) lastAttemptBackendLabel = backendLabel;
       fallbackReason = ensured.fallbackReason || fallbackReason;
       diagSummary = ensured.diagSummary;
       availRamMb = ensured.availRamMb;
       totalRamMb = ensured.totalRamMb;
+      prepMs = ensured.prepMs;
+      serverReused = Boolean(ensured.reused);
     }
 
     const caps = await fetchSdCppCapabilities(rootBase, token);
+    if (isNativeLoopbackSd) {
+      prepMs = Math.max(prepMs, Date.now() - capStartMs);
+    }
     let result: GenerateImageResult;
     if (caps) {
       result = await generateViaNativeSdCpp({
@@ -4251,6 +4341,8 @@ async function generateViaLanaLocalSd(
         initialDiagSummary: diagSummary,
         availRamMb,
         totalRamMb,
+        prepMs,
+        serverReused,
       });
     } else if (isNativeLoopbackSd) {
       throw new Error(
@@ -4310,6 +4402,30 @@ async function generateViaLanaLocalSd(
       const userBackend = (selectedModel?.backend || 'default').toLowerCase();
       if (userBackend !== 'cpu' && isOpenClRuntimeError(firstMsg, st?.logTail)) {
         const oclErrBrief = firstMsg.split('\n')[0].slice(0, 120);
+        const effActiveLabel = st?.backend || lastAttemptBackendLabel || '';
+        const wasOpenClVae = effActiveLabel.includes('VAE:OpenCL');
+        if (wasOpenClVae) {
+          params.onProgress?.({
+            fallbackReason: oclErrBrief,
+            phase: `OpenCL VAE 오류 감지 — DiT는 OpenCL 유지하고 VAE만 CPU로 재시도 중...`,
+          });
+          await KoraOnDevice.stopSdServer().catch(() => {});
+          try {
+            return await runSdGenerationOnce({
+              forceBackend: 'opencl',
+              forceVaeOnCpu: true,
+              explicitFallbackReason: `VAE:CPU 전환 (${oclErrBrief})`,
+            });
+          } catch (vaeCpuRetryErr) {
+            if (vaeCpuRetryErr instanceof Error && vaeCpuRetryErr.name === 'AbortError') throw vaeCpuRetryErr;
+            const retryMsg =
+              vaeCpuRetryErr instanceof Error ? vaeCpuRetryErr.message : String(vaeCpuRetryErr);
+            const stRetry = await KoraOnDevice.getSdServerStatus().catch(() => null);
+            if (!isOpenClRuntimeError(retryMsg, stRetry?.logTail) || params.signal?.aborted) {
+              throw vaeCpuRetryErr;
+            }
+          }
+        }
         params.onProgress?.({
           fallbackReason: oclErrBrief,
           phase: `OpenCL GPU 오류 감지(${oclErrBrief}) — Vulkan GPU 백엔드로 폴백 재시도 중...`,
@@ -5553,8 +5669,10 @@ export async function startSdStudioGeneration(
             emitSdGenSnapshot({
               progress: {
                 ...prog,
+                accelerator: prog.accelerator || prev?.accelerator,
                 fallbackReason: prog.fallbackReason || prev?.fallbackReason,
                 diagSummary: prog.diagSummary || prev?.diagSummary,
+                timingSummary: prog.timingSummary || prev?.timingSummary,
                 previewDataUrl: input.showDiffusionProcess
                   ? prog.previewDataUrl || prev?.previewDataUrl
                   : undefined,
