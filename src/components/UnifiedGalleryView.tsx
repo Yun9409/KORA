@@ -90,22 +90,25 @@ function formatDuration(sec?: number): string {
 
 const SOURCE_META: Record<
   GallerySourceType,
-  { label: string; badgeClass: string }
+  { label: string; badgeClass: string; tileBadgeClass: string }
 > = {
   webui: {
     label: 'SD · WebUI',
     badgeClass:
-      'bg-sky-500/20 text-sky-200 border-sky-400/35',
+      'bg-sky-500/15 text-sky-700 border-sky-500/35 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/35',
+    tileBadgeClass: 'bg-slate-950/75 text-sky-200 border-sky-400/50',
   },
   chat: {
     label: '채팅',
     badgeClass:
-      'bg-violet-500/20 text-violet-200 border-violet-400/35',
+      'bg-violet-500/15 text-violet-700 border-violet-500/35 dark:bg-violet-500/20 dark:text-violet-200 dark:border-violet-400/35',
+    tileBadgeClass: 'bg-slate-950/75 text-violet-200 border-violet-400/50',
   },
   import: {
     label: '가져옴',
     badgeClass:
-      'bg-emerald-500/20 text-emerald-200 border-emerald-400/35',
+      'bg-emerald-500/15 text-emerald-700 border-emerald-500/35 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/35',
+    tileBadgeClass: 'bg-slate-950/75 text-emerald-200 border-emerald-400/50',
   },
 };
 
@@ -305,6 +308,349 @@ function probeVideoFile(
   });
 }
 
+interface FullscreenImageZoomOverlayProps {
+  open: boolean;
+  src: string;
+  alt: string;
+  onClose: () => void;
+}
+
+const FullscreenImageZoomOverlay: React.FC<FullscreenImageZoomOverlayProps> = ({
+  open,
+  src,
+  alt,
+  onClose,
+}) => {
+  const MIN_SCALE = 1;
+  const MAX_SCALE = 5;
+  const DOUBLE_TAP_SCALE = 2.5;
+
+  const [scale, setScale] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [animating, setAnimating] = useState(false);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const scaleRef = useRef(1);
+  const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartRef = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+    startScale: number;
+    startPanX: number;
+    startPanY: number;
+  } | null>(null);
+  const dragStartRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startPanX: number;
+    startPanY: number;
+    moved: boolean;
+    startedOnImage: boolean;
+  } | null>(null);
+  const didMultiTouchRef = useRef(false);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+
+  scaleRef.current = scale;
+  panRef.current = pan;
+
+  useOverlayBackHandler(open, onClose);
+
+  useEffect(() => {
+    if (!open) return;
+    setScale(1);
+    setPan({ x: 0, y: 0 });
+    setAnimating(false);
+    scaleRef.current = 1;
+    panRef.current = { x: 0, y: 0 };
+    pointersRef.current.clear();
+    pinchStartRef.current = null;
+    dragStartRef.current = null;
+    didMultiTouchRef.current = false;
+    lastTapRef.current = null;
+  }, [open, src]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  const clampPan = useCallback(
+    (nextPan: { x: number; y: number }, targetScale: number): { x: number; y: number } => {
+      if (targetScale <= 1.001) return { x: 0, y: 0 };
+      const container = containerRef.current;
+      const img = imgRef.current;
+      if (!container) return nextPan;
+      const rect = container.getBoundingClientRect();
+      const baseW = img && img.offsetWidth > 0 ? img.offsetWidth : rect.width;
+      const baseH = img && img.offsetHeight > 0 ? img.offsetHeight : rect.height;
+      const maxX = Math.max(0, (baseW * targetScale - rect.width) / 2);
+      const maxY = Math.max(0, (baseH * targetScale - rect.height) / 2);
+      return {
+        x: Math.max(-maxX, Math.min(maxX, nextPan.x)),
+        y: Math.max(-maxY, Math.min(maxY, nextPan.y)),
+      };
+    },
+    [],
+  );
+
+  const applyTransform = useCallback(
+    (nextScale: number, nextPan: { x: number; y: number }, animate: boolean) => {
+      const clampedScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, nextScale));
+      const clampedPan = clampPan(nextPan, clampedScale);
+      scaleRef.current = clampedScale;
+      panRef.current = clampedPan;
+      setAnimating(animate);
+      setScale(clampedScale);
+      setPan(clampedPan);
+    },
+    [clampPan],
+  );
+
+  const zoomAroundPoint = useCallback(
+    (clientX: number, clientY: number, targetScale: number, animate: boolean) => {
+      const container = containerRef.current;
+      const s1 = Math.max(MIN_SCALE, Math.min(MAX_SCALE, targetScale));
+      if (s1 <= 1.001 || !container) {
+        applyTransform(1, { x: 0, y: 0 }, animate);
+        return;
+      }
+      const rect = container.getBoundingClientRect();
+      const dx = clientX - (rect.left + rect.width / 2);
+      const dy = clientY - (rect.top + rect.height / 2);
+      const s0 = scaleRef.current;
+      const p0 = panRef.current;
+      const nextX = dx - ((dx - p0.x) / s0) * s1;
+      const nextY = dy - ((dy - p0.y) / s0) * s1;
+      applyTransform(s1, { x: nextX, y: nextY }, animate);
+    },
+    [applyTransform],
+  );
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest('button')) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture failure
+    }
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      dragStartRef.current = null;
+      didMultiTouchRef.current = true;
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      pinchStartRef.current = {
+        dist,
+        midX,
+        midY,
+        startScale: scaleRef.current,
+        startPanX: panRef.current.x,
+        startPanY: panRef.current.y,
+      };
+      setAnimating(false);
+    } else if (pointersRef.current.size === 1) {
+      didMultiTouchRef.current = false;
+      dragStartRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startPanX: panRef.current.x,
+        startPanY: panRef.current.y,
+        moved: false,
+        startedOnImage: e.target === imgRef.current,
+      };
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointersRef.current.has(e.pointerId)) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size >= 2 && pinchStartRef.current) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const {
+        dist: startDist,
+        midX: startMidX,
+        midY: startMidY,
+        startScale,
+        startPanX,
+        startPanY,
+      } = pinchStartRef.current;
+      const nextScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, startScale * (dist / startDist)));
+      const container = containerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const dx0 = startMidX - (rect.left + rect.width / 2);
+      const dy0 = startMidY - (rect.top + rect.height / 2);
+      const dx1 = midX - (rect.left + rect.width / 2);
+      const dy1 = midY - (rect.top + rect.height / 2);
+      const nextX = dx1 - ((dx0 - startPanX) / startScale) * nextScale;
+      const nextY = dy1 - ((dy0 - startPanY) / startScale) * nextScale;
+      applyTransform(nextScale, { x: nextX, y: nextY }, false);
+    } else if (
+      pointersRef.current.size === 1 &&
+      dragStartRef.current &&
+      dragStartRef.current.pointerId === e.pointerId
+    ) {
+      const dx = e.clientX - dragStartRef.current.startX;
+      const dy = e.clientY - dragStartRef.current.startY;
+      if (Math.hypot(dx, dy) > 6) {
+        dragStartRef.current.moved = true;
+      }
+      if (scaleRef.current > 1.01) {
+        applyTransform(
+          scaleRef.current,
+          {
+            x: dragStartRef.current.startPanX + dx,
+            y: dragStartRef.current.startPanY + dy,
+          },
+          false,
+        );
+      }
+    }
+  };
+
+  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size === 1) {
+      pinchStartRef.current = null;
+      const remaining = Array.from(pointersRef.current.entries())[0];
+      if (remaining) {
+        const [remId, remPt] = remaining;
+        dragStartRef.current = {
+          pointerId: remId,
+          startX: remPt.x,
+          startY: remPt.y,
+          startPanX: panRef.current.x,
+          startPanY: panRef.current.y,
+          moved: true,
+          startedOnImage: true,
+        };
+      }
+      return;
+    }
+
+    if (pointersRef.current.size === 0) {
+      pinchStartRef.current = null;
+      if (scaleRef.current < 1.03) {
+        applyTransform(1, { x: 0, y: 0 }, true);
+      }
+      if (
+        e.type === 'pointerup' &&
+        !didMultiTouchRef.current &&
+        dragStartRef.current &&
+        !dragStartRef.current.moved
+      ) {
+        const now = Date.now();
+        if (
+          lastTapRef.current &&
+          now - lastTapRef.current.time <= 300 &&
+          Math.hypot(e.clientX - lastTapRef.current.x, e.clientY - lastTapRef.current.y) <= 36
+        ) {
+          lastTapRef.current = null;
+          if (scaleRef.current > 1.05) {
+            applyTransform(1, { x: 0, y: 0 }, true);
+          } else {
+            zoomAroundPoint(e.clientX, e.clientY, DOUBLE_TAP_SCALE, true);
+          }
+        } else if (!dragStartRef.current.startedOnImage) {
+          lastTapRef.current = null;
+          onClose();
+        } else {
+          lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+        }
+      }
+      dragStartRef.current = null;
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    zoomAroundPoint(e.clientX, e.clientY, scaleRef.current * factor, false);
+  };
+
+  return (
+    <AnimatePresence>
+      {open && src && (
+        <motion.div
+          key="gallery-fullscreen-zoom-overlay"
+          ref={containerRef}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUpOrCancel}
+          onPointerCancel={handlePointerUpOrCancel}
+          onWheel={handleWheel}
+          className="fixed inset-0 z-[90] bg-black/95 flex items-center justify-center overflow-hidden select-none touch-none"
+          role="dialog"
+          aria-modal="true"
+          aria-label="전체 화면 이미지 확대 보기"
+        >
+          <div className="fixed top-[max(0.75rem,var(--safe-top))] right-3 z-10 flex items-center gap-2">
+            {scale > 1.05 && (
+              <button
+                type="button"
+                onClick={() => applyTransform(1, { x: 0, y: 0 }, true)}
+                className="h-9 px-3 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-xs font-mono font-semibold text-white tabular-nums"
+                aria-label="원래 크기로 되돌리기"
+              >
+                {Math.round(scale * 100)}%
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="전체 화면 닫기"
+              className="w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <img
+            ref={imgRef}
+            src={src}
+            alt={alt}
+            draggable={false}
+            style={{
+              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`,
+              transformOrigin: 'center center',
+            }}
+            className={`block max-w-full max-h-full w-auto h-auto object-contain select-none will-change-transform ${
+              animating ? 'transition-transform duration-200 ease-out' : 'transition-none'
+            } ${scale > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'}`}
+          />
+
+          <div className="pointer-events-none fixed bottom-[max(1rem,var(--safe-bottom))] left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/55 border border-white/15 text-[11px] text-white/75 whitespace-nowrap">
+            더블탭 확대 · 핀치 줌 · 드래그 이동
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+};
+
 export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   settings,
   characters,
@@ -328,6 +674,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
 
   // Lightbox state
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [zoomLightboxOpen, setZoomLightboxOpen] = useState(false);
   const [targetCharId, setTargetCharId] = useState<string>(
     activeCharId || characters[0]?.id || '',
   );
@@ -429,6 +776,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   }, []);
 
   useEffect(() => {
+    setZoomLightboxOpen(false);
     setRemixEditorOpen(false);
     setRemixError(null);
   }, [selectedId]);
@@ -544,6 +892,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
 
   useEffect(() => {
     const onMemoryCleanup = () => {
+      setZoomLightboxOpen(false);
       setSelectedId(null);
       setConfirmClearAll(false);
       exitSelectionMode();
@@ -1545,15 +1894,15 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       </span>
                     </div>
                   )}
-                  <div className="absolute inset-x-0 top-0 p-2 flex items-center justify-between gap-1 bg-gradient-to-b from-black/60 via-black/20 to-transparent">
+                  <div className="absolute inset-x-0 top-0 p-1.5 sm:p-2 flex items-center justify-between gap-1 overflow-hidden bg-gradient-to-b from-black/65 via-black/25 to-transparent">
                     <span
-                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md border backdrop-blur-sm ${meta.badgeClass}`}
+                      className={`min-w-0 truncate whitespace-nowrap text-[10px] leading-tight font-semibold px-1.5 py-0.5 rounded-md border backdrop-blur-sm ${meta.tileBadgeClass}`}
                     >
                       {meta.label}
                     </span>
                     {selectionMode ? (
                       <span
-                        className={`w-5 h-5 rounded-full border flex items-center justify-center transition-colors ${
+                        className={`shrink-0 w-5 h-5 rounded-full border flex items-center justify-center transition-colors ${
                           isSelected
                             ? 'bg-[#3B9EFF] border-white text-white shadow-sm'
                             : 'bg-black/45 border-white/75 text-transparent'
@@ -1562,13 +1911,13 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                         <Check className="w-3 h-3" />
                       </span>
                     ) : isVideo ? (
-                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-indigo-600/80 text-white font-mono">
+                      <span className="shrink-0 whitespace-nowrap text-[10px] leading-tight font-semibold px-1.5 py-0.5 rounded-md border border-indigo-400/40 bg-indigo-600/85 text-white font-mono">
                         {durLabel ? `VIDEO · ${durLabel}` : 'VIDEO'}
                       </span>
                     ) : (
                       item.width > 0 &&
                       item.height > 0 && (
-                        <span className="text-[10px] text-white/80 font-mono">
+                        <span className="shrink-0 whitespace-nowrap text-[10px] leading-tight font-mono font-medium px-1.5 py-0.5 rounded-md border border-white/15 bg-black/60 text-white/95 backdrop-blur-sm tabular-nums">
                           {item.width}×{item.height}
                         </span>
                       )
@@ -1657,8 +2006,10 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                   <img
                     src={selectedImgSrc}
                     alt={selectedItem.prompt || '이미지'}
+                    onClick={() => setZoomLightboxOpen(true)}
+                    title="탭하여 전체 화면 확대"
                     onError={() => markMediaBroken(selectedItem.id)}
-                    className="block w-auto h-auto max-w-full max-h-[68dvh] md:max-h-[88dvh] object-contain"
+                    className="block w-auto h-auto max-w-full max-h-[68dvh] md:max-h-[88dvh] object-contain cursor-zoom-in"
                   />
                 );
               })()}
@@ -1686,27 +2037,29 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
 
             {/* Detail & Actions Pane */}
             <div className="kora-glass-bar w-full md:w-80 shrink-0 md:min-h-0 flex flex-col border-t md:border-t-0 md:border-l border-slate-200/60 dark:border-white/[0.08]">
-              <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/60 dark:border-white/[0.08]">
-                <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/60 dark:border-white/[0.08] overflow-hidden">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
                   {(() => {
                     const selectedMeta =
                       SOURCE_META[getGallerySourceCategory(selectedItem)] || SOURCE_META.webui;
                     return (
                       <span
-                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${selectedMeta.badgeClass}`}
+                        className={`inline-flex items-center shrink-0 whitespace-nowrap text-[10.5px] leading-tight font-semibold px-2 py-0.5 rounded-md border ${selectedMeta.badgeClass}`}
                       >
                         {selectedMeta.label}
                       </span>
                     );
                   })()}
-                  <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                    {selectedItem.width}×{selectedItem.height}
-                  </span>
+                  {selectedItem.width > 0 && selectedItem.height > 0 && (
+                    <span className="inline-flex items-center min-w-0 truncate whitespace-nowrap text-[11px] leading-tight font-mono font-medium px-2 py-0.5 rounded-md border border-slate-300/70 dark:border-white/[0.12] bg-slate-900/[0.05] dark:bg-white/[0.07] text-slate-700 dark:text-slate-200 tabular-nums">
+                      {selectedItem.width}×{selectedItem.height}
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelectedId(null)}
-                  className="w-8 h-8 rounded-xl hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08] flex items-center justify-center text-slate-500"
+                  className="shrink-0 w-8 h-8 rounded-xl hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08] flex items-center justify-center text-slate-500 dark:text-slate-400"
                   aria-label="닫기"
                 >
                   <X className="w-4 h-4" />
@@ -1747,7 +2100,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       </p>
                     </div>
                   )}
-                  <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] text-slate-700 dark:text-slate-300">
                     {selectedItem.model && (
                       <span className="px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06]">
                         {selectedItem.model}
@@ -2154,6 +2507,13 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
         </motion.div>
       )}
       </AnimatePresence>
+
+      <FullscreenImageZoomOverlay
+        open={Boolean(zoomLightboxOpen && selectedItem && !isVideoGalleryItem(selectedItem))}
+        src={selectedItem ? selectedItem.dataUrl || resolveGalleryPosterUrl(selectedItem) : ''}
+        alt={selectedItem?.prompt || '이미지'}
+        onClose={() => setZoomLightboxOpen(false)}
+      />
     </div>
   );
 };

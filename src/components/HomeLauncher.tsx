@@ -288,9 +288,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {featuredCards.map(({ pack, badgeText }) => {
-                const badge = getWorkspaceBadgeMeta(pack.kind, pack.accent);
-                return (
+              {featuredCards.map(({ pack, badgeText }) => (
                   <motion.button
                     key={pack.id}
                     type="button"
@@ -300,10 +298,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                     className="kora-surface-interactive kora-liquid-t1 rounded-3xl p-4 sm:p-5 flex items-center gap-4 text-left"
                   >
                     <span aria-hidden="true" className="kora-glass-sweep" />
-                    <div
-                      className="w-12 h-12 rounded-2xl flex items-center justify-center text-white shrink-0"
-                      style={{ backgroundColor: badge.bg }}
-                    >
+                    <div className="w-12 h-12 rounded-2xl bg-transparent border-2 border-[#29B6F6] dark:border-[#F472B6] text-[#0EA5E9] dark:text-[#F472B6] flex items-center justify-center shrink-0">
                       <CartridgeIcon icon={pack.icon} className="w-6 h-6" />
                     </div>
 
@@ -320,8 +315,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                       {badgeText}
                     </span>
                   </motion.button>
-                );
-              })}
+              ))}
             </div>
           </section>
         )}
@@ -377,6 +371,8 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-3.5">
               {otherMountedCartridges.map((pack, idx) => {
                 const badge = getWorkspaceBadgeMeta(pack.kind, pack.accent);
+                const isLanaTile =
+                  pack.kind === 'builtin_sd_studio' || pack.id === 'pack-sd-studio';
                 const metaLabel =
                   pack.kind === 'builtin_aicore'
                     ? aiCoreMetaText
@@ -406,20 +402,34 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                       onClick={(e) => onLaunchCartridge(pack, getClickOrigin(e))}
                       className="flex-1 text-left p-4 sm:p-5 flex flex-col justify-between min-h-[152px] sm:min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--kora-accent)] disabled:cursor-default"
                     >
-                      <div
-                        className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center text-white shrink-0 overflow-hidden"
-                        style={{ backgroundColor: badge.bg }}
-                      >
-                        {pack.iconDataUrl ? (
+                      {isLanaTile && !pack.iconDataUrl ? (
+                        <div className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-transparent">
                           <img
-                            src={pack.iconDataUrl}
+                            src="/icons/lana-ribbon-arona.png"
                             alt=""
-                            className="w-full h-full object-cover rounded-2xl"
+                            draggable={false}
+                            className="block dark:hidden w-full h-full object-contain select-none"
                           />
-                        ) : (
-                          <CartridgeIcon icon={pack.icon} className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
-                        )}
-                      </div>
+                          <img
+                            src="/icons/lana-ribbon-plana.png"
+                            alt=""
+                            draggable={false}
+                            className="hidden dark:block w-full h-full object-contain select-none"
+                          />
+                        </div>
+                      ) : (
+                        <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-[13px] sm:rounded-[14px] bg-transparent border-2 border-[#29B6F6] dark:border-[#F472B6] text-[#0EA5E9] dark:text-[#F472B6] flex items-center justify-center shrink-0 overflow-hidden">
+                          {pack.iconDataUrl ? (
+                            <img
+                              src={pack.iconDataUrl}
+                              alt=""
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <CartridgeIcon icon={pack.icon} className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
+                          )}
+                        </div>
+                      )}
 
                       <div className="mt-3.5 sm:mt-4 space-y-1 min-w-0">
                         <p className="text-[11px] font-medium text-slate-500 dark:text-[#9AA0A6] truncate tabular-nums">
