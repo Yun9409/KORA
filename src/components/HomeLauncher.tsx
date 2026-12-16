@@ -288,7 +288,9 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {featuredCards.map(({ pack, badgeText }) => (
+              {featuredCards.map(({ pack, badgeText }) => {
+                const badge = getWorkspaceBadgeMeta(pack.kind, pack.accent);
+                return (
                   <motion.button
                     key={pack.id}
                     type="button"
@@ -298,7 +300,10 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                     className="kora-surface-interactive kora-liquid-t1 rounded-3xl p-4 sm:p-5 flex items-center gap-4 text-left"
                   >
                     <span aria-hidden="true" className="kora-glass-sweep" />
-                    <div className="w-12 h-12 rounded-2xl bg-transparent border-2 border-[#29B6F6] dark:border-[#F472B6] text-[#0EA5E9] dark:text-[#F472B6] flex items-center justify-center shrink-0">
+                    <div
+                      className="w-12 h-12 rounded-2xl bg-transparent border-2 flex items-center justify-center shrink-0"
+                      style={{ borderColor: badge.bg, color: badge.bg }}
+                    >
                       <CartridgeIcon icon={pack.icon} className="w-6 h-6" />
                     </div>
 
@@ -315,7 +320,8 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                       {badgeText}
                     </span>
                   </motion.button>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -418,7 +424,10 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                           />
                         </div>
                       ) : (
-                        <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-[13px] sm:rounded-[14px] bg-transparent border-2 border-[#29B6F6] dark:border-[#F472B6] text-[#0EA5E9] dark:text-[#F472B6] flex items-center justify-center shrink-0 overflow-hidden">
+                        <div
+                          className="w-10 h-10 sm:w-11 sm:h-11 rounded-[13px] sm:rounded-[14px] bg-transparent border-2 flex items-center justify-center shrink-0 overflow-hidden"
+                          style={{ borderColor: badge.bg, color: badge.bg }}
+                        >
                           {pack.iconDataUrl ? (
                             <img
                               src={pack.iconDataUrl}
