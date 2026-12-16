@@ -40,15 +40,19 @@ import {
 } from '../utils/onDeviceLifecycle';
 import {
   autoPairFamilyEncodersAndVae,
+  buildHubComponentCandidates,
   collectSdModelVaultPaths,
   createSdModelConfig,
   deleteLoraMetadata,
   deleteVaultAssetDisplayName,
   extractLoraBaseModelFromSafetensorsMetadata,
   extractLoraTriggersFromSafetensorsMetadata,
+  getAutoPairedComponentFields,
   getLoraMetadata,
   getVaultAssetDisplayName,
   getVaultIsolationStatus,
+  inferSdCheckpointArchFromText,
+  inferSdDitArchFromText,
   isDitModelCandidate,
   isExcludedImageModelPath,
   loadLoraMetadataMap,
@@ -123,7 +127,7 @@ const CATEGORY_TABS: Array<{ id: ModelManageCategory; label: string }> = [
   { id: 'image', label: '이미지 모델(Checkpoint/DiT)' },
   { id: 'lora', label: 'LoRA' },
   { id: 'vae', label: 'VAE' },
-  { id: 'encoder', label: '인코더' },
+  { id: 'encoder', label: '인코더 · 토크나이저' },
 ];
 
 function inferLocalQuantFromName(name: string): LocalModel['quantization'] {
@@ -450,11 +454,27 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
       }
     }
 
-    // 5 & 6. VAE and Encoders from vaultFiles
+    // 5 & 6. VAE, Encoders, and Tokenizers from vaultFiles + referenced external accessories
+    const seenAccessoryPaths = new Set<string>();
+    for (const m of models) {
+      if (m.filePath?.trim()) {
+        seenAccessoryPaths.add(m.filePath.trim().replace(/\\/g, '/').toLowerCase());
+      }
+    }
     for (const vf of vaultFiles) {
       if (vf.category !== 'vae' && vf.category !== 'encoders') continue;
+      seenAccessoryPaths.add(vf.path.trim().replace(/\\/g, '/').toLowerCase());
       const fallback = stripModelFileExtension(vf.name);
       const displayName = getVaultAssetDisplayName(vf.path, fallback, assetNameMap);
+      const lowerName = vf.name.toLowerCase();
+      const subtitle =
+        vf.category === 'vae'
+          ? 'VAE'
+          : lowerName.endsWith('.json')
+            ? 'Tokenizer (.json)'
+            : isMmprojModelFile(vf.name)
+              ? '비전 인코더 (mmproj)'
+              : '텍스트/비전 인코더';
       out.push({
         key: `${vf.category}:${vf.path}`,
         category: vf.category === 'vae' ? 'vae' : 'encoder',
@@ -463,8 +483,51 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
         filePath: vf.path,
         sizeBytes: vf.sizeBytes || 0,
         isolation: getVaultIsolationStatus(vf.path),
-        subtitle: vf.category === 'vae' ? 'VAE' : '텍스트/비전 인코더',
+        subtitle,
       });
+    }
+    for (const sm of sdStudio.models) {
+      if (sm.kind === 'api') continue;
+      const accessorySlots: Array<{ rawPath?: string; cat: 'vae' | 'encoder' }> = [
+        { rawPath: sm.vaePath, cat: 'vae' },
+        { rawPath: sm.taePath, cat: 'vae' },
+        { rawPath: sm.clipLPath, cat: 'encoder' },
+        { rawPath: sm.clipGPath, cat: 'encoder' },
+        { rawPath: sm.t5xxlPath, cat: 'encoder' },
+        { rawPath: sm.llmPath, cat: 'encoder' },
+        { rawPath: sm.llmVisionPath, cat: 'encoder' },
+        { rawPath: sm.clipVisionPath, cat: 'encoder' },
+        { rawPath: sm.tokenizerPath, cat: 'encoder' },
+      ];
+      for (const slot of accessorySlots) {
+        const cleanPath = (slot.rawPath || '').trim();
+        if (!cleanPath) continue;
+        const norm = cleanPath.replace(/\\/g, '/').toLowerCase();
+        if (seenAccessoryPaths.has(norm)) continue;
+        seenAccessoryPaths.add(norm);
+        const fileName = cleanPath.split(/[\\/]/).pop() || cleanPath;
+        const lowerName = fileName.toLowerCase();
+        const fallback = stripModelFileExtension(fileName);
+        const displayName = getVaultAssetDisplayName(cleanPath, fallback, assetNameMap);
+        const subtitle =
+          slot.cat === 'vae'
+            ? 'VAE (모델 연결)'
+            : lowerName.endsWith('.json')
+              ? 'Tokenizer (.json)'
+              : isMmprojModelFile(fileName)
+                ? '비전 인코더 (mmproj)'
+                : '텍스트/비전 인코더 (모델 연결)';
+        out.push({
+          key: `ext-${slot.cat}:${norm}`,
+          category: slot.cat,
+          displayName,
+          fileName,
+          filePath: cleanPath,
+          sizeBytes: diskBytesByPath.get(norm) ?? 0,
+          isolation: getVaultIsolationStatus(cleanPath),
+          subtitle,
+        });
+      }
     }
 
     return out;
@@ -574,8 +637,50 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
     [onAddModel, onUpdateSettings]
   );
 
+  const autoPairSdModelsWithHubAssets = useCallback(
+    (extraCandidates: SdCandidateFile[]): number => {
+      const curStudio = resolveSdStudioSettings(settingsRef.current.sdStudio);
+      if (curStudio.models.length === 0) return 0;
+      const candidates = buildHubComponentCandidates({
+        vaultFiles,
+        localModels: modelsRef.current,
+        llmVaultFiles: storageInfo?.llmFiles,
+        assetNameMap,
+        extraCandidates,
+      });
+      let linkedModelCount = 0;
+      const nextModels = curStudio.models.map((m) => {
+        if (m.kind === 'api') return m;
+        const paired = autoPairFamilyEncodersAndVae(m, candidates, {
+          replaceExisting: false,
+          existingModels: curStudio.models,
+        });
+        if (getAutoPairedComponentFields(m, paired).length === 0) return m;
+        linkedModelCount += 1;
+        return createSdModelConfig({
+          ...m,
+          ...paired,
+          id: m.id,
+          name: m.name,
+        });
+      });
+      if (linkedModelCount > 0) {
+        onUpdateSettings({
+          sdStudio: {
+            ...curStudio,
+            models: nextModels,
+          },
+        });
+        syncSdModelsRegistry(nextModels, settingsRef.current.activeLoras || []);
+        window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+      }
+      return linkedModelCount;
+    },
+    [assetNameMap, onUpdateSettings, storageInfo?.llmFiles, vaultFiles]
+  );
+
   const handleRegisterByCategory = async (
-    target: 'llm' | 'mmproj' | 'image' | 'lora' | 'vae' | 'encoder'
+    target: 'llm' | 'mmproj' | 'image' | 'lora' | 'vae' | 'encoder' | 'tokenizer'
   ) => {
     setError(null);
     setNotice(null);
@@ -604,10 +709,23 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
           picked.sizeBytes || 0,
           target
         );
+        const linkedCount = lower.endsWith('.gguf')
+          ? autoPairSdModelsWithHubAssets([
+              {
+                path: picked.path,
+                name: picked.name,
+                category: target === 'mmproj' ? 'mmproj' : 'llm',
+              },
+            ])
+          : 0;
         setNotice(
           added
-            ? `${picked.name} 등록 완료 (비공개 보관함 rona_vault/llm_models/ 격리 저장)`
-            : `${picked.name} 파일은 이미 등록되어 있습니다.`
+            ? `${picked.name} 등록 완료 (비공개 보관함 rona_vault/llm_models/ 격리 저장${
+                linkedCount > 0 ? ` · 동일 계통 이미지 모델 ${linkedCount}개에 자동 연결됨` : ''
+              })`
+            : `${picked.name} 파일은 이미 등록되어 있습니다.${
+                linkedCount > 0 ? ` (동일 계통 이미지 모델 ${linkedCount}개에 자동 연결됨)` : ''
+              }`
         );
         await refreshAll();
       } catch (err) {
@@ -675,13 +793,17 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
           diffusionModelPath: picked.path,
         });
         const curStudio = resolveSdStudioSettings(settingsRef.current.sdStudio);
-        const candidates: SdCandidateFile[] = [
-          ...vaultFiles.map((vf) => ({ path: vf.path, name: vf.name, category: vf.category })),
-          { path: picked.path, name: picked.name, category: 'checkpoints' },
-        ];
+        const candidates = buildHubComponentCandidates({
+          vaultFiles,
+          localModels: modelsRef.current,
+          llmVaultFiles: storageInfo?.llmFiles,
+          assetNameMap,
+        });
         const baseInput: Partial<SdModelConfig> & { name: string } = {
           name: cleanName,
           kind: isDit ? 'dit' : 'checkpoint',
+          ditArch: isDit ? inferSdDitArchFromText(picked.name) : undefined,
+          checkpointArch: !isDit ? inferSdCheckpointArchFromText(picked.name) : undefined,
           diffusionModelPath: isDit ? picked.path : undefined,
           checkpointPath: !isDit ? picked.path : undefined,
           weightType: isDit ? 'q4_0' : 'default',
@@ -691,6 +813,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
           replaceExisting: false,
           existingModels: curStudio.models,
         });
+        const linkedFieldsCount = getAutoPairedComponentFields(baseInput, paired).length;
         const existingIdx = curStudio.models.findIndex((m) => {
           const norm = picked.path.trim().toLowerCase();
           return (
@@ -721,7 +844,11 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
         window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
         await refreshAll();
         setCategoryFilter('image');
-        setNotice(`이미지 모델 "${created.name}" 등록 완료 (비공개 보관함 격리 저장)`);
+        setNotice(
+          `이미지 모델 "${created.name}" 등록 완료 (비공개 보관함 격리 저장${
+            linkedFieldsCount > 0 ? ` · 동일 계통 부속품 ${linkedFieldsCount}개 자동 연결됨` : ''
+          })`
+        );
       } catch (err) {
         setError(err instanceof Error ? err.message : '이미지 모델 가져오기에 실패했습니다.');
       } finally {
@@ -730,42 +857,30 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
       return;
     }
 
-    // VAE or Encoder
+    // VAE, Encoder, or Tokenizer
     const vaultCat = target === 'vae' ? 'vae' : 'encoders';
     setBusyKey(`register:${target}`);
     try {
       const picked = await pickSdFileWithVaultFallback(vaultCat);
       if (!picked) return;
-      const curStudio = resolveSdStudioSettings(settingsRef.current.sdStudio);
-      const candidates: SdCandidateFile[] = [
-        ...vaultFiles.map((vf) => ({ path: vf.path, name: vf.name, category: vf.category })),
+      const linkedCount = autoPairSdModelsWithHubAssets([
         { path: picked.path, name: picked.name, category: vaultCat },
-      ];
-      const nextModels = curStudio.models.map((m) => {
-        if (m.kind === 'api') return m;
-        const paired = autoPairFamilyEncodersAndVae(m, candidates, {
-          replaceExisting: false,
-          existingModels: curStudio.models,
-        });
-        return createSdModelConfig({
-          ...m,
-          ...paired,
-          id: m.id,
-          name: m.name,
-        });
-      });
-      onUpdateSettings({
-        sdStudio: {
-          ...curStudio,
-          models: nextModels,
-        },
-      });
-      syncSdModelsRegistry(nextModels, settingsRef.current.activeLoras || []);
-      window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+      ]);
+      if (linkedCount === 0) {
+        window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+      }
       await refreshAll();
-      setCategoryFilter(target);
+      setCategoryFilter(target === 'vae' ? 'vae' : 'encoder');
+      const kindLabel =
+        target === 'vae'
+          ? 'VAE'
+          : target === 'tokenizer'
+            ? 'Tokenizer (.json)'
+            : '인코더';
       setNotice(
-        `${target === 'vae' ? 'VAE' : '인코더'} "${picked.name}" 등록 완료 (비공개 보관함 rona_vault/sd_models/${vaultCat}/ 격리 저장)`
+        `${kindLabel} "${picked.name}" 등록 완료 (비공개 보관함 rona_vault/sd_models/${vaultCat}/ 격리 저장${
+          linkedCount > 0 ? ` · 동일 계통 이미지 모델 ${linkedCount}개에 자동 연결됨` : ''
+        })`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : '보관함 파일 가져오기에 실패했습니다.');
@@ -787,9 +902,20 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
     }
     const vaultPath = `rona_vault/llm_models/${file.name}`;
     const added = registerLocalLlmOrMmproj(file.name, vaultPath, file.size, role);
+    const linkedCount = lower.endsWith('.gguf')
+      ? autoPairSdModelsWithHubAssets([
+          {
+            path: vaultPath,
+            name: file.name,
+            category: role === 'mmproj' ? 'mmproj' : 'llm',
+          },
+        ])
+      : 0;
     setNotice(
       added
-        ? `${file.name} 등록 완료 (실제 파일 격리 복사는 Android APK에서 실행됩니다)`
+        ? `${file.name} 등록 완료 (실제 파일 격리 복사는 Android APK에서 실행됩니다${
+            linkedCount > 0 ? ` · 동일 계통 이미지 모델 ${linkedCount}개에 자동 연결됨` : ''
+          })`
         : `${file.name}은 이미 등록되어 있습니다.`
     );
   };
@@ -889,6 +1015,26 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
           sdStudio: { ...curStudio, models: nextModels, sdPerModelSettings: nextPerModel },
         });
         syncSdModelsRegistry(nextModels, nextActive);
+      } else if (item.category === 'vae' || item.category === 'encoder') {
+        const curStudio = resolveSdStudioSettings(settingsRef.current.sdStudio);
+        const replaceIfMatch = (val?: string) =>
+          val && val.trim().toLowerCase() === oldLower ? res.path : val;
+        const nextModels = curStudio.models.map((m) => ({
+          ...m,
+          vaePath: replaceIfMatch(m.vaePath),
+          taePath: replaceIfMatch(m.taePath),
+          clipLPath: replaceIfMatch(m.clipLPath),
+          clipGPath: replaceIfMatch(m.clipGPath),
+          t5xxlPath: replaceIfMatch(m.t5xxlPath),
+          llmPath: replaceIfMatch(m.llmPath),
+          llmVisionPath: replaceIfMatch(m.llmVisionPath),
+          clipVisionPath: replaceIfMatch(m.clipVisionPath),
+          tokenizerPath: replaceIfMatch(m.tokenizerPath),
+        }));
+        onUpdateSettings({
+          sdStudio: { ...curStudio, models: nextModels },
+        });
+        syncSdModelsRegistry(nextModels, settingsRef.current.activeLoras || []);
       }
       window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
       await refreshAll();
@@ -1292,7 +1438,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
               ) : (
                 <Plus className="w-3.5 h-3.5" />
               )}
-              + 로컬 모델 / LoRA 직접 등록
+              + 로컬 모델 / 부속품 직접 등록
             </button>
           </div>
         </div>
@@ -1397,13 +1543,18 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
             표시할 모델이 없습니다
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            상단의 [+ 로컬 모델 / LoRA 직접 등록] 버튼으로 기기 파일을 가져오거나, HuggingFace · Civitai 탭에서 다운로드해 주세요.
+            상단의 [+ 로컬 모델 / 부속품 직접 등록] 버튼으로 기기 파일을 가져오거나, HuggingFace · Civitai 탭에서 다운로드해 주세요.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {filteredItems.map((item) => {
             const isIsolating = busyKey === `isolate:${item.key}`;
+            const isDefaultLocalLlm = Boolean(
+              item.category === 'llm' &&
+                item.localModel &&
+                settings.activeLocalModelId === item.localModel.id
+            );
             return (
               <div
                 key={item.key}
@@ -1423,6 +1574,11 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
                         <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
                           {item.displayName}
                         </h3>
+                        {isDefaultLocalLlm && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF] shrink-0">
+                            기본 모델
+                          </span>
+                        )}
                         {item.isRunning && (
                           <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/18 text-emerald-600 dark:text-emerald-300 shrink-0">
                             실행 중
@@ -1511,6 +1667,36 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
                         보관함 격리 복사
                       </button>
                     )}
+                    {item.category === 'llm' && item.localModel && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const lm = item.localModel!;
+                          const isLiteRt =
+                            lm.format === 'LITERT' || /\.(litertlm|task)$/i.test(lm.fileName);
+                          const isAlreadyLocalRuntime =
+                            settings.activeLlmRuntime === 'llama_native' ||
+                            settings.activeLlmRuntime === 'litert_native';
+                          onUpdateSettings({
+                            activeLocalModelId: lm.id,
+                            ...(isAlreadyLocalRuntime
+                              ? { activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native' }
+                              : {}),
+                          });
+                          setNotice(
+                            `"${item.displayName}" 모델을 기본 로컬 채팅 모델로 선택했습니다. [설정 > AI 엔진]에서 '로컬 모델' 전환 시 자동 로드됩니다.`
+                          );
+                        }}
+                        className={`h-8 px-2.5 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                          isDefaultLocalLlm
+                            ? 'bg-[#3B9EFF]/18 border border-[#3B9EFF]/45 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                            : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {isDefaultLocalLlm && <Check className="w-3 h-3 shrink-0" />}
+                        {isDefaultLocalLlm ? '선택됨' : '기본 모델로 선택'}
+                      </button>
+                    )}
                     {item.category === 'llm' && onOpenChat && (
                       <button
                         type="button"
@@ -1585,7 +1771,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
               <div className="flex items-center gap-2">
                 <Upload className="w-4 h-4 text-[#3B9EFF]" />
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  로컬 모델 / LoRA 직접 등록
+                  로컬 모델 / 부속품 직접 등록
                 </h2>
               </div>
               <button
@@ -1630,8 +1816,13 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
                   },
                   {
                     id: 'encoder',
-                    title: '인코더 (CLIP / T5 / LLM / Tokenizer)',
+                    title: '인코더 (CLIP / T5 / LLM)',
                     desc: '텍스트·비전 인코더 → rona_vault/sd_models/encoders/',
+                  },
+                  {
+                    id: 'tokenizer',
+                    title: 'Tokenizer (tokenizer.json)',
+                    desc: '토크나이저 .json → rona_vault/sd_models/encoders/',
                   },
                 ] as const
               ).map((opt) => (

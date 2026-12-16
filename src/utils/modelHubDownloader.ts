@@ -20,11 +20,14 @@ import {
   KoraOnDevice,
   type NativeDownloadStatus,
   type SdVaultCategory,
+  type SdVaultFileEntry,
 } from './nativeBridge';
 import { isImageDiffusionGgufFile, isMmprojModelFile } from './onDeviceLifecycle';
 import {
   autoPairFamilyEncodersAndVae,
+  buildHubComponentCandidates,
   createSdModelConfig,
+  getAutoPairedComponentFields,
   inferLoraBaseModelFromHints,
   isDitModelCandidate,
   isExcludedImageModelPath,
@@ -35,7 +38,6 @@ import {
   saveLoraMetadata,
   stripModelFileExtension,
   syncSdModelsRegistry,
-  type SdCandidateFile,
 } from './sdStudioHelpers';
 
 const PROCESSED_KEYS_LS = 'kora_hub_processed_downloads_v1';
@@ -413,6 +415,78 @@ function recoverItemFromNativeStatus(st: NativeDownloadStatus): HubDownloadItem 
   };
 }
 
+async function pairSdModelsWithLlmVaultAsset(
+  newAsset: LocalModel | null,
+  filePath: string,
+  fileName: string,
+  isMmproj: boolean
+): Promise<number> {
+  if (!storeBindings) return 0;
+  const lowerName = fileName.toLowerCase();
+  if (!lowerName.endsWith('.gguf')) return 0;
+  if (!isMmproj && isImageDiffusionGgufFile(fileName)) return 0;
+
+  const curSettings = storeBindings.getSettings();
+  const studio = resolveSdStudioSettings(curSettings.sdStudio);
+  if (!studio.models.some((m) => m.kind !== 'api')) return 0;
+
+  let vaultFiles: SdVaultFileEntry[] = [];
+  if (isNativeAndroidApp()) {
+    try {
+      const res = await KoraOnDevice.listSdVaultFiles();
+      vaultFiles = res.files || [];
+    } catch {
+      vaultFiles = [];
+    }
+  }
+
+  const localModels = newAsset
+    ? [newAsset, ...storeBindings.getModels()]
+    : storeBindings.getModels();
+  const candidates = buildHubComponentCandidates({
+    vaultFiles,
+    localModels,
+    extraCandidates: [
+      {
+        path: filePath,
+        name: fileName,
+        category: isMmproj ? 'mmproj' : 'llm',
+      },
+    ],
+  });
+
+  let linkedCount = 0;
+  const nextModels = studio.models.map((m) => {
+    if (m.kind === 'api') return m;
+    const paired = autoPairFamilyEncodersAndVae(m, candidates, {
+      replaceExisting: false,
+      existingModels: studio.models,
+    });
+    if (getAutoPairedComponentFields(m, paired).length === 0) return m;
+    linkedCount += 1;
+    return createSdModelConfig({
+      ...m,
+      ...paired,
+      id: m.id,
+      name: m.name,
+    });
+  });
+
+  if (linkedCount > 0) {
+    storeBindings.onUpdateSettings({
+      sdStudio: {
+        ...studio,
+        models: nextModels,
+      },
+    });
+    syncSdModelsRegistry(nextModels, curSettings.activeLoras || []);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
+    }
+  }
+  return linkedCount;
+}
+
 async function registerCompletedDownloadToStores(
   rawItem: HubDownloadItem | null,
   st: NativeDownloadStatus
@@ -432,26 +506,26 @@ async function registerCompletedDownloadToStores(
   // -------------------------------------------------------------------------
   if (target.targetVault === 'sd_vault' || isSdVaultModelPath(filePath)) {
     const studio = resolveSdStudioSettings(settings.sdStudio);
-    let vaultCandidates: SdCandidateFile[] = [];
+    let vaultFiles: SdVaultFileEntry[] = [];
     if (isNativeAndroidApp()) {
       try {
         const res = await KoraOnDevice.listSdVaultFiles();
-        vaultCandidates = (res.files || []).map((f) => ({
-          path: f.path,
-          name: f.name,
-          category: f.category,
-        }));
+        vaultFiles = res.files || [];
       } catch {
         // Use fallback candidate entry below
       }
     }
-    if (!vaultCandidates.some((c) => c.path === filePath)) {
-      vaultCandidates.push({
-        path: filePath,
-        name: fileName,
-        category: target.sdCategory || 'checkpoints',
-      });
-    }
+    const vaultCandidates = buildHubComponentCandidates({
+      vaultFiles,
+      localModels: storeBindings.getModels(),
+      extraCandidates: [
+        {
+          path: filePath,
+          name: fileName,
+          category: target.sdCategory || 'checkpoints',
+        },
+      ],
+    });
 
     if (target.targetRole === 'sd_lora') {
       const displayName =
@@ -595,12 +669,15 @@ async function registerCompletedDownloadToStores(
 
     if (target.targetRole === 'sd_vae' || target.targetRole === 'sd_encoder') {
       const displayName = stripModelFileExtension(fileName);
+      let linkedCount = 0;
       const nextModels = studio.models.map((m) => {
         if (m.kind === 'api') return m;
         const paired = autoPairFamilyEncodersAndVae(m, vaultCandidates, {
           replaceExisting: false,
           existingModels: studio.models,
         });
+        if (getAutoPairedComponentFields(m, paired).length === 0) return m;
+        linkedCount += 1;
         return createSdModelConfig({
           ...m,
           ...paired,
@@ -608,23 +685,28 @@ async function registerCompletedDownloadToStores(
           name: m.name,
         });
       });
-      storeBindings.onUpdateSettings({
-        sdStudio: {
-          ...studio,
-          models: nextModels,
-        },
-      });
-      syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+      if (linkedCount > 0) {
+        storeBindings.onUpdateSettings({
+          sdStudio: {
+            ...studio,
+            models: nextModels,
+          },
+        });
+        syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('kora:sd-vault-updated'));
       }
+      const isTokenizer = fileName.toLowerCase().endsWith('.json');
+      const baseBadge =
+        target.targetRole === 'sd_vae' ? 'VAE' : isTokenizer ? 'Tokenizer' : '인코더';
       return {
         id: `reg-${Date.now()}`,
         role: target.targetRole,
         displayName,
         fileName,
         filePath,
-        badge: target.targetRole === 'sd_vae' ? 'VAE' : '인코더',
+        badge: linkedCount > 0 ? `${baseBadge} · ${linkedCount}개 모델 자동 연결` : baseBadge,
         createdAt: Date.now(),
       };
     }
@@ -735,6 +817,17 @@ async function registerCompletedDownloadToStores(
     } else if (canAutoLinkDraft) {
       storeBindings.onUpdateSettings({ llamaDraftModelPath: already.filePath || filePath });
     }
+    const linkedSdCount = await pairSdModelsWithLlmVaultAsset(
+      already,
+      filePath,
+      fileName,
+      isMmproj
+    );
+    const baseBadge = canAutoLinkDraft
+      ? '드래프트(-md) 연결됨'
+      : isMmproj
+        ? '비전 mmproj'
+        : already.format;
     return {
       id: `reg-${Date.now()}`,
       role: isMmproj ? 'mmproj' : 'llm',
@@ -742,11 +835,7 @@ async function registerCompletedDownloadToStores(
       displayName: already.name || already.fileName,
       fileName,
       filePath,
-      badge: canAutoLinkDraft
-        ? '드래프트(-md) 연결됨'
-        : isMmproj
-          ? '비전 mmproj'
-          : already.format,
+      badge: linkedSdCount > 0 ? `${baseBadge} · 이미지 ${linkedSdCount}개 연결` : baseBadge,
       localModelId: already.id,
       createdAt: Date.now(),
     };
@@ -790,6 +879,17 @@ async function registerCompletedDownloadToStores(
   } else if (canAutoLinkDraft) {
     storeBindings.onUpdateSettings({ llamaDraftModelPath: filePath });
   }
+  const linkedSdCount = await pairSdModelsWithLlmVaultAsset(
+    newModel,
+    filePath,
+    fileName,
+    isMmproj
+  );
+  const baseBadge = canAutoLinkDraft
+    ? '드래프트(-md) 연결됨'
+    : isMmproj
+      ? '비전 mmproj'
+      : format;
 
   return {
     id: `reg-${Date.now()}`,
@@ -798,7 +898,7 @@ async function registerCompletedDownloadToStores(
     displayName: newModel.name,
     fileName,
     filePath,
-    badge: canAutoLinkDraft ? '드래프트(-md) 연결됨' : isMmproj ? '비전 mmproj' : format,
+    badge: linkedSdCount > 0 ? `${baseBadge} · 이미지 ${linkedSdCount}개 연결` : baseBadge,
     localModelId: newId,
     createdAt: Date.now(),
   };

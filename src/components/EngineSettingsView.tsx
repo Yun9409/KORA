@@ -90,6 +90,7 @@ import {
 import { loadGalleryImagesFromIdb } from '../utils/imageGalleryIdb';
 import {
   applyModelSwitchCleanSet,
+  buildHubComponentCandidates,
   buildModelLatestImageMap,
   cleanupUnusedSdVaultFiles,
   collectSdModelVaultPaths,
@@ -102,7 +103,6 @@ import {
   resolveSdStudioSettings,
   stripModelFileExtension,
   syncSdModelsRegistry,
-  type SdCandidateFile,
 } from '../utils/sdStudioHelpers';
 import { useLongPressReorder } from '../utils/useLongPressReorder';
 import { clampLtmTurnInterval, DEFAULT_LTM_SETTINGS } from '../utils/ltmEngine';
@@ -114,13 +114,16 @@ import {
   type ComponentUpdateSummary,
 } from '../utils/componentUpdater';
 import {
+  ensureLocalLlmLoaded,
   getActiveLlamaRuntimeInfo,
   getActiveLiteRtRuntimeInfo,
   getInstalledMmprojModels,
   getRequestedLiteRtContextSize,
   isDraftEligibleGgufModel,
   isMmprojModelFile,
+  refreshAiCoreStatus,
   reloadLocalLlmWithLifecycle,
+  subscribeAiCoreRuntimeInfo,
   subscribeLlamaRuntimeInfo,
   subscribeLiteRtRuntimeInfo,
   syncActiveAiCoreRuntimeFromStatus,
@@ -128,6 +131,7 @@ import {
   syncActiveLiteRtRuntimeFromStatus,
   unloadAllLocalLlm,
   updateLocalLlmIdleUnloadSetting,
+  type ActiveAiCoreRuntimeInfo,
   type ActiveLlamaRuntimeInfo,
   type ActiveLiteRtRuntimeInfo,
 } from '../utils/onDeviceLifecycle';
@@ -142,7 +146,6 @@ import {
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import { PromptPrefixPresetBar } from './PromptPrefixPresetBar';
-import { LocalModelsView } from './LocalModelsView';
 import { normalizeNumericDraftInput, NumericInput } from './NumericInput';
 import { PromptTagAutocompleteDropdown, useTagInputFocus } from './TagAutocompletePanel';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
@@ -238,9 +241,6 @@ const CHAT_TEMPLATE_PRESETS: Array<{ value: ChatTemplatePreset; label: string }>
 export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   settings,
   models,
-  onAddModel,
-  onUpdateModel,
-  onDeleteModel,
   personas,
   activePersonaId,
   onSelectPersona,
@@ -253,7 +253,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   onClearHistory,
   onClearSavedTokens,
   onOpenChat,
-  onOpenImageStudio,
   onOpenSdStudio,
   onOpenModelHub,
   focusHubTokens = false,
@@ -318,7 +317,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const preserveWorkflowNegative = settings.comfyPreserveWorkflowNegative !== false;
 
   const [openBlocks, setOpenBlocks] = useState({
-    localModels: true,
     hubTokens: true,
     auxRouting: true,
     api: true,
@@ -523,6 +521,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     setEditingPersonaId(null);
   };
 
+  const [aiCoreInfo, setAiCoreInfo] = useState<ActiveAiCoreRuntimeInfo | null>(null);
+  const [switchingRuntime, setSwitchingRuntime] = useState<'api' | 'local' | 'aicore' | null>(null);
+  const [runtimeSwitchStatus, setRuntimeSwitchStatus] = useState<string | null>(null);
+  const [runtimeSwitchNotice, setRuntimeSwitchNotice] = useState<string | null>(null);
+  const [runtimeSwitchError, setRuntimeSwitchError] = useState<string | null>(null);
+
   useEffect(() => {
     void getStorageDiagnostics()
       .then((d) => setStorageDiag(d))
@@ -553,12 +557,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       void KoraOnDevice.getEngineStatus()
         .then((s) => {
           setEngineStatus(s);
+          syncActiveAiCoreRuntimeFromStatus(s);
           syncActiveLiteRtRuntimeFromStatus(s);
           syncActiveLlamaRuntimeFromStatus(s);
         })
         .catch(() => {});
     };
     refreshNativeStatus();
+    void refreshAiCoreStatus().catch(() => undefined);
+    const unsubAiCore = subscribeAiCoreRuntimeInfo((info) => {
+      setAiCoreInfo(info);
+    });
     const unsubLiteRt = subscribeLiteRtRuntimeInfo((info) => {
       setLiteRtInfo(info);
     });
@@ -568,13 +577,16 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     const onEngineChanged = () => refreshNativeStatus();
     const onLoraMetaChanged = () => setSdLoraMetaMap(loadLoraMetadataMap());
     window.addEventListener('kora:engine-unloaded', onEngineChanged);
+    window.addEventListener('kora:aicore-runtime-updated', onEngineChanged);
     window.addEventListener('kora:litert-runtime-updated', onEngineChanged);
     window.addEventListener('kora:llama-runtime-updated', onEngineChanged);
     window.addEventListener('kora:lora-metadata-updated', onLoraMetaChanged);
     return () => {
+      unsubAiCore();
       unsubLiteRt();
       unsubLlama();
       window.removeEventListener('kora:engine-unloaded', onEngineChanged);
+      window.removeEventListener('kora:aicore-runtime-updated', onEngineChanged);
       window.removeEventListener('kora:litert-runtime-updated', onEngineChanged);
       window.removeEventListener('kora:llama-runtime-updated', onEngineChanged);
       window.removeEventListener('kora:lora-metadata-updated', onLoraMetaChanged);
@@ -594,7 +606,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
   const sectionBlockKeys: Record<SettingsSectionTab, Array<keyof typeof openBlocks>> = {
     general: ['systemPrefs', 'chatDisplay', 'personas', 'chatColors', 'updates'],
-    ai_engine: ['localModels', 'hubTokens', 'api', 'auxRouting', 'loader', 'template', 'samplingBasic', 'samplingAdv', 'streamDiag'],
+    ai_engine: ['hubTokens', 'api', 'auxRouting', 'loader', 'template', 'samplingBasic', 'samplingAdv', 'streamDiag'],
     image: ['imageApi'],
     memory_rag: ['ltmSettings', 'ragSettings'],
     data_backup: ['backup'],
@@ -744,6 +756,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   };
 
   const fallbackSwitchLocalModel = activeLocalModel || registeredLocalLlms[0] || null;
+  const activeEngineTab: 'api' | 'local' | 'aicore' =
+    settings.activeLlmRuntime === 'aicore'
+      ? 'aicore'
+      : settings.activeLlmRuntime === 'llama_native' ||
+          settings.activeLlmRuntime === 'litert_native'
+        ? 'local'
+        : 'api';
   const isLocalRuntimeActive =
     settings.activeLlmRuntime === 'llama_native' ||
     settings.activeLlmRuntime === 'litert_native' ||
@@ -771,46 +790,147 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     engineStatus?.llamaRunning || engineStatus?.liteRtLoaded || engineStatus?.aiCoreLoaded
   );
 
-  const handleActivateRemoteApi = () => {
+  const refreshNativeEngineSnapshot = async () => {
+    if (!isNative) return;
+    const s = await KoraOnDevice.getEngineStatus().catch(() => null);
+    if (s) {
+      setEngineStatus(s);
+      syncActiveAiCoreRuntimeFromStatus(s);
+      syncActiveLiteRtRuntimeFromStatus(s);
+      syncActiveLlamaRuntimeFromStatus(s);
+    }
+  };
+
+  const handleActivateRemoteApi = async () => {
+    if (switchingRuntime) return;
     const liveUrl = (baseUrlInputRef.current?.value ?? settings.llmBaseUrl).trim();
     const liveToken = sanitizeBearerToken(
       tokenInputRef.current?.value ?? settings.llmAccessToken
     );
-    if (!liveUrl) {
-      setApiError('사용할 API 엔드포인트 URL을 먼저 입력하거나 프리셋을 선택해 주세요.');
-      return;
-    }
     setApiError(null);
-    onUpdateSettings({
-      llmBaseUrl: liveUrl,
-      ...(liveToken !== settings.llmAccessToken ? { llmAccessToken: liveToken } : {}),
-      activeLlmRuntime: 'api',
-    });
-    const host = liveUrl.replace(/^https?:\/\//, '').split('/')[0];
-    const modelLabel = settings.llmModelName.trim() || '모델 미지정';
-    setApiNotice(
-      `원격 API 백엔드로 전환했습니다: ${host} · ${modelLabel}${
-        isNative && settings.unloadLocalOnApiSwitch !== false && isAnyLocalLoadedInRam
-          ? ' (로컬 모델 RAM 자동 해제됨)'
-          : ''
-      }`
-    );
+    setRuntimeSwitchError(null);
+    setRuntimeSwitchNotice(null);
+    setSwitchingRuntime('api');
+    setRuntimeSwitchStatus('원격 API로 전환 중...');
+    try {
+      onUpdateSettings({
+        ...(liveUrl ? { llmBaseUrl: liveUrl } : {}),
+        ...(liveToken !== settings.llmAccessToken ? { llmAccessToken: liveToken } : {}),
+        activeLlmRuntime: 'api',
+      });
+      if (isNative && settings.unloadLocalOnApiSwitch !== false && isAnyLocalLoadedInRam) {
+        await unloadAllLocalLlm({ excludeSd: true }).catch(() => undefined);
+        await refreshNativeEngineSnapshot();
+      }
+      if (!liveUrl) {
+        setOpenBlocks((p) => ({ ...p, api: true }));
+        setRuntimeSwitchNotice(
+          '원격 API로 전환했습니다. 아래 [API 연결] 카드에서 엔드포인트 URL과 모델을 설정해 주세요.'
+        );
+      } else {
+        const host = liveUrl.replace(/^https?:\/\//, '').split('/')[0];
+        const modelLabel = settings.llmModelName.trim() || '모델 미지정';
+        const msg = `원격 API 활성화: ${host} · ${modelLabel}${
+          isNative && settings.unloadLocalOnApiSwitch !== false && isAnyLocalLoadedInRam
+            ? ' (상주 로컬 모델 안전 언로드 완료)'
+            : ''
+        }`;
+        setApiNotice(msg);
+        setRuntimeSwitchNotice(msg);
+      }
+    } finally {
+      setSwitchingRuntime(null);
+      setRuntimeSwitchStatus(null);
+    }
   };
 
-  const handleActivateLocalQuick = () => {
-    if (!fallbackSwitchLocalModel) return;
+  const handleActivateLocalQuick = async () => {
+    if (switchingRuntime) return;
+    const targetModel = fallbackSwitchLocalModel;
+    if (!targetModel) {
+      setRuntimeSwitchError(
+        '등록된 로컬 채팅 모델(GGUF/LiteRT-LM)이 없습니다. [모델 허브 > 모델 관리]에서 먼저 등록하고 기본 모델로 선택해 주세요.'
+      );
+      return;
+    }
     const isLiteRt =
-      fallbackSwitchLocalModel.format === 'LITERT' ||
-      /\.(litertlm|task)$/i.test(fallbackSwitchLocalModel.fileName);
-    onUpdateSettings({
-      activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
-      activeLocalModelId: fallbackSwitchLocalModel.id,
-    });
-    setApiNotice(
-      `로컬 모델 백엔드로 전환했습니다: ${
-        fallbackSwitchLocalModel.name || fallbackSwitchLocalModel.fileName
-      }`
-    );
+      targetModel.format === 'LITERT' || /\.(litertlm|task)$/i.test(targetModel.fileName);
+    const nextRuntime = isLiteRt ? 'litert_native' : 'llama_native';
+    const label = targetModel.name || targetModel.fileName;
+    setSwitchingRuntime('local');
+    setRuntimeSwitchError(null);
+    setRuntimeSwitchNotice(null);
+    setRuntimeSwitchStatus(`${label} 로드 중...`);
+    try {
+      onUpdateSettings({
+        activeLlmRuntime: nextRuntime,
+        activeLocalModelId: targetModel.id,
+      });
+      if (isNative) {
+        await ensureLocalLlmLoaded(
+          {
+            ...settings,
+            activeLlmRuntime: nextRuntime,
+            activeLocalModelId: targetModel.id,
+          },
+          models,
+          (msg) => setRuntimeSwitchStatus(msg)
+        );
+        await refreshNativeEngineSnapshot();
+      }
+      const msg = `로컬 모델 활성화: ${label}${isNative ? ' (자동 로드 완료)' : ''}`;
+      setApiNotice(msg);
+      setRuntimeSwitchNotice(msg);
+    } catch (err) {
+      setRuntimeSwitchError(
+        err instanceof Error ? err.message : '로컬 모델 자동 로드에 실패했습니다.'
+      );
+    } finally {
+      setSwitchingRuntime(null);
+      setRuntimeSwitchStatus(null);
+    }
+  };
+
+  const handleActivateAiCore = async () => {
+    if (switchingRuntime) return;
+    setSwitchingRuntime('aicore');
+    setRuntimeSwitchError(null);
+    setRuntimeSwitchNotice(null);
+    setRuntimeSwitchStatus('상주 로컬 모델 해제 및 AICore 상태 확인 중...');
+    try {
+      onUpdateSettings({ activeLlmRuntime: 'aicore' });
+      if (isNative) {
+        await unloadAllLocalLlm({ excludeAiCore: true, excludeSd: true }).catch(() => undefined);
+        const aiStatus = await refreshAiCoreStatus().catch(() => null);
+        await refreshNativeEngineSnapshot();
+        if (aiStatus?.status === 'available') {
+          setRuntimeSwitchNotice(
+            'Android AICore (Gemini Nano) 활성화 완료 (상주 로컬 모델 안전 언로드됨)'
+          );
+        } else if (aiStatus?.status === 'downloading') {
+          setRuntimeSwitchNotice(
+            'AICore로 전환했습니다. Gemini Nano 모델 다운로드가 진행 중입니다.'
+          );
+        } else if (aiStatus?.status === 'downloadable') {
+          setRuntimeSwitchNotice(
+            'AICore로 전환했습니다. [AI Core] 허브에서 Gemini Nano 모델을 먼저 준비해 주세요.'
+          );
+        } else if (aiStatus?.status === 'unavailable') {
+          setRuntimeSwitchError(
+            aiStatus.reason || '이 기기에서는 Android AICore (Gemini Nano)를 사용할 수 없습니다.'
+          );
+        } else {
+          setRuntimeSwitchNotice('Android AICore 모드로 전환했습니다.');
+        }
+      } else {
+        setRuntimeSwitchNotice(
+          'Android AICore (Gemini Nano) 모드로 전환했습니다 (실제 추론은 Android APK에서 실행됩니다).'
+        );
+      }
+    } finally {
+      setSwitchingRuntime(null);
+      setRuntimeSwitchStatus(null);
+    }
   };
 
   const handleUnloadLocalRamOnly = async () => {
@@ -818,14 +938,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     setUnloadingRam(true);
     try {
       await unloadAllLocalLlm();
-      const s = await KoraOnDevice.getEngineStatus().catch(() => null);
-      if (s) {
-        setEngineStatus(s);
-        syncActiveAiCoreRuntimeFromStatus(s);
-        syncActiveLiteRtRuntimeFromStatus(s);
-        syncActiveLlamaRuntimeFromStatus(s);
-      }
+      await refreshNativeEngineSnapshot();
       setApiNotice('백그라운드 로컬 모델 RAM을 안전하게 해제했습니다.');
+      setRuntimeSwitchNotice('백그라운드 로컬 모델 RAM을 안전하게 해제했습니다.');
     } finally {
       setUnloadingRam(false);
     }
@@ -1281,7 +1396,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           })}
         </div>
 
-        {/* AI ENGINE TAB — Unified Active Backend Status Banner */}
+        {/* AI ENGINE TAB — Unified 3-Way Active Engine Switcher */}
         {activeSection === 'ai_engine' && (
           <section className="kora-surface rounded-3xl p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1289,16 +1404,24 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span
                     className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 ${
-                      isLocalRuntimeActive
+                      activeEngineTab === 'local'
                         ? 'bg-[#3B9EFF]/16 text-[#1A7FE8] dark:text-[#7CC4FF]'
-                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : activeEngineTab === 'aicore'
+                          ? 'bg-violet-500/16 text-violet-700 dark:text-violet-300'
+                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                     }`}
                   >
-                    {isLocalRuntimeActive ? (
+                    {activeEngineTab === 'local' ? (
                       <>
                         <span ref={enginePulseRef} className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
                         <Cpu className="w-3 h-3 shrink-0" />
                         로컬 모델 활성
+                      </>
+                    ) : activeEngineTab === 'aicore' ? (
+                      <>
+                        <span ref={enginePulseRef} className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
+                        <Sparkles className="w-3 h-3 shrink-0" />
+                        AICore 활성
                       </>
                     ) : (
                       <>
@@ -1315,14 +1438,35 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         : ''}
                     </span>
                   )}
+                  {activeEngineTab === 'aicore' && aiCoreInfo && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 ${
+                        aiCoreInfo.status === 'available'
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : aiCoreInfo.status === 'downloading'
+                            ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {aiCoreInfo.status === 'available'
+                        ? '준비 완료'
+                        : aiCoreInfo.status === 'downloading'
+                          ? '다운로드 중'
+                          : aiCoreInfo.status === 'downloadable'
+                            ? '다운로드 필요'
+                            : '미지원'}
+                    </span>
+                  )}
                 </div>
                 <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                  {settings.activeLlmRuntime === 'aicore'
-                    ? 'Android AICore (Gemini Nano)'
-                    : isLocalRuntimeActive
+                  {activeEngineTab === 'aicore'
+                    ? `Android AICore (${aiCoreInfo?.modelName || 'Gemini Nano'})`
+                    : activeEngineTab === 'local'
                       ? activeLocalModel
                         ? activeLocalModel.name || activeLocalModel.fileName
-                        : '로컬 모델 선택 필요'
+                        : fallbackSwitchLocalModel
+                          ? fallbackSwitchLocalModel.name || fallbackSwitchLocalModel.fileName
+                          : '기본 로컬 모델 선택 필요'
                       : isRemoteApiConfigured
                         ? `${settings.llmModelName || '모델 미선택'} · ${settings.llmBaseUrl
                             .replace(/^https?:\/\//, '')
@@ -1331,77 +1475,134 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {isLocalRuntimeActive && isRemoteApiConfigured && (
-                  <button
-                    type="button"
-                    onClick={handleActivateRemoteApi}
-                    className="kora-btn-primary min-h-[38px] px-3.5 rounded-full text-xs font-semibold leading-none inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <Globe className="w-3.5 h-3.5 shrink-0" />
-                    원격 API로 전환
-                  </button>
-                )}
-                {isRemoteApiActive && fallbackSwitchLocalModel && (
-                  <button
-                    type="button"
-                    onClick={handleActivateLocalQuick}
-                    className="kora-btn-primary min-h-[38px] px-3.5 rounded-full text-xs font-semibold leading-none inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <Cpu className="w-3.5 h-3.5 shrink-0" />
-                    로컬 모델로 전환
-                  </button>
-                )}
-                {isNative && isAnyLocalLoadedInRam && (
-                  <button
-                    type="button"
-                    disabled={unloadingRam}
-                    onClick={() => void handleUnloadLocalRamOnly()}
-                    className="kora-btn-glass min-h-[38px] px-3 rounded-full text-xs font-medium leading-none text-rose-500 hover:bg-rose-500/10 inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    <Square className="w-3 h-3 shrink-0" />
-                    {unloadingRam ? '해제 중...' : '로컬 RAM 해제'}
-                  </button>
-                )}
-              </div>
+              {isNative && isAnyLocalLoadedInRam && (
+                <button
+                  type="button"
+                  disabled={unloadingRam || Boolean(switchingRuntime)}
+                  onClick={() => void handleUnloadLocalRamOnly()}
+                  className="kora-btn-glass min-h-[34px] px-3 rounded-full text-xs font-medium leading-none text-rose-500 hover:bg-rose-500/10 inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Square className="w-3 h-3 shrink-0" />
+                  {unloadingRam ? '해제 중...' : '로컬 RAM 해제'}
+                </button>
+              )}
             </div>
-          </section>
-        )}
 
-        {/* INFERENCE TAB — Local Models Management */}
-        {activeSection === 'ai_engine' && (
-          <CollapsibleBlock
-            title="로컬 모델"
-            subtitle={`등록됨 ${models.length}개`}
-            open={openBlocks.localModels}
-            onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, localModels: v }))}
-            headerRight={
-              <span
-                className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${
-                  isLocalRuntimeActive
-                    ? 'bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF]'
-                    : 'bg-slate-500/12 text-slate-500 dark:text-[#9AA0A6]'
+            {/* 3-Way Segmented Switcher: 원격 API | 로컬 모델 | AICore */}
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-900/[0.06] dark:bg-white/[0.05] border border-slate-200/70 dark:border-white/[0.08]">
+              <button
+                type="button"
+                disabled={Boolean(switchingRuntime)}
+                onClick={() => void handleActivateRemoteApi()}
+                className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap disabled:opacity-60 ${
+                  activeEngineTab === 'api'
+                    ? 'bg-emerald-500 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                {isLocalRuntimeActive ? '사용 중' : '대기'}
-              </span>
-            }
-          >
-            <div className="pt-2">
-              <LocalModelsView
-                embedded
-                models={models}
-                onAddModel={onAddModel}
-                onUpdateModel={onUpdateModel}
-                onDeleteModel={onDeleteModel}
-                settings={settings}
-                onUpdateSettings={onUpdateSettings}
-                onOpenChat={onOpenChat}
-                onOpenImageStudio={onOpenImageStudio}
-                onOpenModelHub={onOpenModelHub}
-              />
+                {switchingRuntime === 'api' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>원격 API</span>
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(switchingRuntime)}
+                onClick={() => void handleActivateLocalQuick()}
+                className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap disabled:opacity-60 ${
+                  activeEngineTab === 'local'
+                    ? 'bg-[#3B9EFF] text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {switchingRuntime === 'local' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Cpu className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>로컬 모델</span>
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(switchingRuntime)}
+                onClick={() => void handleActivateAiCore()}
+                className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap disabled:opacity-60 ${
+                  activeEngineTab === 'aicore'
+                    ? 'bg-violet-500 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {switchingRuntime === 'aicore' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>AICore</span>
+              </button>
             </div>
-          </CollapsibleBlock>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="truncate">
+                {fallbackSwitchLocalModel
+                  ? `기본 로컬 모델: ${fallbackSwitchLocalModel.name || fallbackSwitchLocalModel.fileName}`
+                  : '등록된 로컬 채팅 모델이 없습니다.'}
+              </span>
+              {onOpenModelHub && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenModelHub({
+                      tab: 'manage',
+                      manageCategory: 'llm',
+                      nonce: Date.now(),
+                    })
+                  }
+                  className="font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline whitespace-nowrap shrink-0"
+                >
+                  {fallbackSwitchLocalModel ? '[모델 관리에서 변경]' : '[모델 허브에서 등록]'}
+                </button>
+              )}
+            </div>
+
+            {runtimeSwitchStatus && (
+              <div className="rounded-xl bg-[#3B9EFF]/10 border border-[#3B9EFF]/30 px-3 py-2 text-[11.5px] text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span className="truncate">{runtimeSwitchStatus}</span>
+              </div>
+            )}
+            {runtimeSwitchNotice && (
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-[11.5px] text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span className="break-words">{runtimeSwitchNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRuntimeSwitchNotice(null)}
+                  className="text-[10.5px] shrink-0"
+                >
+                  닫기
+                </button>
+              </div>
+            )}
+            {runtimeSwitchError && (
+              <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-[11.5px] text-rose-600 dark:text-rose-300 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="break-words">{runtimeSwitchError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRuntimeSwitchError(null)}
+                  className="text-[10.5px] shrink-0"
+                >
+                  닫기
+                </button>
+              </div>
+            )}
+          </section>
         )}
 
         {/* INFERENCE TAB — Dedicated Model Hub Auth Tokens Card (HuggingFace & Civitai) */}
@@ -2909,7 +3110,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   <button
                     type="button"
                     disabled={!settings.llmBaseUrl.trim()}
-                    onClick={handleActivateRemoteApi}
+                    onClick={() => void handleActivateRemoteApi()}
                     className="kora-btn-primary min-h-[40px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45"
                   >
                     <Play className="w-3.5 h-3.5" />
@@ -7235,12 +7436,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           loadingServer={sdLoadingCatalog}
           onRefreshServer={() => void refreshSdServerCatalog()}
           onSelectModel={(model) => {
-            const candidateFiles: SdCandidateFile[] = sdVaultFiles.map((f) => ({
-              path: f.path,
-              name: f.name,
-              category: f.category,
-            }));
-            const cleaned = applyModelSwitchCleanSet(model, candidateFiles);
+            const candidateFiles = buildHubComponentCandidates({
+              vaultFiles: sdVaultFiles,
+              localModels: models,
+            });
+            const cleaned = applyModelSwitchCleanSet(model, candidateFiles, sdStudio.models);
             const existing = sdStudio.models.some((m) => m.id === cleaned.id);
             const nextModels = existing
               ? sdStudio.models.map((m) => (m.id === cleaned.id ? cleaned : m))
@@ -7290,6 +7490,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           model={sdEditingModel}
           isNew={sdEditingIsNew}
           sharedPaths={sdStudio.sharedPaths}
+          existingModels={sdStudio.models}
+          localModels={models}
           vaultFiles={sdVaultFiles}
           onVaultFilesUpdated={() => {
             if (isNativeAndroidApp()) {

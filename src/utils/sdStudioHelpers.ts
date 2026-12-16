@@ -2,6 +2,7 @@ import type {
   ActiveLoraItem,
   EngineSettings,
   GeneratedImageItem,
+  LocalModel,
   LoraMetadataEntry,
   SdApiBodyTemplatePreset,
   SdCheckpointArch,
@@ -20,6 +21,7 @@ import {
   KoraOnDevice,
   type PickedSdVaultFile,
   type SdVaultCategory,
+  type SdVaultFileEntry,
 } from './nativeBridge';
 
 export const SD_MODELS_REGISTRY_KEY = 'kora_sd_models_registry';
@@ -650,7 +652,15 @@ export type SdCandidateFile = {
   path: string;
   name: string;
   category?: string;
+  displayName?: string;
 };
+
+export interface HubComponentAsset extends SdCandidateFile {
+  displayName: string;
+  sizeBytes: number;
+  sourceCategory: 'vae' | 'encoder' | 'llm' | 'mmproj' | 'tokenizer';
+  isolation: 'rona_vault' | 'kora_vault' | 'external';
+}
 
 export type SdEncoderVaeField =
   | 'vaePath'
@@ -661,6 +671,197 @@ export type SdEncoderVaeField =
   | 'tokenizerPath'
   | 'llmVisionPath'
   | 'clipVisionPath';
+
+export type SdComponentSlotField =
+  | SdEncoderVaeField
+  | 'taePath'
+  | 'controlNetPath'
+  | 'ipAdapterPath'
+  | 'photoMakerPath'
+  | 'pulidPath'
+  | 'motionModulePath';
+
+function isMmprojLikeFileName(fileName: string): boolean {
+  const lower = (fileName || '').toLowerCase();
+  return (
+    lower.endsWith('.gguf') &&
+    (lower.includes('mmproj') ||
+      lower.includes('vision-proj') ||
+      lower.includes('vision_proj') ||
+      lower.includes('visual-proj') ||
+      lower.includes('visual_proj') ||
+      lower.includes('projector'))
+  );
+}
+
+function isImageDiffusionLikeGguf(fileName: string): boolean {
+  const lower = (fileName || '').toLowerCase();
+  if (!lower.endsWith('.gguf')) return false;
+  return (
+    lower.includes('moss-image') ||
+    lower.includes('moss_image') ||
+    lower.includes('flux') ||
+    lower.includes('sdxl') ||
+    lower.includes('sd3') ||
+    lower.includes('illustrious') ||
+    lower.includes('noobai') ||
+    lower.includes('pony') ||
+    lower.includes('animagine') ||
+    lower.includes('chroma') ||
+    lower.includes('z-image') ||
+    lower.includes('z_image') ||
+    lower.includes('qwen-image') ||
+    lower.includes('qwen_image') ||
+    lower.includes('anima') ||
+    lower.includes('wan2') ||
+    lower.includes('ltx') ||
+    lower.includes('lumina') ||
+    lower.includes('hidream')
+  );
+}
+
+export function buildHubComponentCandidates(options: {
+  vaultFiles?: SdVaultFileEntry[];
+  localModels?: LocalModel[];
+  llmVaultFiles?: Array<{ path: string; name: string; sizeBytes?: number }>;
+  assetNameMap?: Record<string, string>;
+  extraCandidates?: SdCandidateFile[];
+}): HubComponentAsset[] {
+  const out: HubComponentAsset[] = [];
+  const seen = new Set<string>();
+  const nameMap = options.assetNameMap || loadVaultAssetDisplayNames();
+  const llmSizeByPath = new Map<string, number>();
+  for (const lf of options.llmVaultFiles || []) {
+    const clean = (lf.path || '').trim();
+    if (clean) {
+      llmSizeByPath.set(clean.replace(/\\/g, '/').toLowerCase(), lf.sizeBytes || 0);
+    }
+  }
+
+  const pushAsset = (asset: HubComponentAsset) => {
+    const cleanPath = (asset.path || '').trim();
+    if (!cleanPath) return;
+    const normKey = cleanPath.replace(/\\/g, '/').toLowerCase();
+    if (seen.has(normKey)) return;
+    seen.add(normKey);
+    out.push({ ...asset, path: cleanPath });
+  };
+
+  for (const vf of options.vaultFiles || []) {
+    if (!vf?.path || (vf.category !== 'vae' && vf.category !== 'encoders')) continue;
+    const fileName = vf.name || vf.path.split(/[\\/]/).pop() || vf.path;
+    const fallback = stripModelFileExtension(fileName);
+    const displayName = getVaultAssetDisplayName(vf.path, fallback, nameMap);
+    const lowerName = fileName.toLowerCase();
+    const sourceCategory: HubComponentAsset['sourceCategory'] =
+      vf.category === 'vae'
+        ? 'vae'
+        : lowerName.endsWith('.json')
+          ? 'tokenizer'
+          : isMmprojLikeFileName(fileName)
+            ? 'mmproj'
+            : 'encoder';
+    pushAsset({
+      path: vf.path,
+      name: fileName,
+      category: vf.category,
+      displayName,
+      sizeBytes: vf.sizeBytes || 0,
+      sourceCategory,
+      isolation: getVaultIsolationStatus(vf.path),
+    });
+  }
+
+  for (const m of options.localModels || []) {
+    const filePath = (m.filePath || '').trim();
+    const fileName = (m.fileName || filePath.split(/[\\/]/).pop() || '').trim();
+    if (!filePath || !fileName || isExcludedImageModelPath(filePath)) continue;
+    if (!/\.(gguf|safetensors|sft|bin|pt|pth|ckpt)$/i.test(fileName)) continue;
+    const isMmproj = m.category === 'encoder' || isMmprojLikeFileName(fileName);
+    if (!isMmproj && isImageDiffusionLikeGguf(fileName)) continue;
+    const normKey = filePath.replace(/\\/g, '/').toLowerCase();
+    const displayName = (m.name || '').trim() || stripModelFileExtension(fileName);
+    const sizeBytes =
+      llmSizeByPath.get(normKey) ?? Math.max(0, Math.round((m.sizeMB || 0) * 1024 * 1024));
+    pushAsset({
+      path: filePath,
+      name: fileName,
+      category: isMmproj ? 'mmproj' : 'llm',
+      displayName,
+      sizeBytes,
+      sourceCategory: isMmproj ? 'mmproj' : 'llm',
+      isolation: getVaultIsolationStatus(filePath),
+    });
+  }
+
+  for (const lf of options.llmVaultFiles || []) {
+    const filePath = (lf.path || '').trim();
+    const fileName = (lf.name || filePath.split(/[\\/]/).pop() || '').trim();
+    if (!filePath || !fileName || isExcludedImageModelPath(filePath)) continue;
+    if (!fileName.toLowerCase().endsWith('.gguf')) continue;
+    const isMmproj = isMmprojLikeFileName(fileName);
+    if (!isMmproj && isImageDiffusionLikeGguf(fileName)) continue;
+    pushAsset({
+      path: filePath,
+      name: fileName,
+      category: isMmproj ? 'mmproj' : 'llm',
+      displayName: stripModelFileExtension(fileName),
+      sizeBytes: lf.sizeBytes || 0,
+      sourceCategory: isMmproj ? 'mmproj' : 'llm',
+      isolation: getVaultIsolationStatus(filePath),
+    });
+  }
+
+  for (const extra of options.extraCandidates || []) {
+    const filePath = (extra.path || '').trim();
+    const fileName = (extra.name || filePath.split(/[\\/]/).pop() || '').trim();
+    if (!filePath || !fileName) continue;
+    const cat = (extra.category || '').toLowerCase();
+    if (cat === 'checkpoints' || cat === 'loras') continue;
+    const lowerName = fileName.toLowerCase();
+    const isMmproj = cat === 'mmproj' || isMmprojLikeFileName(fileName);
+    const sourceCategory: HubComponentAsset['sourceCategory'] =
+      cat === 'vae'
+        ? 'vae'
+        : lowerName.endsWith('.json')
+          ? 'tokenizer'
+          : isMmproj
+            ? 'mmproj'
+            : cat === 'llm'
+              ? 'llm'
+              : 'encoder';
+    pushAsset({
+      path: filePath,
+      name: fileName,
+      category: extra.category || (sourceCategory === 'vae' ? 'vae' : 'encoders'),
+      displayName:
+        extra.displayName ||
+        getVaultAssetDisplayName(filePath, stripModelFileExtension(fileName), nameMap),
+      sizeBytes: 0,
+      sourceCategory,
+      isolation: getVaultIsolationStatus(filePath),
+    });
+  }
+
+  return out;
+}
+
+export function inferSdDitArchFromText(haystack: string): SdDitArch {
+  const h = (haystack || '').toLowerCase();
+  if (/\bmoss\b|moss[-_ ]?image/i.test(h)) return 'moss';
+  if (/\banima\b|qwen[-_ ]?image/i.test(h)) return 'anima_qwen';
+  if (/\bflux\b|\bchroma\b/i.test(h)) return 'flux';
+  if (/\bsd\s*3(?:\.5)?\b/i.test(h)) return 'sd3';
+  if (/\bwan(?:\s*2|\b)/i.test(h)) return 'wan';
+  if (/\bz[-_ ]?image\b/i.test(h)) return 'z_image';
+  return 'other_dit';
+}
+
+export function inferSdCheckpointArchFromText(haystack: string): SdCheckpointArch {
+  const h = (haystack || '').toLowerCase();
+  if (/\b(sd\s*1\.5|sd15|v1-5)\b/i.test(h)) return 'sd15';
+  return 'sdxl';
+}
 
 export interface SdFamilyComponentSlot {
   field: SdEncoderVaeField;
@@ -834,28 +1035,28 @@ const FAMILY_HINTS: Record<
   SdModelFamilyHintWithVision
 > = {
   moss: {
-    vae: [/flux2.*(ae|vae)/i, /moss.*vae/i, /ae\.safetensors/i, /qwen.*vae/i],
-    llm: [/qwen.*3\.5/i, /qwen.*(9b|4b|7b|3b|vl|instruct)/i, /moss.*llm/i, /qwen.*\.gguf/i],
-    tokenizer: [/tokenizer.*qwen.*3\.5.*\.json$/i, /qwen.*3\.5.*tokenizer.*\.json$/i, /moss.*tokenizer.*\.json$/i, /tokenizer\.json$/i],
-    llmVision: [/mmproj.*qwen/i, /qwen.*mmproj/i, /moss.*vision/i],
+    vae: [/flux[-_ .]?2[-_ .]?(ae|vae)/i, /moss.*vae/i, /(^|[/_-])ae\.(safetensors|sft|gguf)$/i, /flux.*(ae|vae)/i],
+    llm: [/qwen[-_ .]?3[._-]?5.*\.gguf$/i, /qwen[-_ .]?3[._-]?5/i, /moss.*llm/i, /qwen.*(9b|4b|7b|8b|3b|vl|instruct).*\.gguf$/i, /qwen.*\.gguf$/i],
+    tokenizer: [/tokenizer.*qwen.*3[._-]?5.*\.json$/i, /qwen.*3[._-]?5.*tokenizer.*\.json$/i, /moss.*tokenizer.*\.json$/i, /tokenizer.*\.json$/i, /\.json$/i],
+    llmVision: [/mmproj.*qwen.*3[._-]?5/i, /qwen.*3[._-]?5.*mmproj/i, /mmproj.*qwen/i, /qwen.*mmproj/i, /moss.*vision/i],
     foreign: /\b(t5xxl|sd3|wan|umt5|sd15|sdxl|clip_g|z-?image)\b/i,
   },
   anima_qwen: {
-    vae: [/qwen.*vae/i, /anima.*vae/i, /wan.*vae/i],
-    llm: [/qwen.*(0\.?6b|2\.5|3|vl|base|instruct)/i, /qwen.*\.(gguf|safetensors)$/i],
+    vae: [/qwen[-_ .]?image[-_ .]?vae/i, /qwen.*vae/i, /anima.*vae/i, /wan.*vae/i],
+    llm: [/qwen[-_ .]?3[-_ .]?0?\.?6b/i, /qwen[-_ .]?2\.?5[-_ .]?vl/i, /qwen[-_ .]?3(?![._-]?5)/i, /qwen.*(0\.?6b|2\.5|vl|base|instruct)/i, /qwen.*\.(gguf|safetensors)$/i],
     foreign: /\b(flux|sd3|sd15|sdxl|clip_g|t5xxl)\b/i,
   },
   flux: {
-    vae: [/flux2?.*(ae|vae)/i, /\bae\b.*\.(safetensors|sft|gguf)$/i],
-    clipL: [/clip_?l/i, /clip-l/i],
+    vae: [/flux[-_ .]?2[-_ .]?(ae|vae)/i, /(^|[/_-])ae\.(safetensors|sft|gguf)$/i, /flux[-_ .]?1?[-_ .]?(ae|vae)/i],
+    clipL: [/clip[-_]?l/i],
     t5xxl: [/t5xxl/i, /t5-v1_1-xxl/i, /t5.*\.gguf/i],
-    llm: [/qwen.*(3|vl|4b|8b)/i, /mistral/i],
+    llm: [/qwen[-_ .]?3(?![._-]?5)/i, /qwen.*(4b|8b|vl)/i, /mistral/i],
     foreign: /\b(sd3|sd15|sdxl|wan|umt5|moss)\b/i,
   },
   sd3: {
     vae: [/sd3.*vae/i, /diffusion_pytorch_model.*sd3/i],
-    clipL: [/clip_?l/i, /clip-l/i],
-    clipG: [/clip_?g/i, /clip-g/i],
+    clipL: [/clip[-_]?l/i],
+    clipG: [/clip[-_]?g/i],
     t5xxl: [/t5xxl/i, /t5-v1_1-xxl/i],
     foreign: /\b(flux|wan|umt5|moss|qwen|sd15|sdxl)\b/i,
   },
@@ -866,13 +1067,13 @@ const FAMILY_HINTS: Record<
     foreign: /\b(flux|sd3|sd15|sdxl|moss|qwen)\b/i,
   },
   z_image: {
-    vae: [/z-?image.*vae/i, /\bae\b.*\.(safetensors|sft|gguf)$/i, /flux.*(ae|vae)/i],
+    vae: [/z-?image.*vae/i, /(^|[/_-])ae\.(safetensors|sft|gguf)$/i, /flux.*(ae|vae)/i],
     llm: [/qwen.*3.*4b/i, /qwen.*\.(gguf|safetensors)$/i],
     foreign: /\b(sd3|wan|umt5|sd15|sdxl)\b/i,
   },
   other_dit: {
     vae: [/vae/i, /ae\.safetensors/i],
-    clipL: [/clip_?l/i],
+    clipL: [/clip[-_]?l/i],
     t5xxl: [/t5xxl/i, /umt5/i],
     llm: [/qwen/i, /gemma/i, /llm/i],
     foreign: /^$/,
@@ -887,22 +1088,68 @@ const FAMILY_HINTS: Record<
   },
 };
 
+function isCandidateEligibleForField(
+  field: SdEncoderVaeField,
+  f: SdCandidateFile
+): boolean {
+  const lowerName = (f.name || '').toLowerCase();
+  const cat = (f.category || '').toLowerCase();
+  if (cat === 'checkpoints' || cat === 'loras') return false;
+  if (/\.(litertlm|task|tflite|onnx)$/i.test(lowerName)) return false;
+
+  if (field === 'tokenizerPath') {
+    return lowerName.endsWith('.json');
+  }
+  if (lowerName.endsWith('.json')) return false;
+
+  if (field === 'vaePath') {
+    if (cat === 'llm' || cat === 'mmproj' || isMmprojLikeFileName(lowerName)) return false;
+    if (/(clip[-_]?[lg]|t5xxl|umt5|tokenizer)/i.test(lowerName)) return false;
+    return true;
+  }
+  if (field === 'llmVisionPath') {
+    if (cat === 'vae') return false;
+    return cat === 'mmproj' || isMmprojLikeFileName(lowerName) || /vision|projector/i.test(lowerName);
+  }
+  if (field === 'llmPath') {
+    if (cat === 'vae' || cat === 'mmproj' || isMmprojLikeFileName(lowerName)) return false;
+    if (/\bvae\b/i.test(lowerName)) return false;
+    return true;
+  }
+  if (field === 'clipVisionPath') {
+    return cat !== 'vae';
+  }
+  if (cat === 'vae' || cat === 'mmproj' || isMmprojLikeFileName(lowerName)) return false;
+  return true;
+}
+
 function findMatchingCandidate(
+  field: SdEncoderVaeField,
   files: SdCandidateFile[],
   patterns: RegExp[] | undefined,
   preferredCategories: string[],
   foreign?: RegExp
 ): string {
   if (!patterns || patterns.length === 0 || files.length === 0) return '';
-  const eligible = foreign && foreign.source !== '^$'
-    ? files.filter((f) => !foreign.test(f.name) && !foreign.test(f.path))
-    : files;
+  const fieldEligible = files.filter((f) => isCandidateEligibleForField(field, f));
+  if (fieldEligible.length === 0) return '';
+  const eligible =
+    foreign && foreign.source !== '^$'
+      ? fieldEligible.filter(
+          (f) => !foreign.test(f.name) && !(f.displayName && foreign.test(f.displayName))
+        )
+      : fieldEligible;
   const prioritized = [
     ...eligible.filter((f) => !f.category || preferredCategories.includes(f.category)),
     ...eligible.filter((f) => f.category && !preferredCategories.includes(f.category)),
   ];
   for (const re of patterns) {
-    const hit = prioritized.find((f) => re.test(f.name) || re.test(f.path));
+    const hit = prioritized.find(
+      (f) =>
+        re.test(f.name) ||
+        re.test(f.path) ||
+        Boolean(f.displayName && re.test(f.displayName))
+    );
     if (hit) return hit.path;
   }
   return '';
@@ -917,15 +1164,15 @@ function findReusableFamilyFieldFromModels(
 ): string {
   if (!existingModels || existingModels.length === 0) return '';
   const candidateSet = new Set(
-    candidateFiles.map((f) => f.path.replace(/\\/g, '/'))
+    candidateFiles.map((f) => f.path.replace(/\\/g, '/').toLowerCase())
   );
   for (const other of existingModels) {
     if (currentId && other.id === currentId) continue;
     if (detectSdModelFamily(other) !== family) continue;
     const rawVal = (other[field] || '').trim();
     if (!rawVal) continue;
-    if (candidateFiles.length > 0 && isSdVaultModelPath(rawVal)) {
-      const norm = rawVal.replace(/\\/g, '/');
+    if (candidateFiles.length > 0 && getVaultIsolationStatus(rawVal) !== 'external') {
+      const norm = rawVal.replace(/\\/g, '/').toLowerCase();
       if (!candidateSet.has(norm)) continue;
     }
     return rawVal;
@@ -943,6 +1190,8 @@ export function autoPairFamilyEncodersAndVae(
   if (family === 'api') return model;
   const hints = FAMILY_HINTS[family];
   const replace = Boolean(options?.replaceExisting);
+  const fluxHaystack = `${model.name || ''} ${model.diffusionModelPath || ''} ${(model.tags || []).join(' ')}`;
+  const isFlux2OrKlein = family === 'flux' && /flux[-_ .]?2|klein/i.test(fluxHaystack);
 
   const next: Partial<SdModelConfig> = { ...model };
   const assignField = (
@@ -954,18 +1203,20 @@ export function autoPairFamilyEncodersAndVae(
     if (current && !replace) {
       return;
     }
-    const reused = findReusableFamilyFieldFromModels(
-      key,
-      family,
-      model.id,
-      options?.existingModels,
-      candidateFiles
-    );
-    if (reused) {
-      next[key] = reused;
-      return;
+    if (patterns && patterns.length > 0) {
+      const reused = findReusableFamilyFieldFromModels(
+        key,
+        family,
+        model.id,
+        options?.existingModels,
+        candidateFiles
+      );
+      if (reused) {
+        next[key] = reused;
+        return;
+      }
     }
-    const matched = findMatchingCandidate(candidateFiles, patterns, cats, hints.foreign);
+    const matched = findMatchingCandidate(key, candidateFiles, patterns, cats, hints.foreign);
     if (matched) {
       next[key] = matched;
     } else if (replace && !patterns) {
@@ -974,15 +1225,189 @@ export function autoPairFamilyEncodersAndVae(
   };
 
   assignField('vaePath', hints.vae, ['vae', 'encoders']);
-  assignField('clipLPath', hints.clipL, ['encoders']);
+  assignField(
+    'clipLPath',
+    family === 'flux' && isFlux2OrKlein ? undefined : hints.clipL,
+    ['encoders']
+  );
   assignField('clipGPath', hints.clipG, ['encoders']);
-  assignField('t5xxlPath', hints.t5xxl, ['encoders']);
-  assignField('llmPath', hints.llm, ['encoders']);
+  assignField(
+    't5xxlPath',
+    family === 'flux' && isFlux2OrKlein ? undefined : hints.t5xxl,
+    ['encoders']
+  );
+  assignField(
+    'llmPath',
+    family === 'flux' && !isFlux2OrKlein ? undefined : hints.llm,
+    ['encoders', 'llm']
+  );
   assignField('tokenizerPath', hints.tokenizer, ['encoders']);
-  assignField('llmVisionPath', hints.llmVision, ['encoders']);
-  assignField('clipVisionPath', hints.clipVision, ['encoders']);
+  assignField('llmVisionPath', hints.llmVision, ['encoders', 'mmproj']);
+  assignField('clipVisionPath', hints.clipVision, ['encoders', 'mmproj']);
 
   return next;
+}
+
+const SD_COMPONENT_AUTO_PAIR_FIELDS: SdEncoderVaeField[] = [
+  'vaePath',
+  'llmPath',
+  'clipLPath',
+  'clipGPath',
+  't5xxlPath',
+  'tokenizerPath',
+  'llmVisionPath',
+  'clipVisionPath',
+];
+
+export function getAutoPairedComponentFields(
+  before: Partial<SdModelConfig>,
+  after: Partial<SdModelConfig>
+): SdEncoderVaeField[] {
+  return SD_COMPONENT_AUTO_PAIR_FIELDS.filter(
+    (field) => !(before[field] || '').trim() && Boolean((after[field] || '').trim())
+  );
+}
+
+export interface SortedHubSlotAsset extends HubComponentAsset {
+  recommended: boolean;
+}
+
+export function getSortedHubAssetsForSlot(
+  field: SdComponentSlotField,
+  assets: HubComponentAsset[],
+  family: SdDitArch | SdCheckpointArch | 'api'
+): SortedHubSlotAsset[] {
+  const familyHints = family !== 'api' ? FAMILY_HINTS[family] : undefined;
+
+  const matchesPatterns = (asset: HubComponentAsset, patterns?: RegExp[]): boolean => {
+    if (!patterns || patterns.length === 0) return false;
+    return patterns.some(
+      (re) => re.test(asset.name) || re.test(asset.displayName) || re.test(asset.path)
+    );
+  };
+
+  const isForeign = (asset: HubComponentAsset): boolean => {
+    if (!familyHints || familyHints.foreign.source === '^$') return false;
+    return (
+      familyHints.foreign.test(asset.name) ||
+      familyHints.foreign.test(asset.displayName)
+    );
+  };
+
+  const filtered = assets.filter((asset) => {
+    const lowerName = asset.name.toLowerCase();
+    if (field === 'tokenizerPath') {
+      return lowerName.endsWith('.json') || asset.sourceCategory === 'tokenizer';
+    }
+    if (lowerName.endsWith('.json') || asset.sourceCategory === 'tokenizer') {
+      return false;
+    }
+    if (field === 'vaePath' || field === 'taePath') {
+      return asset.sourceCategory !== 'llm' && asset.sourceCategory !== 'mmproj';
+    }
+    if (field === 'llmPath') {
+      return asset.sourceCategory !== 'vae' && asset.sourceCategory !== 'mmproj';
+    }
+    if (field === 'llmVisionPath') {
+      return asset.sourceCategory !== 'vae';
+    }
+    return asset.sourceCategory !== 'vae';
+  });
+
+  const scoreAsset = (asset: HubComponentAsset): { tier: number; recommended: boolean } => {
+    const lower = `${asset.name} ${asset.displayName}`.toLowerCase();
+    const foreign = isForeign(asset);
+
+    if (field === 'tokenizerPath') {
+      const hit = !foreign && matchesPatterns(asset, familyHints?.tokenizer);
+      if (hit) return { tier: 0, recommended: true };
+      return { tier: /tokenizer/i.test(lower) ? 1 : 2, recommended: false };
+    }
+    if (field === 'vaePath') {
+      const hit = !foreign && matchesPatterns(asset, familyHints?.vae);
+      if (hit) return { tier: 0, recommended: true };
+      if (asset.sourceCategory === 'vae') return { tier: 1, recommended: false };
+      return { tier: 2, recommended: false };
+    }
+    if (field === 'taePath') {
+      if (/\btae|taesd/i.test(lower)) return { tier: 0, recommended: true };
+      if (asset.sourceCategory === 'vae') return { tier: 1, recommended: false };
+      return { tier: 2, recommended: false };
+    }
+    if (field === 'llmPath') {
+      const hit = !foreign && matchesPatterns(asset, familyHints?.llm);
+      if (hit) return { tier: 0, recommended: true };
+      const isClipOrT5 = /(clip[-_]?[lg]|t5xxl|umt5)/i.test(lower);
+      if (asset.sourceCategory === 'encoder' && !isClipOrT5) {
+        return { tier: 1, recommended: false };
+      }
+      if (asset.sourceCategory === 'llm') return { tier: 2, recommended: false };
+      return { tier: 3, recommended: false };
+    }
+    if (field === 'llmVisionPath') {
+      const hit = !foreign && matchesPatterns(asset, familyHints?.llmVision);
+      if (hit) return { tier: 0, recommended: true };
+      if (asset.sourceCategory === 'mmproj') return { tier: 1, recommended: false };
+      if (/vision|projector|siglip/i.test(lower)) return { tier: 2, recommended: false };
+      return { tier: 3, recommended: false };
+    }
+    if (field === 'clipLPath') {
+      if (!foreign && matchesPatterns(asset, familyHints?.clipL)) {
+        return { tier: 0, recommended: true };
+      }
+      if (/clip[-_]?l/i.test(lower)) return { tier: 1, recommended: true };
+      return { tier: asset.sourceCategory === 'encoder' ? 2 : 3, recommended: false };
+    }
+    if (field === 'clipGPath') {
+      if (!foreign && matchesPatterns(asset, familyHints?.clipG)) {
+        return { tier: 0, recommended: true };
+      }
+      if (/clip[-_]?g/i.test(lower)) return { tier: 1, recommended: true };
+      return { tier: asset.sourceCategory === 'encoder' ? 2 : 3, recommended: false };
+    }
+    if (field === 't5xxlPath') {
+      if (!foreign && matchesPatterns(asset, familyHints?.t5xxl)) {
+        return { tier: 0, recommended: true };
+      }
+      if (/umt5|t5xxl|t5-v1_1/i.test(lower)) return { tier: 1, recommended: true };
+      return { tier: asset.sourceCategory === 'encoder' ? 2 : 3, recommended: false };
+    }
+    if (field === 'clipVisionPath') {
+      if (!foreign && matchesPatterns(asset, familyHints?.clipVision)) {
+        return { tier: 0, recommended: true };
+      }
+      if (/clip[-_]?vision|siglip/i.test(lower)) return { tier: 1, recommended: true };
+      if (asset.sourceCategory === 'mmproj') return { tier: 2, recommended: false };
+      return { tier: 3, recommended: false };
+    }
+
+    const adapterRe =
+      field === 'controlNetPath'
+        ? /control|canny|depth|pose|openpose/i
+        : field === 'ipAdapterPath'
+          ? /ip[-_]?adapter|ipadapter/i
+          : field === 'photoMakerPath'
+            ? /photomaker/i
+            : field === 'pulidPath'
+              ? /pulid/i
+              : /motion|animatediff/i;
+    if (adapterRe.test(lower)) return { tier: 0, recommended: true };
+    return { tier: asset.sourceCategory === 'encoder' ? 1 : 2, recommended: false };
+  };
+
+  return filtered
+    .map((asset) => {
+      const scored = scoreAsset(asset);
+      return { asset, ...scored };
+    })
+    .sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      return a.asset.displayName.localeCompare(b.asset.displayName, 'ko');
+    })
+    .map((entry) => ({
+      ...entry.asset,
+      recommended: entry.recommended,
+    }));
 }
 
 const AUTO_MANAGED_TAG_KEYS = new Set<string>([

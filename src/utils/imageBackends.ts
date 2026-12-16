@@ -13,6 +13,7 @@ import type {
 } from '../types/studio';
 import {
   autoPairFamilyEncodersAndVae,
+  buildHubComponentCandidates,
   detectSdModelFamily,
   getEffectiveActiveSdLoras,
   getMissingRequiredSdComponents,
@@ -3083,16 +3084,14 @@ async function resolveSelectedSdModelWithVaultPairing(settings: EngineSettings) 
   if (isNativeAndroidApp() && (paired.diffusionModelPath || paired.kind === 'dit')) {
     const missing = getMissingRequiredSdComponents(paired);
     if (missing.missingVae || missing.missingTextEncoder || missing.missingTokenizer) {
-      const vaultRes = await KoraOnDevice.listSdVaultFiles().catch(() => null);
-      const candidates = Array.isArray(vaultRes?.files)
-        ? vaultRes.files
-            .filter((f) => Boolean(f?.path))
-            .map((f) => ({
-              path: f.path,
-              name: f.name || f.path.split(/[\\/]/).pop() || f.path,
-              category: f.category,
-            }))
-        : [];
+      const [vaultRes, storageRes] = await Promise.all([
+        KoraOnDevice.listSdVaultFiles().catch(() => null),
+        KoraOnDevice.inspectVaultStorage().catch(() => null),
+      ]);
+      const candidates = buildHubComponentCandidates({
+        vaultFiles: Array.isArray(vaultRes?.files) ? vaultRes.files : [],
+        llmVaultFiles: Array.isArray(storageRes?.llmFiles) ? storageRes.llmFiles : [],
+      });
       if (candidates.length > 0) {
         paired = autoPairFamilyEncodersAndVae(paired, candidates, {
           replaceExisting: false,

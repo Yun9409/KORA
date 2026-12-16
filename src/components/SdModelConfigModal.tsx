@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type {
   ActiveLoraItem,
+  LocalModel,
   LoraMetadataEntry,
   SdCheckpointArch,
   SdDitArch,
@@ -30,18 +31,23 @@ import type {
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { useLongPressReorder } from '../utils/useLongPressReorder';
 import { isNativeAndroidApp, KoraOnDevice, type SdVaultCategory, type SdVaultFileEntry } from '../utils/nativeBridge';
-import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
+import { formatHubBytesLabel, type ModelHubLaunchContext } from '../utils/modelHubAndComfy';
 import {
+  autoPairFamilyEncodersAndVae,
+  buildHubComponentCandidates,
   createSdModelConfig,
   dedupeSdTags,
   detectSdModelFamily,
+  getAutoPairedComponentFields,
   getLoraMetadata,
   getMissingRequiredSdComponents,
   getSdFamilyComponentSlots,
+  getSortedHubAssetsForSlot,
   isDitModelCandidate,
   isQuantizedSdWeightType,
   isSdModelConvertibleToGguf,
   loadLoraMetadataMap,
+  loadVaultAssetDisplayNames,
   normalizeLoraTriggerWords,
   normalizeModelMatchKey,
   normalizeSdWeightType,
@@ -55,6 +61,8 @@ import {
   SD_VAE_FORMAT_PILLS,
   SD_WEIGHT_TYPE_PILLS,
   stripModelFileExtension,
+  type SdComponentSlotField,
+  type SdEncoderVaeField,
 } from '../utils/sdStudioHelpers';
 import {
   normalizeNumericDraftInput,
@@ -69,6 +77,7 @@ interface SdModelConfigModalProps {
   isNew?: boolean;
   sharedPaths: SdSharedStoragePaths;
   existingModels?: SdModelConfig[];
+  localModels?: LocalModel[];
   vaultFiles?: SdVaultFileEntry[];
   onVaultFilesUpdated?: () => void;
   onOpenModelHub?: (ctx: ModelHubLaunchContext) => void;
@@ -124,6 +133,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   isNew = false,
   sharedPaths,
   existingModels,
+  localModels,
   vaultFiles,
   onVaultFilesUpdated,
   onOpenModelHub,
@@ -132,10 +142,18 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   onDelete,
 }) => {
   void sharedPaths;
-  void existingModels;
   useOverlayBackHandler(open, onClose);
 
   const [draft, setDraft] = useState<SdModelConfig | null>(null);
+  const [modalVaultFiles, setModalVaultFiles] = useState<SdVaultFileEntry[] | null>(null);
+  const [modalLlmVaultFiles, setModalLlmVaultFiles] = useState<
+    Array<{ path: string; name: string; sizeBytes?: number }>
+  >([]);
+  const [assetNameMap, setAssetNameMap] = useState<Record<string, string>>(() =>
+    loadVaultAssetDisplayNames()
+  );
+  const [autoBoundFields, setAutoBoundFields] = useState<SdEncoderVaeField[]>([]);
+  const userTouchedSlotsRef = useRef<Set<string>>(new Set());
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     files: true,
     encoders: false,
@@ -165,22 +183,106 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
 
   useEffect(() => {
     const syncMeta = () => setLoraMetaMap(loadLoraMetadataMap());
+    const syncNames = () => setAssetNameMap(loadVaultAssetDisplayNames());
     window.addEventListener('kora:lora-metadata-updated', syncMeta);
-    return () => window.removeEventListener('kora:lora-metadata-updated', syncMeta);
+    window.addEventListener('kora:vault-asset-names-updated', syncNames);
+    return () => {
+      window.removeEventListener('kora:lora-metadata-updated', syncMeta);
+      window.removeEventListener('kora:vault-asset-names-updated', syncNames);
+    };
   }, []);
 
   useEffect(() => {
+    if (!open) {
+      setModalVaultFiles(null);
+      setModalLlmVaultFiles([]);
+      return;
+    }
+    setAssetNameMap(loadVaultAssetDisplayNames());
+    if (!isNativeAndroidApp()) return;
+    let cancelled = false;
+    void Promise.all([
+      KoraOnDevice.listSdVaultFiles().catch(() => null),
+      KoraOnDevice.inspectVaultStorage().catch(() => null),
+    ]).then(([sdRes, storageRes]) => {
+      if (cancelled) return;
+      if (sdRes?.files) setModalVaultFiles(sdRes.files);
+      if (storageRes?.llmFiles) setModalLlmVaultFiles(storageRes.llmFiles);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const effectiveVaultFiles = modalVaultFiles ?? vaultFiles ?? [];
+
+  const hubComponentAssets = useMemo(
+    () =>
+      buildHubComponentCandidates({
+        vaultFiles: effectiveVaultFiles,
+        localModels,
+        llmVaultFiles: modalLlmVaultFiles,
+        assetNameMap,
+      }),
+    [assetNameMap, effectiveVaultFiles, localModels, modalLlmVaultFiles]
+  );
+
+  useEffect(() => {
     if (open && model) {
-      setDraft({ ...model, tags: [...(model.tags || [])], runtimeTags: [...(model.runtimeTags || [])] });
+      userTouchedSlotsRef.current.clear();
+      const initialAssets = buildHubComponentCandidates({
+        vaultFiles: modalVaultFiles ?? vaultFiles ?? [],
+        localModels,
+        llmVaultFiles: modalLlmVaultFiles,
+        assetNameMap,
+      });
+      const paired =
+        model.kind === 'api'
+          ? model
+          : autoPairFamilyEncodersAndVae(model, initialAssets, {
+              replaceExisting: false,
+              existingModels,
+            });
+      const newlyBound =
+        model.kind === 'api' ? [] : getAutoPairedComponentFields(model, paired);
+      setAutoBoundFields(newlyBound);
+      const nextDraft: SdModelConfig = {
+        ...model,
+        ...paired,
+        tags: [...(model.tags || [])],
+        runtimeTags: [...(model.runtimeTags || [])],
+      };
+      setDraft(nextDraft);
       setEditingPinnedLoraId(null);
-      const missing = getMissingRequiredSdComponents(model);
-      if (isDitModelCandidate(model) && (missing.missingTextEncoder || missing.missingTokenizer)) {
+      const missing = getMissingRequiredSdComponents(nextDraft);
+      if (isDitModelCandidate(nextDraft) && (missing.missingTextEncoder || missing.missingTokenizer)) {
         setOpenSections((prev) => ({ ...prev, encoders: true }));
       }
     } else if (!open) {
       setDraft(null);
+      setAutoBoundFields([]);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, model]);
+
+  useEffect(() => {
+    if (!open || !draft || draft.kind === 'api' || hubComponentAssets.length === 0) return;
+    const paired = autoPairFamilyEncodersAndVae(draft, hubComponentAssets, {
+      replaceExisting: false,
+      existingModels,
+    });
+    const newlyBound = getAutoPairedComponentFields(draft, paired).filter(
+      (f) => !userTouchedSlotsRef.current.has(f)
+    );
+    if (newlyBound.length === 0) return;
+    const patch: Partial<SdModelConfig> = {};
+    for (const f of newlyBound) {
+      patch[f] = paired[f];
+    }
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+    setAutoBoundFields((prev) => Array.from(new Set([...prev, ...newlyBound])));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, draft?.kind, draft?.ditArch, draft?.checkpointArch, hubComponentAssets, existingModels]);
 
   const pinnedLoraDrag = useLongPressReorder(
     draft?.pinnedLoras || [],
@@ -513,6 +615,126 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   const tileCls =
     'bg-slate-100/95 dark:bg-[#171C26] border border-slate-200 dark:border-white/[0.08]';
 
+  const renderHubComponentSlot = (
+    field: SdComponentSlotField,
+    label: string,
+    opts?: { required?: boolean; placeholderEmpty?: string }
+  ) => {
+    const currentVal = (draft[field] || '').trim();
+    const sortedAssets = getSortedHubAssetsForSlot(field, hubComponentAssets, draftFamily);
+    const isRequiredEmpty = !currentVal && Boolean(opts?.required);
+    const isAutoBound = autoBoundFields.includes(field as SdEncoderVaeField) && Boolean(currentVal);
+    const manageCategory: 'vae' | 'mmproj' | 'encoder' =
+      field === 'vaePath' || field === 'taePath'
+        ? 'vae'
+        : field === 'llmVisionPath'
+          ? 'mmproj'
+          : 'encoder';
+
+    const selectOptions = [
+      {
+        value: '',
+        label: isRequiredEmpty
+          ? '미등록 — 허브 보관함에서 선택'
+          : opts?.placeholderEmpty || '미사용 (선택 안 함)',
+      },
+      ...(!currentVal || sortedAssets.some((a) => a.path === currentVal)
+        ? []
+        : [
+            {
+              value: currentVal,
+              label: stripModelFileExtension(currentVal),
+              subLabel: `현재 연결됨 · ${currentVal}`,
+            },
+          ]),
+      ...sortedAssets.map((asset) => {
+        const sizeText = asset.sizeBytes > 0 ? formatHubBytesLabel(asset.sizeBytes) : '';
+        const sourceBadge =
+          asset.sourceCategory === 'vae'
+            ? 'VAE'
+            : asset.sourceCategory === 'tokenizer'
+              ? 'Tokenizer'
+              : asset.sourceCategory === 'mmproj'
+                ? 'mmproj'
+                : asset.sourceCategory === 'llm'
+                  ? 'LLM'
+                  : '인코더';
+        const vaultBadge =
+          asset.isolation === 'rona_vault'
+            ? 'RONA 보관함'
+            : asset.isolation === 'kora_vault'
+              ? '기존 보관함'
+              : '외부';
+        return {
+          value: asset.path,
+          label: sizeText ? `${asset.displayName} (${sizeText})` : asset.displayName,
+          subLabel: [asset.recommended ? '추천' : '', sourceBadge, asset.name, vaultBadge]
+            .filter(Boolean)
+            .join(' · '),
+        };
+      }),
+    ];
+
+    return (
+      <div key={field}>
+        <div className="flex items-center justify-between gap-1.5 mb-1">
+          <div className="flex items-center gap-1 min-w-0">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {label}
+            </span>
+            {isRequiredEmpty && (
+              <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-300 shrink-0">
+                필수
+              </span>
+            )}
+            {isAutoBound && (
+              <span className="px-1.5 py-0.2 rounded-full text-[9.5px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 shrink-0">
+                자동 연결
+              </span>
+            )}
+          </div>
+          {onOpenModelHub && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenModelHub({
+                  tab: 'manage',
+                  manageCategory,
+                  nonce: Date.now(),
+                });
+              }}
+              className="text-[10px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline shrink-0 whitespace-nowrap"
+            >
+              [허브에서 등록]
+            </button>
+          )}
+        </div>
+        <ViewportSelect
+          ariaLabel={label}
+          value={currentVal}
+          options={selectOptions}
+          minMenuWidth={240}
+          maxMenuWidth={440}
+          onChange={(val) => {
+            userTouchedSlotsRef.current.add(field);
+            setAutoBoundFields((prev) => prev.filter((f) => f !== field));
+            patchDraft({ [field]: val });
+          }}
+          className={inputCls}
+        />
+        {currentVal && (
+          <p
+            className="mt-1 text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate"
+            title={currentVal}
+          >
+            {currentVal}
+          </p>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 p-0 sm:p-4"
@@ -556,6 +778,21 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
               <span>{pickErrorMsg}</span>
               <button type="button" onClick={() => setPickErrorMsg(null)}>
                 <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {autoBoundFields.length > 0 && (
+            <div className="rounded-xl bg-emerald-500/12 border border-emerald-500/30 px-3 py-2 flex items-center justify-between gap-2 text-[11.5px] text-emerald-700 dark:text-emerald-300">
+              <span>
+                동일 계통 보관함 부속품 {autoBoundFields.length}개를 자동 연결했습니다. [설정 저장]을 누르면 반영됩니다.
+              </span>
+              <button
+                type="button"
+                onClick={() => setAutoBoundFields([])}
+                className="text-[10.5px] font-semibold shrink-0 opacity-80 hover:opacity-100"
+              >
+                확인
               </button>
             </div>
           )}
@@ -794,40 +1031,13 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       )}
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      VAE
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={draft.vaePath || ''}
-                        onChange={(e) => patchDraft({ vaePath: e.target.value })}
-                        placeholder={
-                        draftMissing.missingVae
-                          ? '미등록 — 파일 선택 필요'
-                          : '미등록 (선택 사항 · 내장 VAE 사용)'
-                      }
-                        className={`${inputCls} flex-1 min-w-0`}
-                      />
-                      {renderPickButton('vaePath', 'vae', (path) => patchDraft({ vaePath: path }))}
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      TAE (Tiny AutoEncoder)
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={draft.taePath || ''}
-                        onChange={(e) => patchDraft({ taePath: e.target.value })}
-                        placeholder="선택 사항"
-                        className={`${inputCls} flex-1 min-w-0`}
-                      />
-                      {renderPickButton('taePath', 'vae', (path) => patchDraft({ taePath: path }))}
-                    </div>
-                  </div>
+                  {renderHubComponentSlot('vaePath', 'VAE', {
+                    required: draftMissing.missingVae,
+                    placeholderEmpty: '미등록 (선택 사항 · 내장 VAE 사용)',
+                  })}
+                  {renderHubComponentSlot('taePath', 'TAE (Tiny AutoEncoder)', {
+                    placeholderEmpty: '선택 사항 (미사용)',
+                  })}
                 </div>
               </div>
             )}
@@ -843,7 +1053,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
               encoderHeaderTone
             )}
             {openSections.encoders && (
-              <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-slate-200/60 dark:border-white/[0.06]">
+              <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-slate-200/60 dark:border-white/[0.06]">
                 {(
                   [
                     ['clipLPath', 'CLIP-L'],
@@ -860,37 +1070,14 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     draftFamily === 'flux' &&
                     draftMissing.missingTextEncoder &&
                     (field === 'llmPath' || field === 'clipLPath' || field === 't5xxlPath');
-                  const isRequiredEmpty =
-                    !(draft[field] || '').trim() &&
-                    (Boolean(slotMeta?.required) ||
-                      isFluxTextNeeded ||
-                      (field === 'tokenizerPath' && draftMissing.missingTokenizer));
-                  return (
-                    <div key={field}>
-                      <label className="flex items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                        <span>{label}</span>
-                        {isRequiredEmpty && (
-                          <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-300">
-                            필수
-                          </span>
-                        )}
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          value={draft[field] || ''}
-                          onChange={(e) => patchDraft({ [field]: e.target.value })}
-                          placeholder={
-                            isRequiredEmpty ? '미등록 — 파일 선택 필요' : '미등록 (선택 사항)'
-                          }
-                          className={`${inputCls} flex-1 min-w-0`}
-                        />
-                        {renderPickButton(field, 'encoders', (path) =>
-                          patchDraft({ [field]: path })
-                        )}
-                      </div>
-                    </div>
-                  );
+                  const required =
+                    Boolean(slotMeta?.required) ||
+                    isFluxTextNeeded ||
+                    (field === 'tokenizerPath' && draftMissing.missingTokenizer);
+                  return renderHubComponentSlot(field, label, {
+                    required,
+                    placeholderEmpty: '미등록 (선택 사항)',
+                  });
                 })}
               </div>
             )}
@@ -1424,7 +1611,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
               '어댑터 (ControlNet · IP-Adapter)'
             )}
             {openSections.adapters && (
-              <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-slate-200/60 dark:border-white/[0.06]">
+              <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-slate-200/60 dark:border-white/[0.06]">
                 {(
                   [
                     ['controlNetPath', 'ControlNet'],
@@ -1433,25 +1620,11 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     ['pulidPath', 'PuLID'],
                     ['motionModulePath', 'Motion module'],
                   ] as const
-                ).map(([field, label]) => (
-                  <div key={field}>
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      {label}
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={draft[field] || ''}
-                        onChange={(e) => patchDraft({ [field]: e.target.value })}
-                        placeholder="기본값 (미사용)"
-                        className={`${inputCls} flex-1 min-w-0`}
-                      />
-                      {renderPickButton(field, 'encoders', (path) =>
-                        patchDraft({ [field]: path })
-                      )}
-                    </div>
-                  </div>
-                ))}
+                ).map(([field, label]) =>
+                  renderHubComponentSlot(field, label, {
+                    placeholderEmpty: '기본값 (미사용)',
+                  })
+                )}
               </div>
             )}
           </div>

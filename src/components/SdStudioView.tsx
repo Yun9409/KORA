@@ -68,6 +68,7 @@ import {
 } from '../utils/nativeBridge';
 import {
   applyModelSwitchCleanSet,
+  buildHubComponentCandidates,
   buildModelLatestImageMap,
   buildSettingsPatchForSdModelSwitch,
   cleanupUnusedSdVaultFiles,
@@ -96,7 +97,6 @@ import {
   stripModelFileExtension,
   syncSdModelsRegistry,
   togglePromptTrigger,
-  type SdCandidateFile,
 } from '../utils/sdStudioHelpers';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import {
@@ -504,16 +504,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const combinedCandidateFiles = useMemo<SdCandidateFile[]>(() => {
-    const out: SdCandidateFile[] = [];
-    const seen = new Set<string>();
-    for (const vf of vaultFiles) {
-      if (!vf.path || seen.has(vf.path)) continue;
-      seen.add(vf.path);
-      out.push({ path: vf.path, name: vf.name, category: vf.category });
-    }
-    return out;
-  }, [vaultFiles]);
+  const combinedCandidateFiles = useMemo(
+    () => buildHubComponentCandidates({ vaultFiles, localModels: models }),
+    [models, vaultFiles]
+  );
 
   const handleSelectModel = (model: SdModelConfig) => {
     const cur = latestSettingsRef.current;
@@ -920,6 +914,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    refreshVaultFiles();
                     if (selectedModel) {
                       setEditingIsNew(false);
                       setEditingModel(selectedModel);
@@ -3601,6 +3596,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         onVaultFilesUpdated={refreshVaultFiles}
         onSelectModel={handleSelectModel}
         onOpenModelConfig={(m) => {
+          refreshVaultFiles();
           setPickerOpen(false);
           setEditingIsNew(false);
           setEditingModel(m);
@@ -3670,6 +3666,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         isNew={editingIsNew}
         sharedPaths={studio.sharedPaths}
         existingModels={studio.models}
+        localModels={models}
         vaultFiles={vaultFiles}
         onVaultFilesUpdated={refreshVaultFiles}
         onOpenModelHub={onOpenModelHub}

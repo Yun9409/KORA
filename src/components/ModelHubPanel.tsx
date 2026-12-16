@@ -780,7 +780,19 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           );
         }
         return sdStudio.models.some((m) =>
-          [m.checkpointPath, m.diffusionModelPath, m.vaePath, m.llmPath, m.t5xxlPath]
+          [
+            m.checkpointPath,
+            m.diffusionModelPath,
+            m.vaePath,
+            m.taePath,
+            m.clipLPath,
+            m.clipGPath,
+            m.t5xxlPath,
+            m.llmPath,
+            m.llmVisionPath,
+            m.clipVisionPath,
+            m.tokenizerPath,
+          ]
             .filter(Boolean)
             .some((p) => (p || '').toLowerCase().endsWith(lower))
         );
