@@ -25,3 +25,8 @@ _layla_imports/
 # Local tag CSV import staging folder
 _tag_imports/
 
+# Python bytecode cache
+__pycache__/
+*.pyc
+
+

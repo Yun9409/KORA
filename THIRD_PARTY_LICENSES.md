@@ -135,11 +135,13 @@ GitHub Actions CI 빌드 시 업스트림 저장소에서 클론·패치·크로
 
 ### GNU General Public License v3.0 (GPL-3.0)
 - **적용 대상**:
-  - **RisuAI (`kwaroran/RisuAI`)**: CI 빌드 시 원본 저장소에서 클론하여 [scripts/patch-risuai-for-kora.mjs](scripts/patch-risuai-for-kora.mjs) 및 [public/kora-risu-bridge.js](public/kora-risu-bridge.js)를 통해 Kora Studio 내장 WebView 호환성 패치를 적용한 뒤 `/risu/` 번들 및 `risu-bundle.zip` OTA 패키지로 배포됩니다. 해당 내장 번들 및 패치 스크립트의 적용 대상은 GPL-3.0 조건을 따르며, 패치 소스 및 원본 저장소 정보는 본 저장소에 공개되어 있습니다.
+  - **RisuAI (`kwaroran/RisuAI`)**:
+    - CI 빌드 시 원본 저장소(`https://github.com/kwaroran/RisuAI`)에서 클론·패치·빌드되어 배포되는 RisuAI 내장 번들(`/risu/` 및 OTA 패키지 `risu-bundle.zip`)은 **GNU General Public License v3.0 (GPL-3.0)** 라이선스를 따릅니다.
+    - 빌드 시 적용되는 모든 수정·패치 및 런타임 브릿지 소스는 본 저장소의 [scripts/patch-risuai-for-kora.mjs](scripts/patch-risuai-for-kora.mjs) 및 [public/kora-risu-bridge.js](public/kora-risu-bridge.js)에 공개되어 있습니다.
   - **PocketRisu / RisuAI RPack 테이블**: [src/utils/risupCodec.ts](src/utils/risupCodec.ts)에서 참조하는 RPack 치환 테이블의 출처로 고지합니다.
   - **GameNative (`utkarshdalal/GameNative`)**: 본 APK나 저장소에 번들링되지 않은 독립 외부 앱이며, 사용자가 직접 설치한 경우에만 Android Intent로 실행됩니다.
 - **고지 요약**: GPL-3.0 저작물의 수정·재배포 시 동일한 GPL-3.0 조건 및 대응 소스 코드 제공 의무가 적용되며, 보증 없이 제공됩니다.
-- **전문 링크**: https://www.gnu.org/licenses/gpl-3.0.html
+- **공식 라이선스 전문 URL**: https://www.gnu.org/licenses/gpl-3.0.txt (HTML: https://www.gnu.org/licenses/gpl-3.0.html)
 
 ### Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
 - **적용 대상**: `public/tags/danbooru-tags-kr-2026-11-10.csv` 및 `public/tags/betterwaifu_tags_kr.csv`(한국어 설명·분류·키워드 컬럼)
