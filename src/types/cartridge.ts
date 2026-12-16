@@ -56,8 +56,8 @@ export interface KoraCartridge {
   desktopMode?: boolean;
   /** Entry HTML path inside a `.zip` web app bundle stored in IndexedDB */
   entryPath?: string;
-  /** Distinguishes standard KORA packs from custom web mini-apps (`.zip` with `app.json` / `index.html` / `index.url`) */
-  miniAppFormat?: 'kora' | 'layla';
+  /** Distinguishes standard KORA packs from RONA SDK web mini-apps (`.zip` with `manifest.json` / `index.html`) */
+  miniAppFormat?: 'kora' | 'rona';
   /** Optional square icon data URI */
   iconDataUrl?: string;
   /** Optional long-form description */

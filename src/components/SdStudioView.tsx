@@ -1,4 +1,5 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Check,
   ChevronDown,
@@ -234,11 +235,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Accordion state (PROMPT & PARAMETERS open by default, Advanced collapsed by default)
+  const [workbenchTab, setWorkbenchTab] = useState<'prompt' | 'lora' | 'params'>('prompt');
   const [openCards, setOpenCards] = useState<Record<string, boolean>>({
     prompt: true,
     loras: true,
-    sampling: false,
+    sampling: true,
     hires: false,
     advanced: false,
     genOpts: false,
@@ -698,7 +699,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   return (
     <div className="kora-studio-canvas flex-1 flex flex-col min-h-0 overflow-hidden">
       {/* Top Bar */}
-      <header className="kora-header shrink-0 px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 border-b border-slate-200/70 dark:border-white/[0.08]">
+      <header className="kora-header shrink-0 px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
@@ -708,43 +709,48 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                Lana
-              </h1>
-              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hidden sm:inline shrink-0">
-                이미지 생성
-              </span>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 max-w-[190px] truncate ${
-                  selectedModel?.kind === 'api' && selectedModel.apiEndpoint
-                    ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
-                    : (genProgress?.fallbackReason || nativeSdState?.fallbackReason)
-                      ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300'
-                      : nativeSdState?.running || serverModels.length > 0
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                        : nativeSdState?.hasBinary
-                          ? 'bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
-                          : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
-                }`}
-                title={genProgress?.accelerator || nativeSdState?.activeBackend || undefined}
-              >
-                {selectedModel?.kind === 'api' && selectedModel.apiEndpoint
-                  ? '원격 API'
-                  : nativeSdState?.running || generating
-                    ? (genProgress?.accelerator || nativeSdState?.activeBackend || '내장 SD 실행 중')
-                    : serverModels.length > 0
-                      ? '연결됨'
+          <div className="min-w-0 flex items-center gap-2">
+            <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+              Lana
+            </h1>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 max-w-[175px] truncate ${
+                selectedModel?.kind === 'api' && selectedModel.apiEndpoint
+                  ? 'kora-badge-accent'
+                  : (genProgress?.fallbackReason || nativeSdState?.fallbackReason)
+                    ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300'
+                    : nativeSdState?.running || serverModels.length > 0
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                       : nativeSdState?.hasBinary
-                        ? '내장 SD 준비'
-                        : '로컬 대기'}
-              </span>
-            </div>
+                        ? 'kora-badge-accent'
+                        : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+              }`}
+              title={genProgress?.accelerator || nativeSdState?.activeBackend || undefined}
+            >
+              {selectedModel?.kind === 'api' && selectedModel.apiEndpoint
+                ? '원격 API'
+                : nativeSdState?.running || generating
+                  ? (genProgress?.accelerator || nativeSdState?.activeBackend || '내장 SD 실행 중')
+                  : serverModels.length > 0
+                    ? '연결됨'
+                    : nativeSdState?.hasBinary
+                      ? '내장 SD 준비'
+                      : '로컬 대기'}
+            </span>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenGallery}
+            className="kora-btn-glass h-9 w-9 sm:w-auto sm:px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+            title="통합 갤러리"
+            aria-label="통합 갤러리"
+          >
+            <Images className="w-4 h-4 text-[var(--kora-accent)]" />
+            <span className="hidden sm:inline">갤러리</span>
+          </button>
           {onOpenModelHub && (
             <button
               type="button"
@@ -756,23 +762,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   hfFilter: 'sd_dit',
                 })
               }
-              className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1 whitespace-nowrap"
+              className="kora-btn-tonal h-9 px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">모델 허브</span>
+              <span className="hidden sm:inline">허브</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setPickerOpenAdd(true);
-              setPickerOpen(true);
-            }}
-            className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            모델 추가
-          </button>
           <button
             type="button"
             onClick={() => void handleProbeConnection()}
@@ -796,187 +791,365 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
       {/* Main Scroll Area */}
       <div className="flex-1 overflow-y-auto overscroll-contain">
-        <div className="max-w-2xl mx-auto px-3.5 sm:px-5 py-4 pb-14 space-y-3.5">
+        <div className="max-w-2xl mx-auto px-3.5 sm:px-5 pt-3.5 pb-8 space-y-3.5">
           {/* Global backend notice (non-destructive) */}
           {settings.imageBackend !== 'sd' && (
             <div className="kora-glass-tile rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 border border-amber-500/35 bg-amber-500/10">
               <span className="text-[11px] text-amber-700 dark:text-amber-300">
-                현재 KORA 전역 백엔드는 <strong className="font-mono">{settings.imageBackend}</strong>입니다. (여기서 생성 시 `sd`로 실행됩니다)
+                현재 KORA 전역 백엔드는 <strong className="font-mono">{settings.imageBackend}</strong>입니다. (여기서 생성 시 Lana 엔진으로 실행됩니다)
               </span>
               <button
                 type="button"
                 onClick={() => onUpdateSettings({ imageBackend: 'sd' })}
-                className="px-2.5 py-1 rounded-lg bg-[#3B9EFF] text-white text-[11px] font-semibold"
+                className="kora-btn-primary px-2.5 py-1 rounded-lg text-[11px] font-semibold"
               >
-                기본 백엔드를 sd로 설정
+                기본 백엔드로 설정
               </button>
             </div>
           )}
 
           {probeMsg && (
-            <div className="kora-glass-tile rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-[#1A7FE8] dark:text-[#7CC4FF]">
+            <div className="kora-glass-tile rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-[var(--kora-accent-text)]">
               <span className="truncate">{probeMsg}</span>
-              <button type="button" onClick={() => setProbeMsg(null)}>
+              <button type="button" onClick={() => setProbeMsg(null)} aria-label="알림 닫기">
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
-          {/* MODEL Card */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5" />
-                모델
-              </span>
-              {onOpenModelHub && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenModelHub({
-                      tab: 'civitai',
-                      mode: 'image',
-                      civitaiType: 'Checkpoint',
-                      hfFilter: 'sd_dit',
-                    })
-                  }
-                  className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline flex items-center gap-1"
-                >
-                  <Download className="w-3 h-3" />
-                  모델 허브에서 찾기 / 다운로드
-                </button>
-              )}
-            </div>
-
-            <div className="kora-surface rounded-2xl p-3 space-y-2.5 border border-slate-200/75 dark:border-white/[0.08]">
-              <div className="flex items-center gap-3">
+          {/* Stage-First Header Bar: Active Model & Backend Pill + Model Settings */}
+          <section className="space-y-2.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPickerOpenAdd(false);
+                  setPickerOpen(true);
+                }}
+                className="kora-surface-interactive flex-1 min-w-0 rounded-2xl px-3 py-2 flex items-center gap-2.5 text-left"
+              >
                 {activeModelPoster ? (
                   <img
                     src={activeModelPoster}
-                    alt={selectedModel?.name || safeSdModelName || 'SD Model'}
-                    className="w-12 h-12 rounded-xl object-cover shrink-0 border border-white/15"
+                    alt={selectedModel?.name || safeSdModelName || 'Lana Model'}
+                    className="w-9 h-9 rounded-xl object-cover shrink-0"
                   />
                 ) : (
-                  <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-800 flex items-center justify-center shrink-0">
-                    <Sparkles className="w-5 h-5 text-white" />
+                  <div className="w-9 h-9 rounded-xl bg-[var(--kora-accent-soft)] flex items-center justify-center shrink-0">
+                    <Sparkles className="w-4 h-4 text-[var(--kora-accent-text)]" />
                   </div>
                 )}
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {selectedModel?.name || safeSdModelName || '서버 기본 활성 모델'}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-1 mt-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                      {selectedModel?.name || safeSdModelName || '모델을 선택하세요'}
+                    </p>
+                    {selectedModel && getMissingRequiredSdComponents(selectedModel).missingLabels.length > 0 && (
+                      <span
+                        className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
+                        title="인코더/VAE 미등록 — 모델 설정 필요"
+                      />
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 mt-0.5 overflow-hidden">
                     {selectedModel ? (
-                      <>
-                        {getSdModelDisplayBadges(selectedModel, {
-                          activeSdBackend: nativeSdState?.activeBackend,
-                        })
-                          .slice(0, 5)
-                          .map((t, idx) => (
-                            <span
-                              key={t}
-                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono ${
-                                idx === 0
-                                  ? 'bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
-                                  : 'bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300'
-                              }`}
-                            >
-                              {t}
-                            </span>
-                          ))}
-                        {getMissingRequiredSdComponents(selectedModel).missingLabels.length > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
-                            인코더/VAE 미등록 — 설정 필요
+                      getSdModelDisplayBadges(selectedModel, {
+                        activeSdBackend: nativeSdState?.activeBackend,
+                      })
+                        .slice(0, 3)
+                        .map((t, idx) => (
+                          <span
+                            key={t}
+                            className={`px-1.5 py-0.2 rounded-md text-[9.5px] font-mono truncate ${
+                              idx === 0
+                                ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
+                                : 'bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {t}
                           </span>
-                        )}
-                        {(genProgress?.fallbackReason || nativeSdState?.fallbackReason) && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/18 text-[10px] font-semibold text-amber-700 dark:text-amber-300 break-all">
-                            OpenCL 폴백: {genProgress?.fallbackReason || nativeSdState?.fallbackReason}
-                          </span>
-                        )}
-                      </>
+                        ))
                     ) : (
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        모델을 선택하거나 [+ 모델 추가]로 등록하세요
+                      <span className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                        탭하여 모델 선택 또는 추가
                       </span>
                     )}
                   </div>
                 </div>
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPickerOpenAdd(true);
+                  setPickerOpen(true);
+                }}
+                className="kora-btn-tonal h-[54px] px-3 rounded-2xl text-xs font-semibold flex items-center gap-1 shrink-0"
+                title="모델 추가"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">추가</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  refreshVaultFiles();
+                  if (selectedModel) {
+                    setEditingIsNew(false);
+                    setEditingModel(selectedModel);
+                  } else {
+                    setEditingIsNew(true);
+                    const isDit = isDitModelCandidate({ name: safeSdModelName });
+                    setEditingModel(
+                      createSdModelConfig({
+                        id: `sd-model-${Date.now()}`,
+                        name: safeSdModelName || 'Custom Lana Model',
+                        kind: isDit ? 'dit' : 'checkpoint',
+                        checkpointPath: isDit ? undefined : safeSdModelName || undefined,
+                        diffusionModelPath: isDit ? safeSdModelName || undefined : undefined,
+                        weightType: isDit ? 'q4_0' : 'default',
+                        downloaded: true,
+                      })
+                    );
+                  }
+                }}
+                className="kora-btn-glass h-[54px] px-3 rounded-2xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shrink-0"
+                title="모델 설정"
+              >
+                <Sliders className="w-4 h-4 text-[var(--kora-accent)]" />
+                <span className="hidden sm:inline">모델 설정</span>
+              </button>
+            </div>
+
+            {selectedModel && getMissingRequiredSdComponents(selectedModel).missingLabels.length > 0 && (
+              <div className="rounded-xl bg-amber-500/12 px-3 py-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
+                <span>필수 인코더/VAE 미등록 — [모델 설정]에서 연결해 주세요.</span>
               </div>
+            )}
 
-              {nativeSdState?.running && nativeSdState.diagSummary && !generating && (
-                <div className="rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/70 dark:border-white/[0.07] px-2.5 py-1.5 text-[10px] font-mono leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
-                  {nativeSdState.diagSummary}
-                </div>
-              )}
+            {(genProgress?.fallbackReason || nativeSdState?.fallbackReason) && (
+              <div className="rounded-xl bg-amber-500/12 px-3 py-1.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 break-all">
+                OpenCL 폴백: {genProgress?.fallbackReason || nativeSdState?.fallbackReason}
+              </div>
+            )}
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    refreshVaultFiles();
-                    if (selectedModel) {
-                      setEditingIsNew(false);
-                      setEditingModel(selectedModel);
-                    } else {
-                      setEditingIsNew(true);
-                      const isDit = isDitModelCandidate({ name: safeSdModelName });
-                      setEditingModel(
-                        createSdModelConfig({
-                          id: `sd-model-${Date.now()}`,
-                          name: safeSdModelName || 'Custom SD Model',
-                          kind: isDit ? 'dit' : 'checkpoint',
-                          checkpointPath: isDit ? undefined : safeSdModelName || undefined,
-                          diffusionModelPath: isDit ? safeSdModelName || undefined : undefined,
-                          weightType: isDit ? 'q4_0' : 'default',
-                          downloaded: true,
-                        })
-                      );
+            {nativeSdState?.running && nativeSdState.diagSummary && !generating && (
+              <div className="kora-glass-tile rounded-xl px-2.5 py-1.5 text-[10px] font-mono leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
+                {nativeSdState.diagSummary}
+              </div>
+            )}
+
+            {/* Stage-First Lana Canvas */}
+            {livePreviewUrl || resultImageUrl ? (
+              <div className="kora-surface rounded-3xl p-2.5 sm:p-3 space-y-2.5">
+                <div
+                  role={livePreviewUrl ? undefined : 'button'}
+                  tabIndex={livePreviewUrl ? undefined : 0}
+                  onClick={livePreviewUrl ? undefined : onOpenGallery}
+                  onKeyDown={(e) => {
+                    if (!livePreviewUrl && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      onOpenGallery();
                     }
                   }}
-                  className="kora-btn-glass h-9 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+                  className={`group relative rounded-2xl overflow-hidden flex items-center justify-center ${
+                    livePreviewUrl ? '' : 'cursor-pointer'
+                  }`}
+                  title={livePreviewUrl ? undefined : '탭하여 통합 갤러리로 이동'}
                 >
-                  <Sliders className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  모델 설정
-                </button>
+                  <img
+                    src={livePreviewUrl || resultImageUrl}
+                    alt="Lana generated preview"
+                    decoding="async"
+                    className="w-full h-auto max-h-[70vh] object-contain rounded-2xl mx-auto block"
+                  />
+                  {livePreviewUrl || generating ? (
+                    <span className="kora-glass-dark absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full text-[10.5px] font-mono font-bold text-white">
+                      {livePreviewUrl
+                        ? `LIVE · ${currentStep}/${totalSteps}`
+                        : `Step ${currentStep}/${totalSteps}`}
+                    </span>
+                  ) : (
+                    <span className="kora-glass-dark absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full text-[11px] font-semibold text-white opacity-85 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                      <Images className="w-3 h-3 text-[var(--kora-accent)]" />
+                      갤러리 열기
+                    </span>
+                  )}
+                </div>
+
+                {generating && (
+                  <div className="space-y-1.5 px-1">
+                    <div className="flex items-center justify-between text-[11px] font-mono">
+                      <span className="text-[var(--kora-accent-text)] font-semibold truncate">
+                        {genProgress?.phase || '생성 중...'}
+                      </span>
+                      <span className="text-slate-600 dark:text-slate-300 shrink-0">
+                        {progressPercent}% · {currentStep}/{totalSteps}
+                        {typeof genProgress?.etaSeconds === 'number'
+                          ? ` (~${genProgress.etaSeconds}s)`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-[var(--kora-accent)] transition-all duration-200"
+                        style={{ width: `${Math.min(100, Math.max(2, progressPercent))}%` }}
+                      />
+                    </div>
+                    {(genProgress?.lastLog || genProgress?.diagSummary || nativeSdState?.diagSummary) && (
+                      <div className="rounded-xl bg-slate-900/[0.04] dark:bg-black/30 px-2.5 py-1.5 text-[10px] font-mono text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
+                        {genProgress?.diagSummary || nativeSdState?.diagSummary}
+                        {genProgress?.lastLog ? `\n${genProgress.lastLog}` : ''}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!livePreviewUrl && resultImageUrl && (
+                  <div className="space-y-2 px-0.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      <span className="truncate">
+                        {resultModelName} {resultSeed !== null ? `· seed ${resultSeed}` : ''}
+                      </span>
+                      {resultTimingSummary && <span className="truncate">⏱ {resultTimingSummary}</span>}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={onOpenGallery}
+                        className="kora-btn-primary h-8 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        갤러리에서 보기
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInitImageDataUrl(resultImageUrl);
+                          setWorkbenchTab('prompt');
+                        }}
+                        className="kora-btn-glass h-8 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+                      >
+                        img2img 소스로 사용
+                      </button>
+                      {resultSeed !== null && (
+                        <button
+                          type="button"
+                          onClick={() => commitSettings({ imgSeed: resultSeed })}
+                          className="kora-btn-glass h-8 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                        >
+                          <Lock className="w-3 h-3 text-[var(--kora-accent)]" />
+                          시드 고정 ({resultSeed})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-2.5 py-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    setPickerOpenAdd(false);
-                    setPickerOpen(true);
-                  }}
-                  className="kora-btn-glass h-9 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+                  onClick={onOpenGallery}
+                  aria-label="통합 갤러리 열기"
+                  title="탭하여 RONA 통합 갤러리로 이동"
+                  className="kora-press aspect-square w-full max-w-[232px] sm:max-w-[256px] mx-auto bg-transparent border-0 p-2 flex items-center justify-center rounded-3xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--kora-accent)]"
                 >
-                  <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  모델 선택
+                  <img
+                    src="/icons/lana-ribbon-arona.png"
+                    alt="Lana Studio"
+                    className="block dark:hidden w-full h-full object-contain select-none drop-shadow-sm"
+                  />
+                  <img
+                    src="/icons/lana-ribbon-plana.png"
+                    alt="Lana Studio"
+                    className="hidden dark:block w-full h-full object-contain select-none drop-shadow-sm"
+                  />
                 </button>
+
+                {generating && (
+                  <div className="w-full kora-surface rounded-2xl p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[var(--kora-accent-text)] flex items-center gap-1.5 truncate">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        {genProgress?.phase || '생성 준비 중...'}
+                      </span>
+                      <span className="font-mono font-bold text-slate-800 dark:text-slate-100 shrink-0">
+                        {currentStep} / {totalSteps}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-[var(--kora-accent)] transition-all duration-200"
+                        style={{ width: `${Math.min(100, Math.max(3, progressPercent))}%` }}
+                      />
+                    </div>
+                    {(genProgress?.lastLog || genProgress?.diagSummary || nativeSdState?.diagSummary) && (
+                      <div className="rounded-xl bg-slate-900/[0.04] dark:bg-black/30 px-2.5 py-1.5 text-[10px] font-mono text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
+                        {genProgress?.diagSummary || nativeSdState?.diagSummary}
+                        {genProgress?.lastLog ? `\n${genProgress.lastLog}` : ''}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-            </div>
+            )}
+
+            {genError && (
+              <div className="rounded-2xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300 whitespace-pre-wrap break-words">
+                {genError}
+              </div>
+            )}
           </section>
 
-          {/* 1. PROMPT & PARAMETERS Accordion */}
-          <section
-            className={`kora-surface rounded-2xl border border-slate-200/75 dark:border-white/[0.08] ${
-              openCards.prompt ? 'overflow-visible' : 'overflow-hidden'
-            }`}
+          {/* 3-Tab Compact Liquid Glass Workbench */}
+          <div
+            role="tablist"
+            aria-label="Lana 워크벤치 탭"
+            className="kora-surface grid grid-cols-3 gap-1 p-1 rounded-2xl"
           >
-            <button
-              type="button"
-              onClick={() => toggleCard('prompt')}
-              className="w-full px-4 py-3 flex items-center justify-between text-left"
-            >
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                프롬프트 · 파라미터
-              </span>
-              {openCards.prompt ? (
-                <ChevronUp className="w-4 h-4 text-slate-400" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-400" />
-              )}
-            </button>
+            {(
+              [
+                { id: 'prompt', label: '프롬프트' },
+                {
+                  id: 'lora',
+                  label: activeLoraCount > 0 ? `LoRA · ${activeLoraCount}` : 'LoRA · 스타일',
+                },
+                { id: 'params', label: '세부 설정' },
+              ] as const
+            ).map((tabItem) => {
+              const active = workbenchTab === tabItem.id;
+              return (
+                <button
+                  key={tabItem.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setWorkbenchTab(tabItem.id)}
+                  className={`relative z-0 h-9 px-2 rounded-xl text-xs font-bold flex items-center justify-center whitespace-nowrap transition-colors ${
+                    active
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="lana-workbench-tab"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="kora-glass-pill absolute inset-0 rounded-xl -z-10 border border-[var(--kora-accent)]/40"
+                    />
+                  )}
+                  <span className="truncate">{tabItem.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
-            {openCards.prompt && (
-              <div className="px-4 pb-4 pt-1 space-y-3.5 border-t border-slate-200/60 dark:border-white/[0.06]">
+          {/* TAB 1: 프롬프트 */}
+          {workbenchTab === 'prompt' && (
+            <section className="kora-surface rounded-2xl p-3.5 sm:p-4 space-y-3.5">
                 {/* Prompt Prefix Multi-Presets */}
                 <PromptPrefixPresetBar
                   prefix={safePromptPrefix}
@@ -1071,188 +1244,6 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   />
                 </div>
 
-                {/* Resolution Presets & Continuous Sliders (512..2048) */}
-                <div className="space-y-2.5 pt-1">
-                  <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    해상도 (512px ~ 2048px)
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {SD_RESOLUTION_PRESETS.map((p) => {
-                      const active = safeWidth === p.w && safeHeight === p.h;
-                      return (
-                        <button
-                          key={p.label}
-                          type="button"
-                          onClick={() =>
-                            commitSettings({ imgWidth: p.w, imgHeight: p.h })
-                          }
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold border transition-colors ${
-                            active
-                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          {p.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Width Slider + -/+ buttons + direct number input */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-500 dark:text-slate-400">너비 (Width)</span>
-                      <span className="font-mono font-bold text-slate-900 dark:text-white">
-                        {safeWidth} px
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => adjustDimension('imgWidth', -64)}
-                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
-                        aria-label="너비 감소"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <input
-                        type="range"
-                        min={512}
-                        max={2048}
-                        step={8}
-                        value={Math.min(2048, Math.max(512, safeWidth))}
-                        onChange={(e) =>
-                          commitSettings({ imgWidth: Number(e.target.value) })
-                        }
-                        className="flex-1 accent-[#3B9EFF]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => adjustDimension('imgWidth', 64)}
-                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
-                        aria-label="너비 증가"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                      <NumericInput
-                        value={safeWidth}
-                        min={512}
-                        max={2048}
-                        roundMultiple={8}
-                        fallbackOnEmpty={512}
-                        onChange={(v) => commitSettings({ imgWidth: v })}
-                        ariaLabel="너비 직접 입력"
-                        className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Height Slider + -/+ buttons + direct number input */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-500 dark:text-slate-400">높이 (Height)</span>
-                      <span className="font-mono font-bold text-slate-900 dark:text-white">
-                        {safeHeight} px
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => adjustDimension('imgHeight', -64)}
-                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
-                        aria-label="높이 감소"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <input
-                        type="range"
-                        min={512}
-                        max={2048}
-                        step={8}
-                        value={Math.min(2048, Math.max(512, safeHeight))}
-                        onChange={(e) =>
-                          commitSettings({ imgHeight: Number(e.target.value) })
-                        }
-                        className="flex-1 accent-[#3B9EFF]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => adjustDimension('imgHeight', 64)}
-                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
-                        aria-label="높이 증가"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                      <NumericInput
-                        value={safeHeight}
-                        min={512}
-                        max={2048}
-                        roundMultiple={8}
-                        fallbackOnEmpty={512}
-                        onChange={(v) => commitSettings({ imgHeight: v })}
-                        ariaLabel="높이 직접 입력"
-                        className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Steps, CFG, Seed */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      Steps
-                    </label>
-                    <NumericInput
-                      value={safeSteps}
-                      min={1}
-                      max={150}
-                      fallbackOnEmpty={20}
-                      onChange={(imgSteps) => commitSettings({ imgSteps })}
-                      ariaLabel="Steps"
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      CFG Scale
-                    </label>
-                    <NumericInput
-                      value={safeCfgScale}
-                      allowFloat
-                      min={0}
-                      max={30}
-                      fallbackOnEmpty={6.5}
-                      onChange={(imgCfgScale) => commitSettings({ imgCfgScale })}
-                      ariaLabel="CFG Scale"
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      Seed (-1 = 랜덤)
-                    </label>
-                    <div className="flex items-center gap-1">
-                      <NumericInput
-                        value={safeSeed}
-                        allowMinusOne
-                        fallbackOnEmpty={-1}
-                        onChange={(imgSeed) => commitSettings({ imgSeed })}
-                        ariaLabel="Seed"
-                        className={`${inputCls} flex-1`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => commitSettings({ imgSeed: -1 })}
-                        className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center text-[#3B9EFF]"
-                        title="랜덤 시드 (-1)"
-                      >
-                        <Dices className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
                 {/* Source Image (img2img) */}
                 <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-3 space-y-2 border border-slate-200/60 dark:border-white/[0.06]">
                   <div className="flex items-center justify-between gap-2">
@@ -1317,145 +1308,19 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           onChange={(e) =>
                             commitSettings({ imgDenoisingStrength: Number(e.target.value) })
                           }
-                          className="w-full accent-[#3B9EFF]"
+                          className="w-full accent-[var(--kora-accent)]"
                         />
                       </div>
                     </div>
                   )}
                 </div>
+            </section>
+          )}
 
-                {/* Auto Upscale + Live Step-by-Step Preview Toggles */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 flex items-center justify-between gap-2 border border-slate-200/60 dark:border-white/[0.06]">
-                    <div>
-                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                        자동 업스케일
-                      </p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        생성 완료 후 자동 확대
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {studio.autoUpscale && (
-                        <div className="inline-flex rounded-lg overflow-hidden border border-slate-300/60 dark:border-white/15">
-                          {[2, 4].map((sc) => (
-                            <button
-                              key={sc}
-                              type="button"
-                              onClick={() => patchStudio({ autoUpscaleScale: sc })}
-                              className={`px-2 py-0.5 text-[10px] font-mono font-bold ${
-                                studio.autoUpscaleScale === sc
-                                  ? 'bg-[#3B9EFF] text-white'
-                                  : 'text-slate-500 dark:text-slate-300'
-                              }`}
-                            >
-                              {sc}x
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => patchStudio({ autoUpscale: !studio.autoUpscale })}
-                        className={`w-10 h-6 rounded-full transition-colors p-0.5 ${
-                          studio.autoUpscale ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
-                        }`}
-                        aria-label="자동 업스케일 토글"
-                      >
-                        <div
-                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                            studio.autoUpscale ? 'translate-x-4' : 'translate-x-0'
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 flex items-center justify-between gap-2 border border-slate-200/60 dark:border-white/[0.06]">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1">
-                        <Eye className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                        생성 중 이미지 표시
-                      </p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                        매 스텝 중간 미리보기 실시간 표시
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {studio.showDiffusionProcess && (
-                        <div className="inline-flex rounded-lg overflow-hidden border border-slate-300/60 dark:border-white/15">
-                          {[1, 2, 4].map((st) => (
-                            <button
-                              key={st}
-                              type="button"
-                              onClick={() => patchStudio({ previewStride: st })}
-                              className={`px-1.5 py-0.5 text-[10px] font-mono font-bold ${
-                                studio.previewStride === st
-                                  ? 'bg-[#3B9EFF] text-white'
-                                  : 'text-slate-500 dark:text-slate-300'
-                              }`}
-                              title={`${st} 스텝마다 미리보기`}
-                            >
-                              {st}s
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          patchStudio({ showDiffusionProcess: !studio.showDiffusionProcess })
-                        }
-                        className={`w-10 h-6 rounded-full transition-colors p-0.5 ${
-                          studio.showDiffusionProcess ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
-                        }`}
-                        aria-label="생성 중 이미지 표시 토글"
-                      >
-                        <div
-                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                            studio.showDiffusionProcess ? 'translate-x-4' : 'translate-x-0'
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* 2. LORAS Accordion */}
-          <section className="kora-surface rounded-2xl border border-slate-200/75 dark:border-white/[0.08] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => toggleCard('loras')}
-              className="w-full px-4 py-3 flex items-center justify-between text-left"
-            >
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                  LoRA
-                </span>
-                {(settings.activeLoras || []).length > 0 && (
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                      activeLoraCount > 0
-                        ? 'bg-pink-500/15 text-pink-500 dark:text-pink-300'
-                        : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {activeLoraCount}개 ON / {(settings.activeLoras || []).length}개 보관
-                  </span>
-                )}
-              </div>
-              {openCards.loras ? (
-                <ChevronUp className="w-4 h-4 text-slate-400" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-400" />
-              )}
-            </button>
-
-            {openCards.loras && (
-              <div className="px-4 pb-4 pt-2 space-y-2.5 border-t border-slate-200/60 dark:border-white/[0.06]">
+          {/* TAB 2: LoRA · 스타일 */}
+          {workbenchTab === 'lora' && (
+            <div className="space-y-3">
+              <section className="kora-surface rounded-2xl p-3.5 sm:p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
                     보관 목록 영구 고정 · ON/OFF 토글 · `-15 ~ +15` 이상 자유 입력 · 길게 눌러 순서 변경
@@ -2092,12 +1957,309 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     + 모델 고정 LoRA {selectedModel.pinnedLoras.length}개가 함께 적용됩니다 (모델 설정에서 편집).
                   </p>
                 )}
-              </div>
-            )}
-          </section>
+              </section>
 
-          {/* 3. 샘플링 Accordion */}
-          <section className="kora-surface rounded-2xl border border-slate-200/75 dark:border-white/[0.08] overflow-hidden">
+              <section className="kora-surface rounded-2xl p-3.5 sm:p-4 space-y-1.5">
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  프롬프트 접두사 (Prompt Prefix)
+                </label>
+                <textarea
+                  rows={2}
+                  value={safePromptPrefix}
+                  onChange={(e) => commitSettings({ imgPromptPrefix: e.target.value })}
+                  placeholder="모든 Positive 프롬프트 맨 앞에 자동 결합됩니다."
+                  className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                />
+              </section>
+            </div>
+          )}
+
+          {/* TAB 3: 세부 설정 */}
+          {workbenchTab === 'params' && (
+            <div className="space-y-3">
+              {/* Resolution & Core Sampling Parameters */}
+              <section className="kora-surface rounded-2xl p-3.5 sm:p-4 space-y-3.5">
+                <div className="space-y-2.5">
+                  <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    해상도 (512px ~ 2048px)
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SD_RESOLUTION_PRESETS.map((p) => {
+                      const active = safeWidth === p.w && safeHeight === p.h;
+                      return (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() =>
+                            commitSettings({ imgWidth: p.w, imgHeight: p.h })
+                          }
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold transition-colors ${
+                            active
+                              ? 'kora-btn-primary'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Width Slider + -/+ buttons + direct number input */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">너비 (Width)</span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">
+                        {safeWidth} px
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => adjustDimension('imgWidth', -64)}
+                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+                        aria-label="너비 감소"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="range"
+                        min={512}
+                        max={2048}
+                        step={8}
+                        value={Math.min(2048, Math.max(512, safeWidth))}
+                        onChange={(e) =>
+                          commitSettings({ imgWidth: Number(e.target.value) })
+                        }
+                        className="flex-1 accent-[var(--kora-accent)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => adjustDimension('imgWidth', 64)}
+                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+                        aria-label="너비 증가"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <NumericInput
+                        value={safeWidth}
+                        min={512}
+                        max={2048}
+                        roundMultiple={8}
+                        fallbackOnEmpty={512}
+                        onChange={(v) => commitSettings({ imgWidth: v })}
+                        ariaLabel="너비 직접 입력"
+                        className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Height Slider + -/+ buttons + direct number input */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">높이 (Height)</span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">
+                        {safeHeight} px
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => adjustDimension('imgHeight', -64)}
+                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+                        aria-label="높이 감소"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="range"
+                        min={512}
+                        max={2048}
+                        step={8}
+                        value={Math.min(2048, Math.max(512, safeHeight))}
+                        onChange={(e) =>
+                          commitSettings({ imgHeight: Number(e.target.value) })
+                        }
+                        className="flex-1 accent-[var(--kora-accent)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => adjustDimension('imgHeight', 64)}
+                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+                        aria-label="높이 증가"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <NumericInput
+                        value={safeHeight}
+                        min={512}
+                        max={2048}
+                        roundMultiple={8}
+                        fallbackOnEmpty={512}
+                        onChange={(v) => commitSettings({ imgHeight: v })}
+                        ariaLabel="높이 직접 입력"
+                        className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Steps, CFG, Seed */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Steps
+                    </label>
+                    <NumericInput
+                      value={safeSteps}
+                      min={1}
+                      max={150}
+                      fallbackOnEmpty={20}
+                      onChange={(imgSteps) => commitSettings({ imgSteps })}
+                      ariaLabel="Steps"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      CFG Scale
+                    </label>
+                    <NumericInput
+                      value={safeCfgScale}
+                      allowFloat
+                      min={0}
+                      max={30}
+                      fallbackOnEmpty={6.5}
+                      onChange={(imgCfgScale) => commitSettings({ imgCfgScale })}
+                      ariaLabel="CFG Scale"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Seed (-1 = 랜덤)
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <NumericInput
+                        value={safeSeed}
+                        allowMinusOne
+                        fallbackOnEmpty={-1}
+                        onChange={(imgSeed) => commitSettings({ imgSeed })}
+                        ariaLabel="Seed"
+                        className={`${inputCls} flex-1`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => commitSettings({ imgSeed: -1 })}
+                        className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center text-[var(--kora-accent)]"
+                        title="랜덤 시드 (-1)"
+                      >
+                        <Dices className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Auto Upscale + Live Step-by-Step Preview Toggles */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="kora-glass-tile rounded-xl p-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        자동 업스케일
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        생성 완료 후 자동 확대
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {studio.autoUpscale && (
+                        <div className="inline-flex rounded-lg overflow-hidden border border-slate-300/60 dark:border-white/15">
+                          {[2, 4].map((sc) => (
+                            <button
+                              key={sc}
+                              type="button"
+                              onClick={() => patchStudio({ autoUpscaleScale: sc })}
+                              className={`px-2 py-0.5 text-[10px] font-mono font-bold ${
+                                studio.autoUpscaleScale === sc
+                                  ? 'kora-btn-primary'
+                                  : 'text-slate-500 dark:text-slate-300'
+                              }`}
+                            >
+                              {sc}x
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => patchStudio({ autoUpscale: !studio.autoUpscale })}
+                        className={`w-10 h-6 rounded-full transition-colors p-0.5 ${
+                          studio.autoUpscale ? 'bg-[var(--kora-accent)]' : 'bg-slate-400/40'
+                        }`}
+                        aria-label="자동 업스케일 토글"
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                            studio.autoUpscale ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="kora-glass-tile rounded-xl p-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1">
+                        <Eye className="w-3.5 h-3.5 text-[var(--kora-accent)]" />
+                        생성 중 이미지 표시
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        매 스텝 중간 미리보기 실시간 표시
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {studio.showDiffusionProcess && (
+                        <div className="inline-flex rounded-lg overflow-hidden border border-slate-300/60 dark:border-white/15">
+                          {[1, 2, 4].map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              onClick={() => patchStudio({ previewStride: st })}
+                              className={`px-1.5 py-0.5 text-[10px] font-mono font-bold ${
+                                studio.previewStride === st
+                                  ? 'kora-btn-primary'
+                                  : 'text-slate-500 dark:text-slate-300'
+                              }`}
+                              title={`${st} 스텝마다 미리보기`}
+                            >
+                              {st}s
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchStudio({ showDiffusionProcess: !studio.showDiffusionProcess })
+                        }
+                        className={`w-10 h-6 rounded-full transition-colors p-0.5 ${
+                          studio.showDiffusionProcess ? 'bg-[var(--kora-accent)]' : 'bg-slate-400/40'
+                        }`}
+                        aria-label="생성 중 이미지 표시 토글"
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                            studio.showDiffusionProcess ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* 3. 샘플링 Accordion */}
+              <section className="kora-surface rounded-2xl overflow-hidden">
             <button
               type="button"
               onClick={() => toggleCard('sampling')}
@@ -2399,20 +2561,6 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
             {openCards.advanced && (
               <div className="px-4 pb-4 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
-                {/* Prompt Prefix */}
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    프롬프트 접두사 (Prompt Prefix)
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={safePromptPrefix}
-                    onChange={(e) => commitSettings({ imgPromptPrefix: e.target.value })}
-                    placeholder="모든 Positive 프롬프트 맨 앞에 자동 결합됩니다."
-                    className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-
                 {/* Search generation settings */}
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -3354,12 +3502,47 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               </div>
             )}
           </section>
+            </div>
+          )}
+        </div>
+      </div>
 
-          {/* Primary Generate / Stop CTA */}
+      {/* Bottom Floating Liquid Glass Action Dock */}
+      <div className="shrink-0 px-3 sm:px-5 pb-[max(0.65rem,var(--safe-bottom))] pt-1.5">
+        <div className="max-w-2xl mx-auto kora-composer-bar rounded-2xl px-3 py-2 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
+            <button
+              type="button"
+              onClick={() => setWorkbenchTab('params')}
+              className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
+              title="세부 설정에서 해상도 변경"
+            >
+              {safeWidth}×{safeHeight}
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkbenchTab('params')}
+              className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
+              title="세부 설정에서 스텝 · CFG 변경"
+            >
+              {safeSteps}st · CFG {safeCfgScale}
+            </button>
+            {activeLoraCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setWorkbenchTab('lora')}
+                className="kora-btn-tonal h-8 px-2.5 rounded-xl text-[11px] font-mono font-semibold whitespace-nowrap shrink-0"
+                title="LoRA · 스타일 탭으로 이동"
+              >
+                LoRA {activeLoraCount}
+              </button>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => void handleGenerate()}
-            className={`w-full h-12 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition-all shadow-lg ${
+            className={`h-10 px-4 sm:px-5 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               generating
                 ? 'bg-rose-500 hover:bg-rose-600 text-white'
                 : 'kora-btn-primary'
@@ -3367,211 +3550,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           >
             {generating ? (
               <>
-                <Square className="w-4 h-4 fill-current" />
-                생성 중단 ({currentStep} / {totalSteps})
+                <Square className="w-3.5 h-3.5 fill-current" />
+                중단 ({currentStep}/{totalSteps})
               </>
             ) : (
               <>
                 <Sparkles className="w-4 h-4" />
-                이미지 생성
+                생성
               </>
             )}
           </button>
-
-          {genError && (
-            <div className="rounded-2xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300 whitespace-pre-wrap break-words">
-              {genError}
-            </div>
-          )}
-
-          {/* Generation Waiting Card (Live Step Counter + Live Thumbnail Preview) */}
-          {generating && (
-            <section className="kora-surface rounded-2xl p-3.5 border border-[#3B9EFF]/40 bg-[#3B9EFF]/8 space-y-2.5">
-              <div className="flex items-center gap-3">
-                {livePreviewUrl ? (
-                  <img
-                    src={livePreviewUrl}
-                    alt={`Step ${currentStep}/${totalSteps} 미리보기`}
-                    decoding="async"
-                    className="w-16 h-16 rounded-xl object-cover border border-[#3B9EFF]/40 shrink-0 bg-black/40"
-                  />
-                ) : (
-                  <div className="w-16 h-16 rounded-xl bg-[#3B9EFF]/15 border border-[#3B9EFF]/30 flex items-center justify-center shrink-0">
-                    <Loader2 className="w-6 h-6 text-[#3B9EFF] animate-spin" />
-                  </div>
-                )}
-                <div className="flex-1 min-w-0 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#1A7FE8] dark:text-[#7CC4FF] truncate">
-                      {genProgress?.phase || '생성 대기 중...'}
-                    </span>
-                    <span className="text-xs font-mono font-bold text-slate-900 dark:text-white shrink-0">
-                      {currentStep} / {totalSteps}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
-                    <div
-                      className="h-full bg-[#3B9EFF] transition-all duration-200"
-                      style={{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
-                    <span>{progressPercent}%</span>
-                    <span>
-                      {typeof genProgress?.etaSeconds === 'number'
-                        ? `남은 시간 약 ${genProgress.etaSeconds}초${typeof genProgress.secPerStep === 'number' ? ` (${genProgress.secPerStep.toFixed(1)}s/step)` : ''}`
-                        : studio.showDiffusionProcess
-                          ? `실시간 미리보기 (${studio.previewStride}s 간격)`
-                          : '미리보기 꺼짐'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              {(genProgress?.lastLog || genProgress?.diagSummary || nativeSdState?.diagSummary) && (
-                <div className="rounded-xl bg-slate-900/[0.05] dark:bg-black/35 border border-slate-300/50 dark:border-white/[0.08] px-2.5 py-1.5 text-[10px] font-mono leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all space-y-1">
-                  {(genProgress?.diagSummary || nativeSdState?.diagSummary) && (
-                    <div>{genProgress?.diagSummary || nativeSdState?.diagSummary}</div>
-                  )}
-                  {genProgress?.lastLog && (
-                    <div className="text-slate-500 dark:text-slate-400">
-                      {genProgress.lastLog}
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* Always-visible Result Preview Area */}
-          <section className="kora-surface rounded-2xl p-3.5 border border-slate-200/75 dark:border-white/[0.08] space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold tracking-wider uppercase text-slate-600 dark:text-slate-300">
-                {livePreviewUrl
-                  ? 'RESULT · 실시간 미리보기'
-                  : resultImageUrl
-                    ? 'RESULT · 생성 완료'
-                    : 'RESULT · 미리보기'}
-              </span>
-              {livePreviewUrl || generating ? (
-                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF]">
-                  {livePreviewUrl
-                    ? `LIVE · Step ${currentStep} / ${totalSteps}`
-                    : currentStep > 0
-                      ? `Step ${currentStep} / ${totalSteps}`
-                      : `준비 중 · 0 / ${totalSteps}`}
-                </span>
-              ) : resultImageUrl ? (
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                  {resultModelName} {resultSeed !== null ? `· seed ${resultSeed}` : ''}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onOpenGallery}
-                  className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline flex items-center gap-1"
-                >
-                  <Images className="w-3 h-3" />
-                  통합 갤러리 →
-                </button>
-              )}
-            </div>
-
-            {livePreviewUrl || resultImageUrl ? (
-              <div
-                role="button"
-                tabIndex={0}
-                onClick={livePreviewUrl ? undefined : onOpenGallery}
-                onKeyDown={(e) => {
-                  if (!livePreviewUrl && (e.key === 'Enter' || e.key === ' ')) {
-                    e.preventDefault();
-                    onOpenGallery();
-                  }
-                }}
-                className={`group relative rounded-xl overflow-hidden bg-black/40 border border-white/10 flex items-center justify-center ${
-                  livePreviewUrl ? '' : 'cursor-pointer'
-                }`}
-                title={livePreviewUrl ? undefined : '탭하여 통합 갤러리로 이동'}
-              >
-                <img
-                  src={livePreviewUrl || resultImageUrl}
-                  alt="Generated result preview"
-                  decoding="async"
-                  className="w-full max-h-[520px] object-contain"
-                />
-                {!livePreviewUrl && resultImageUrl && (
-                  <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm border border-white/15 text-[11px] font-semibold text-white opacity-85 group-hover:opacity-100 transition-opacity flex items-center gap-1">
-                    <Images className="w-3 h-3 text-[#7CC4FF]" />
-                    갤러리 열기
-                  </span>
-                )}
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={onOpenGallery}
-                className="w-full min-h-[164px] rounded-xl border border-dashed border-slate-300/80 dark:border-white/[0.14] bg-slate-900/[0.03] dark:bg-black/25 hover:border-[#3B9EFF]/60 transition-colors flex flex-col items-center justify-center gap-2 p-4 text-center"
-              >
-                <div className="w-10 h-10 rounded-xl bg-[#3B9EFF]/12 border border-[#3B9EFF]/25 flex items-center justify-center text-[#3B9EFF]">
-                  {generating ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                  ) : (
-                    <Images className="w-5 h-5" />
-                  )}
-                </div>
-                <div className="space-y-0.5">
-                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    {generating
-                      ? currentStep > 0
-                        ? `샘플링 진행 중 (${currentStep} / ${totalSteps})`
-                        : genProgress?.phase || `스텝 대기 중 (0 / ${totalSteps})`
-                      : '생성된 이미지가 여기에 표시됩니다'}
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    탭하여 KORA 통합 갤러리로 이동
-                  </p>
-                </div>
-              </button>
-            )}
-
-            {!livePreviewUrl && resultImageUrl && resultTimingSummary && (
-              <div className="rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/70 dark:border-white/[0.08] px-3 py-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-200">
-                ⏱ {resultTimingSummary}
-              </div>
-            )}
-
-            {!livePreviewUrl && resultImageUrl && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onOpenGallery}
-                  className="kora-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5"
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  갤러리에서 보기
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInitImageDataUrl(resultImageUrl);
-                    setOpenCards((prev) => ({ ...prev, prompt: true }));
-                  }}
-                  className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
-                >
-                  img2img 소스로 사용
-                </button>
-                {resultSeed !== null && (
-                  <button
-                    type="button"
-                    onClick={() => commitSettings({ imgSeed: resultSeed })}
-                    className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
-                  >
-                    <Lock className="w-3 h-3 text-[#3B9EFF]" />
-                    시드 고정 ({resultSeed})
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
         </div>
       </div>
 
@@ -3678,11 +3666,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       {/* Danbooru Tag Dictionary Modal */}
       {tagDictOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md overscroll-contain p-0 sm:p-4"
           onClick={() => setTagDictOpen(false)}
         >
           <div
-            className="kora-surface w-full sm:max-w-lg max-h-[80vh] rounded-t-3xl sm:rounded-3xl border border-slate-200/80 dark:border-white/[0.1] flex flex-col overflow-hidden shadow-2xl"
+            className="kora-glass-modal w-full sm:max-w-lg max-h-[80vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 flex items-center justify-between border-b border-slate-200/70 dark:border-white/[0.08]">

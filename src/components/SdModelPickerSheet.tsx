@@ -2,11 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Cloud,
-  Cpu,
   Download,
   Eye,
   EyeOff,
   FolderOpen,
+  HardDrive,
   Image as ImageIcon,
   Loader2,
   Plus,
@@ -17,7 +17,6 @@ import {
   Tag,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react';
 import type {
   GeneratedImageItem,
@@ -26,7 +25,6 @@ import type {
   SdDitArch,
   SdModelConfig,
   SdModelKind,
-  SdModelRuntimeTag,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { isNativeAndroidApp, KoraOnDevice, type SdVaultFileEntry } from '../utils/nativeBridge';
@@ -80,7 +78,7 @@ interface SdModelPickerSheetProps {
   onClose: () => void;
 }
 
-type RuntimeFilterId = 'all' | SdModelRuntimeTag;
+type SourceFilterId = 'all' | 'local' | 'cloud';
 
 export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   open,
@@ -107,7 +105,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   useOverlayBackHandler(open, onClose);
 
   const [search, setSearch] = useState('');
-  const [runtimeFilter, setRuntimeFilter] = useState<RuntimeFilterId>('all');
+  const [sourceFilter, setSourceFilter] = useState<SourceFilterId>('all');
   const [showTagDrawer, setShowTagDrawer] = useState(false);
   const [selectedTag, setSelectedTag] = useState('');
 
@@ -268,13 +266,9 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   const filteredModels = useMemo(() => {
     const q = search.trim().toLowerCase();
     return mergedModels.filter((m) => {
-      if (runtimeFilter !== 'all') {
-        if (runtimeFilter === 'downloaded') {
-          if (!m.downloaded && !m.runtimeTags.includes('downloaded')) return false;
-        } else if (!m.runtimeTags.includes(runtimeFilter)) {
-          return false;
-        }
-      }
+      const isCloud = m.kind === 'api' || m.runtimeTags.includes('cloud');
+      if (sourceFilter === 'local' && isCloud) return false;
+      if (sourceFilter === 'cloud' && !isCloud) return false;
       if (selectedTag) {
         const hasTag = (m.tags || []).some(
           (t) => t.toLowerCase() === selectedTag.toLowerCase()
@@ -287,7 +281,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
       }
       return true;
     });
-  }, [mergedModels, runtimeFilter, selectedTag, search]);
+  }, [mergedModels, sourceFilter, selectedTag, search]);
 
   if (!open) return null;
 
@@ -524,22 +518,26 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md overscroll-contain p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="SD 모델 선택"
+      aria-label="Lana 모델 선택"
+      onClick={onClose}
     >
-      <div className="bg-white dark:bg-[#0F1218] w-full sm:max-w-2xl max-h-[89vh] rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-white/[0.12] flex flex-col overflow-hidden shadow-2xl">
+      <div
+        className="kora-glass-modal w-full sm:max-w-2xl max-h-[89vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Sheet grabber on mobile */}
-        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0 bg-slate-50 dark:bg-[#141821]">
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
           <div className="w-10 h-1 rounded-full bg-slate-400/45" />
         </div>
 
         {/* Header */}
-        <div className="bg-slate-50 dark:bg-[#141821] px-4 py-2.5 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.08] shrink-0">
+        <div className="kora-header px-4 py-2.5 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-xl bg-[#3B9EFF]/15 border border-[#3B9EFF]/35 flex items-center justify-center shrink-0">
-              <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF]" />
+            <div className="w-7 h-7 rounded-xl bg-[var(--kora-accent-soft)] flex items-center justify-center shrink-0">
+              <ImageIcon className="w-3.5 h-3.5 text-[var(--kora-accent-text)]" />
             </div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
               모델 선택
@@ -562,16 +560,16 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                     hfFilter: 'sd_dit',
                   });
                 }}
-                className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-tonal h-8 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
-                모델 허브에서 찾기
+                모델 허브
               </button>
             )}
             <button
               type="button"
               onClick={handleOpenAddForm}
-              className="kora-btn-primary h-8 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1"
+              className="kora-btn-primary h-8 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
               모델 추가
@@ -596,46 +594,43 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
           </div>
         </div>
 
-        {/* Search & Filter Chips */}
-        <div className="bg-slate-50 dark:bg-[#141821] px-4 py-3 space-y-2.5 border-b border-slate-200 dark:border-white/[0.08] shrink-0">
+        {/* Search & 3-Column Equal Filter Bar (Local · Cloud · Tag) */}
+        <div className="px-4 py-3 space-y-2.5 border-b border-[var(--kora-border)] shrink-0">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="SD 모델 검색"
+              placeholder="Lana 모델 검색"
               className="kora-input w-full h-10 pl-9 pr-3 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
             />
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <div className="grid grid-cols-3 gap-2">
             {(
               [
-                { id: 'downloaded', label: '다운로드됨', icon: Check },
-                { id: 'gpu', label: 'GPU', icon: Sparkles },
-                { id: 'cpu', label: 'CPU', icon: Cpu },
-                { id: 'npu', label: 'NPU', icon: Zap },
+                { id: 'local', label: 'Local', icon: HardDrive },
                 { id: 'cloud', label: 'Cloud', icon: Cloud },
               ] as const
             ).map((chip) => {
               const Icon = chip.icon;
-              const active = runtimeFilter === chip.id;
+              const active = sourceFilter === chip.id;
               return (
                 <button
                   key={chip.id}
                   type="button"
                   onClick={() =>
-                    setRuntimeFilter((prev) => (prev === chip.id ? 'all' : chip.id))
+                    setSourceFilter((prev) => (prev === chip.id ? 'all' : chip.id))
                   }
-                  className={`h-8 px-3 rounded-full text-[11px] font-semibold border flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  className={`kora-press h-9 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                     active
-                      ? 'bg-[#3B9EFF]/20 border-[#3B9EFF]/65 text-[#1A7FE8] dark:text-[#7CC4FF]'
-                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                      ? 'kora-btn-primary shadow-sm'
+                      : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                   }`}
                 >
-                  <Icon className="w-3 h-3 shrink-0" />
-                  {chip.label}
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{chip.label}</span>
                 </button>
               );
             })}
@@ -643,14 +638,14 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
             <button
               type="button"
               onClick={() => setShowTagDrawer((v) => !v)}
-              className={`h-8 px-3 rounded-full text-[11px] font-semibold border flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`kora-press h-9 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 transition-colors ${
                 showTagDrawer || selectedTag
-                  ? 'bg-violet-500/20 border-violet-500/60 text-violet-600 dark:text-violet-300'
-                  : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                  ? 'kora-btn-tonal ring-1 ring-[var(--kora-accent)]/40'
+                  : 'kora-btn-glass text-slate-700 dark:text-slate-200'
               }`}
             >
-              <Tag className="w-3 h-3 shrink-0" />
-              {selectedTag ? `태그: ${selectedTag}` : '태그'}
+              <Tag className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{selectedTag || 'Tag'}</span>
             </button>
           </div>
 
@@ -676,9 +671,9 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                         prev.toLowerCase() === tag.toLowerCase() ? '' : tag
                       )
                     }
-                    className={`px-2.5 py-1 rounded-full text-[10.5px] font-mono border transition-colors ${
+                    className={`px-2.5 py-1 rounded-full text-[10.5px] font-mono transition-colors ${
                       active
-                        ? 'bg-violet-500 border-violet-500 text-white'
+                        ? 'kora-btn-primary'
                         : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                     }`}
                   >
@@ -853,20 +848,20 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
       {/* Inline [+ 모델 추가] Sub-modal */}
       {showAddForm && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-3 sm:p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-md overscroll-contain p-3 sm:p-4"
           onClick={() => setShowAddForm(false)}
         >
           <div
-            className="bg-white dark:bg-[#0F1218] w-full max-w-lg max-h-[90vh] flex flex-col rounded-3xl border border-slate-200 dark:border-white/[0.14] shadow-2xl overflow-hidden"
+            className="kora-glass-modal w-full max-w-lg max-h-[90vh] flex flex-col rounded-3xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Fixed Header + Top 3-Tab Switcher */}
-            <div className="bg-slate-50 dark:bg-[#141821] px-4 pt-4 pb-3 border-b border-slate-200 dark:border-white/[0.08] space-y-3 shrink-0">
+            <div className="kora-header px-4 pt-4 pb-3 space-y-3 shrink-0">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Plus className="w-4 h-4 text-[#3B9EFF]" />
+                  <Plus className="w-4 h-4 text-[var(--kora-accent)]" />
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    SD 모델 추가
+                    Lana 모델 추가
                   </h3>
                 </div>
                 <button
@@ -879,7 +874,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
               </div>
 
               {/* Top fixed category tabs: DiT · Checkpoint · API */}
-              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-200/70 dark:bg-white/[0.06]">
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[var(--kora-surface-2)]">
                 {(
                   [
                     { id: 'dit', label: 'DiT' },
@@ -893,7 +888,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                     onClick={() => handleKindChange(item.id)}
                     className={`h-8 rounded-xl text-xs font-bold transition-colors ${
                       addKind === item.id
-                        ? 'bg-[#3B9EFF] text-white shadow-sm'
+                        ? 'kora-btn-primary shadow-sm'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
@@ -1320,7 +1315,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
             </div>
 
             {/* Footer */}
-            <div className="bg-slate-50 dark:bg-[#141821] px-4 py-3 border-t border-slate-200 dark:border-white/[0.08] flex justify-end gap-2 shrink-0">
+            <div className="kora-header px-4 py-3 flex justify-end gap-2 shrink-0">
               <button
                 type="button"
                 disabled={convertingAddModel}

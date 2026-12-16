@@ -1,28 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Globe, Images, RefreshCw, Square } from 'lucide-react';
+import { buildRonaBootstrapScript } from '../sdk/ronaBridgeBootstrap';
+import {
+  buildRonaSandboxedSrcDoc,
+  loadRonaExtensionFromIdb,
+  type RonaExtensionBundle,
+} from '../sdk/ronaExtensionStore';
+import {
+  createRonaHostBridge,
+  type RonaHostBridgeController,
+} from '../sdk/ronaHostBridge';
+import type { RonaGalleryItem, RonaNavigationTarget } from '../sdk/ronaSdkTypes';
 import type { KoraCartridge } from '../types/cartridge';
 import type {
   CharacterCard,
-  ChatMessage,
-  ChatSession,
   EngineSettings,
   LocalModel,
   LtmMemoryNode,
   UserPersona,
 } from '../types/studio';
 import { loadWebAppBundleFromIdb } from '../utils/cartridgeStore';
-import { buildLaylaBootstrapScript } from '../utils/laylaBridgeBootstrap';
-import {
-  createLaylaHostBridge,
-  type LaylaHostBridgeController,
-} from '../utils/laylaHostBridge';
-import {
-  buildLaylaSandboxedSrcDoc,
-  loadLaylaBundleFromIdb,
-  type LaylaMiniAppBundle,
-} from '../utils/laylaMiniAppStore';
-import { isSafeHttpUrl, normalizeUrl, sendLocalLlmChat } from '../utils/localBackends';
-import { runWithLocalLlmLifecycle } from '../utils/onDeviceLifecycle';
+import { isSafeHttpUrl, normalizeUrl } from '../utils/localBackends';
 import {
   exportActiveKoreanTagCsv,
   loadActiveKoreanTagDictionary,
@@ -37,24 +35,27 @@ interface CustomPackRunnerProps {
   models?: LocalModel[];
   characters?: CharacterCard[];
   activeCharId?: string;
-  sessionsByChar?: Record<string, ChatSession[]>;
+  sessionsByChar?: Record<
+    string,
+    Array<{
+      id: string;
+      messages: Array<{
+        id: string;
+        role: 'user' | 'assistant' | 'system';
+        content: string;
+        createdAt: string;
+        disabled?: boolean;
+      }>;
+    }>
+  >;
   activeSessionByChar?: Record<string, string>;
   personas?: UserPersona[];
   activePersonaId?: string;
   ltmMemories?: LtmMemoryNode[];
   onUpsertLtmMemories?: (nodes: LtmMemoryNode[]) => void;
   onDeleteLtmMemories?: (ids: string[]) => void;
-  onUpdateCharacter?: (card: CharacterCard) => void;
-  onAddCharacter?: (card: CharacterCard) => void;
-  onSaveChatMessage?: (
-    charId: string,
-    sessionId: string,
-    msg: ChatMessage,
-    replaceMsgId?: string
-  ) => void;
-  onUpdateSettings?: (patch: Partial<EngineSettings>) => void;
-  onOpenModelsApp: () => void;
-  onOpenSettingsApp: () => void;
+  onNavigate?: (target: RonaNavigationTarget) => void;
+  onOpenMiniApp?: (extensionId: string) => boolean;
 }
 
 export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
@@ -70,31 +71,33 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   ltmMemories = [],
   onUpsertLtmMemories,
   onDeleteLtmMemories,
-  onUpdateCharacter,
-  onAddCharacter,
-  onSaveChatMessage,
-  onUpdateSettings,
-  onOpenModelsApp,
-  onOpenSettingsApp,
+  onNavigate,
+  onOpenMiniApp,
 }) => {
   const isNative = isNativeAndroidApp();
-  const isLaylaMiniApp =
-    pack.kind === 'custom_webapp' && pack.miniAppFormat === 'layla';
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const laylaBundleRef = useRef<LaylaMiniAppBundle | null>(null);
-  const laylaBridgeRef = useRef<LaylaHostBridgeController | null>(null);
+  const bundleRef = useRef<RonaExtensionBundle | null>(null);
+  const bridgeRef = useRef<RonaHostBridgeController | null>(null);
+  const galleryPickerResolveRef = useRef<((item: RonaGalleryItem | null) => void) | null>(null);
+
   const [htmlDoc, setHtmlDoc] = useState<string | null>(null);
   const [loading, setLoading] = useState(pack.kind === 'custom_webapp');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [contextCharId, setContextCharId] = useState<string>('');
-  const [laylaActivity, setLaylaActivity] = useState<{ active: boolean; label: string }>({
+  const [bridgeActivity, setBridgeActivity] = useState<{ active: boolean; label: string }>({
     active: false,
     label: '',
   });
-  const [laylaGalleryPickerReq, setLaylaGalleryPickerReq] = useState<{
-    requestId: string;
+  const [galleryPickerReq, setGalleryPickerReq] = useState<{
+    title?: string;
+    subtitle?: string;
   } | null>(null);
+  const [toastMsg, setToastMsg] = useState<{
+    message: string;
+    tone: 'info' | 'success' | 'warning' | 'error';
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const rawNormalizedUrl = pack.endpointUrl ? normalizeUrl(pack.endpointUrl) : '';
   const normalizedUrl = (() => {
@@ -111,12 +114,24 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
 
   useEffect(() => {
     setContextCharId('');
-    setLaylaGalleryPickerReq(null);
+    setGalleryPickerReq(null);
+    if (galleryPickerResolveRef.current) {
+      galleryPickerResolveRef.current(null);
+      galleryPickerResolveRef.current = null;
+    }
   }, [pack.id]);
 
   useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (pack.kind !== 'custom_webapp') {
-      laylaBundleRef.current = null;
+      bundleRef.current = null;
       setLoading(false);
       return;
     }
@@ -124,46 +139,43 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     setLoading(true);
     setErrorMsg(null);
     const loadApp = async () => {
-      if (isLaylaMiniApp) {
-        let laylaBundle = await loadLaylaBundleFromIdb(pack.id);
-        if (!laylaBundle) {
-          const fallback = await loadWebAppBundleFromIdb(pack.id);
-          if (fallback?.entryHtml) {
-            laylaBundle = {
-              packId: pack.id,
-              slug: pack.id,
-              metadata: { title: pack.name, tagline: pack.subtitle, description: pack.description },
-              entryType: 'html',
-              entryPath: pack.entryPath || 'index.html',
-              entryHtml: fallback.entryHtml,
-              files: {},
-              updatedAt: fallback.updatedAt,
-            };
-          }
+      let extBundle = await loadRonaExtensionFromIdb(pack.id);
+      if (!extBundle) {
+        const legacyWebBundle = await loadWebAppBundleFromIdb(pack.id);
+        if (legacyWebBundle?.entryHtml) {
+          extBundle = {
+            packId: pack.id,
+            slug: pack.id,
+            manifest: {
+              schemaVersion: '1.0',
+              id: pack.id,
+              name: pack.name,
+              tagline: pack.subtitle,
+              description: pack.description,
+              version: pack.version,
+              author: pack.author,
+            },
+            entryType: 'html',
+            entryPath: pack.entryPath || 'index.html',
+            entryHtml: legacyWebBundle.entryHtml,
+            files: {},
+            updatedAt: legacyWebBundle.updatedAt,
+          };
         }
-        if (!active) return;
-        if (!laylaBundle?.entryHtml) {
-          setErrorMsg('확장 팩 데이터를 찾을 수 없습니다. 확장 팩 관리에서 다시 불러와 주세요.');
-          return;
-        }
-        laylaBundleRef.current = laylaBundle;
-        const bootstrap = buildLaylaBootstrapScript({
-          bundledPaths: laylaBundle.bundledPaths || Object.keys(laylaBundle.files || {}),
-          packId: pack.id,
-        });
-        setHtmlDoc(buildLaylaSandboxedSrcDoc(laylaBundle, bootstrap));
+      }
+      if (!active) return;
+      if (!extBundle?.entryHtml) {
+        setErrorMsg('확장 팩 데이터를 찾을 수 없습니다. 앱 관리에서 다시 불러와 주세요.');
         return;
       }
-
-      laylaBundleRef.current = null;
-      const bundle = await loadWebAppBundleFromIdb(pack.id);
-      if (!active) return;
-      if (!bundle?.entryHtml) {
-        setErrorMsg('모듈 데이터를 찾을 수 없습니다. 모듈 관리에서 다시 불러와 주세요.');
-      } else {
-        setHtmlDoc(bundle.entryHtml);
-      }
+      bundleRef.current = extBundle;
+      const bootstrap = buildRonaBootstrapScript({
+        extensionId: pack.id,
+        bundledPaths: extBundle.bundledPaths || Object.keys(extBundle.files || {}),
+      });
+      setHtmlDoc(buildRonaSandboxedSrcDoc(extBundle, bootstrap));
     };
+
     loadApp()
       .catch((err) => {
         if (active) {
@@ -176,7 +188,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     return () => {
       active = false;
     };
-  }, [pack.id, pack.kind, pack.name, pack.subtitle, pack.description, pack.entryPath, isLaylaMiniApp, reloadNonce]);
+  }, [pack.id, pack.kind, pack.name, pack.subtitle, pack.description, pack.version, pack.author, pack.entryPath, reloadNonce]);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -184,8 +196,10 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   modelsRef.current = models;
   const charactersRef = useRef(characters);
   charactersRef.current = characters;
+  const activeCharIdRef = useRef(activeCharId);
+  activeCharIdRef.current = activeCharId;
   const contextCharIdRef = useRef(contextCharId);
-  contextCharIdRef.current = contextCharId || (activeCharId ? '' : '');
+  contextCharIdRef.current = contextCharId;
   const sessionsByCharRef = useRef(sessionsByChar);
   sessionsByCharRef.current = sessionsByChar;
   const activeSessionByCharRef = useRef(activeSessionByChar);
@@ -200,34 +214,22 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   onUpsertLtmRef.current = onUpsertLtmMemories;
   const onDeleteLtmRef = useRef(onDeleteLtmMemories);
   onDeleteLtmRef.current = onDeleteLtmMemories;
-  const onUpdateCharacterRef = useRef(onUpdateCharacter);
-  onUpdateCharacterRef.current = onUpdateCharacter;
-  const onAddCharacterRef = useRef(onAddCharacter);
-  onAddCharacterRef.current = onAddCharacter;
-  const onSaveChatMessageRef = useRef(onSaveChatMessage);
-  onSaveChatMessageRef.current = onSaveChatMessage;
-  const onUpdateSettingsRef = useRef(onUpdateSettings);
-  onUpdateSettingsRef.current = onUpdateSettings;
-  const onOpenModelsAppRef = useRef(onOpenModelsApp);
-  onOpenModelsAppRef.current = onOpenModelsApp;
-  const onOpenSettingsAppRef = useRef(onOpenSettingsApp);
-  onOpenSettingsAppRef.current = onOpenSettingsApp;
-  const llmConsentRef = useRef<'unknown' | 'granted' | 'denied'>('unknown');
+  const onNavigateRef = useRef(onNavigate);
+  onNavigateRef.current = onNavigate;
+  const onOpenMiniAppRef = useRef(onOpenMiniApp);
+  onOpenMiniAppRef.current = onOpenMiniApp;
 
+  // RONA SDK (`window.rona`) Host Bridge
   useEffect(() => {
-    llmConsentRef.current = 'unknown';
-  }, [pack.id]);
-
-  // Layla SDK (`window.layla` / `ReactNativeWebView`) Host Bridge
-  useEffect(() => {
-    if (!isLaylaMiniApp) return;
-    const controller = createLaylaHostBridge({
+    if (pack.kind !== 'custom_webapp') return;
+    const controller = createRonaHostBridge({
       packId: pack.id,
       getIframeWindow: () => iframeRef.current?.contentWindow || null,
-      getBundle: () => laylaBundleRef.current,
+      getBundle: () => bundleRef.current,
       getSettings: () => settingsRef.current,
       getModels: () => modelsRef.current,
       getCharacters: () => charactersRef.current,
+      getActiveCharId: () => activeCharIdRef.current,
       getContextualSelection: () => {
         const cid = contextCharIdRef.current || null;
         if (!cid) return { characterId: null, sessionId: null };
@@ -241,172 +243,50 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       getLtmMemories: () => ltmMemoriesRef.current,
       onUpsertLtmMemories: (nodes) => onUpsertLtmRef.current?.(nodes),
       onDeleteLtmMemories: (ids) => onDeleteLtmRef.current?.(ids),
-      onUpdateCharacter: (card) => onUpdateCharacterRef.current?.(card),
-      onAddCharacter: (card) => onAddCharacterRef.current?.(card),
-      onSaveChatMessage: (charId, sessionId, msg, replaceMsgId) =>
-        onSaveChatMessageRef.current?.(charId, sessionId, msg, replaceMsgId),
-      onUpdateSettings: (patch) => onUpdateSettingsRef.current?.(patch),
-      onActivityChange: (act) => setLaylaActivity(act),
-    });
-    laylaBridgeRef.current = controller;
-    const onIframePicker = (ev: MessageEvent) => {
-      const expectedWin = iframeRef.current?.contentWindow;
-      if (!expectedWin || ev.source !== expectedWin) return;
-      const d = ev.data as
-        | {
-            __koraLaylaPickGalleryImage?: boolean;
-            requestId?: string;
+      onPickGalleryImage: (opts) =>
+        new Promise<RonaGalleryItem | null>((resolve) => {
+          if (galleryPickerResolveRef.current) {
+            galleryPickerResolveRef.current(null);
           }
-        | undefined;
-      if (!d || typeof d !== 'object') return;
-      if (d.__koraLaylaPickGalleryImage) {
-        setLaylaGalleryPickerReq({
-          requestId: d.requestId || `layla-gal-${Date.now()}`,
-        });
-      }
-    };
+          galleryPickerResolveRef.current = resolve;
+          setGalleryPickerReq({
+            title: opts?.title,
+            subtitle: opts?.subtitle,
+          });
+        }),
+      onToast: (message, opts) => {
+        if (toastTimerRef.current !== null) {
+          window.clearTimeout(toastTimerRef.current);
+        }
+        setToastMsg({ message, tone: opts?.tone || 'info' });
+        toastTimerRef.current = window.setTimeout(() => {
+          toastTimerRef.current = null;
+          setToastMsg(null);
+        }, Math.max(1500, Math.min(8000, opts?.durationMs || 3200)));
+      },
+      onNavigate: (target) => onNavigateRef.current?.(target),
+      onOpenMiniApp: (extensionId) => onOpenMiniAppRef.current?.(extensionId) ?? false,
+      onActivityChange: (act) => setBridgeActivity(act),
+    });
+    bridgeRef.current = controller;
     window.addEventListener('message', controller.handleMessage);
-    window.addEventListener('message', onIframePicker);
     return () => {
       window.removeEventListener('message', controller.handleMessage);
-      window.removeEventListener('message', onIframePicker);
       controller.dispose();
-      if (laylaBridgeRef.current === controller) {
-        laylaBridgeRef.current = null;
+      if (bridgeRef.current === controller) {
+        bridgeRef.current = null;
       }
-      setLaylaActivity({ active: false, label: '' });
+      setBridgeActivity({ active: false, label: '' });
     };
-  }, [pack.id, isLaylaMiniApp, reloadNonce]);
+  }, [pack.id, pack.kind, reloadNonce]);
 
-  // Lightweight offline Kora Pack Bridge (`window.postMessage`) for local .zip / .kpack.json mini-apps
+  const effectiveTheme = resolveEffectiveTheme(settings.theme);
   useEffect(() => {
-    if (pack.kind !== 'custom_webapp' || isLaylaMiniApp) return;
-    const activeControllers = new Set<AbortController>();
-    const recentCallTimestamps: number[] = [];
-    const safeReply = (target: Window, payload: unknown) => {
-      try {
-        target.postMessage(payload, '*');
-      } catch {
-        // Ignore detached frame errors
-      }
-    };
-    const onMessage = async (event: MessageEvent) => {
-      const expectedWin = iframeRef.current?.contentWindow;
-      if (!expectedWin || event.source !== expectedWin) return;
-      const data = event.data as
-        | {
-            type?: string;
-            requestId?: string;
-            system?: string;
-            messages?: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
-          }
-        | undefined;
-      if (!data?.type || !data.type.startsWith('kora:')) return;
-      const source = expectedWin;
-      const curSettings = settingsRef.current;
-
-      if (data.type === 'kora:open-models') {
-        onOpenModelsAppRef.current();
-        return;
-      }
-      if (data.type === 'kora:open-settings') {
-        onOpenSettingsAppRef.current();
-        return;
-      }
-      if (data.type === 'kora:info') {
-        safeReply(source, {
-          type: 'kora:info:result',
-          requestId: data.requestId,
-          theme: resolveEffectiveTheme(curSettings.theme),
-          themeMode: curSettings.theme,
-          language: curSettings.language,
-          runtime: curSettings.activeLlmRuntime,
-          model: curSettings.llmModelName,
-        });
-        return;
-      }
-      if (data.type === 'kora:chat' && Array.isArray(data.messages)) {
-        if (llmConsentRef.current === 'unknown') {
-          const allowed = window.confirm(
-            `커스텀 웹앱 모듈 "${pack.name}"이(가) Kora AI 모델 호출을 요청했습니다. 이 세션 동안 허용할까요?`
-          );
-          llmConsentRef.current = allowed ? 'granted' : 'denied';
-        }
-        if (llmConsentRef.current !== 'granted') {
-          safeReply(source, {
-            type: 'kora:chat:result',
-            requestId: data.requestId,
-            ok: false,
-            error: '사용자가 커스텀 웹앱의 AI 모델 호출을 거부했습니다.',
-          });
-          return;
-        }
-        if (activeControllers.size >= 2) {
-          safeReply(source, {
-            type: 'kora:chat:result',
-            requestId: data.requestId,
-            ok: false,
-            error: '동시 AI 요청 상한(2건)을 초과했습니다. 잠시 후 다시 시도해 주세요.',
-          });
-          return;
-        }
-        const now = Date.now();
-        while (recentCallTimestamps.length > 0 && now - recentCallTimestamps[0] > 60_000) {
-          recentCallTimestamps.shift();
-        }
-        if (recentCallTimestamps.length >= 20) {
-          safeReply(source, {
-            type: 'kora:chat:result',
-            requestId: data.requestId,
-            ok: false,
-            error: '분당 AI 요청 횟수 제한(20회)을 초과했습니다.',
-          });
-          return;
-        }
-        recentCallTimestamps.push(now);
-
-        const msgs = data.messages;
-        const controller = new AbortController();
-        activeControllers.add(controller);
-        try {
-          const latestSettings = settingsRef.current;
-          const reply = await runWithLocalLlmLifecycle(latestSettings, modelsRef.current, () =>
-            sendLocalLlmChat(latestSettings, data.system || '', msgs, controller.signal)
-          );
-          if (controller.signal.aborted) return;
-          safeReply(source, {
-            type: 'kora:chat:result',
-            requestId: data.requestId,
-            ok: true,
-            text: reply.text,
-            model: reply.model,
-          });
-        } catch (err) {
-          if (controller.signal.aborted) return;
-          safeReply(source, {
-            type: 'kora:chat:result',
-            requestId: data.requestId,
-            ok: false,
-            error: err instanceof Error ? err.message : '응답 생성 실패',
-          });
-        } finally {
-          activeControllers.delete(controller);
-        }
-      }
-    };
-    window.addEventListener('message', onMessage);
-    return () => {
-      window.removeEventListener('message', onMessage);
-      for (const c of activeControllers) {
-        c.abort();
-      }
-      activeControllers.clear();
-    };
-  }, [pack.id, pack.kind, pack.name, isLaylaMiniApp]);
+    bridgeRef.current?.notifyThemeChanged(effectiveTheme);
+  }, [effectiveTheme]);
 
   const handleOpenNativeBrowser = async () => {
-    if (!normalizedUrl) return;
-    if (!isNative) return;
+    if (!normalizedUrl || !isNative) return;
     try {
       const csvText = exportActiveKoreanTagCsv(loadActiveKoreanTagDictionary().entries);
       await KoraOnDevice.openWebUiBrowser({
@@ -427,7 +307,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   if (loading) {
     return (
       <div className="kora-studio-canvas flex-1 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
-        <RefreshCw className="w-5 h-5 text-[#3B9EFF] animate-spin" />
+        <RefreshCw className="w-5 h-5 text-[var(--kora-accent)] animate-spin" />
         <p className="text-sm">{pack.name} 불러오는 중...</p>
       </div>
     );
@@ -445,43 +325,41 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   }
 
   return (
-    <div className="kora-studio-canvas flex-1 flex flex-col min-h-0 w-full overflow-hidden">
+    <div className="kora-studio-canvas relative flex-1 flex flex-col min-h-0 w-full overflow-hidden">
       {/* Slim Utility Bar */}
       <div className="kora-header shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
         <div className="flex items-center gap-2 min-w-0">
-          <Globe className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+          <Globe className="w-3.5 h-3.5 text-[var(--kora-accent)] shrink-0" />
           <span className="text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
             {pack.kind === 'custom_endpoint' ? normalizedUrl : pack.subtitle}
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {isLaylaMiniApp && (
+          {pack.kind === 'custom_webapp' && (
             <button
               type="button"
-              onClick={() =>
-                setLaylaGalleryPickerReq({ requestId: `quick-gal-${Date.now()}` })
-              }
+              onClick={() => setGalleryPickerReq({})}
               className="kora-btn-glass h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
-              title="KORA 통합 갤러리 이미지를 이 미니앱에 바로 전달합니다"
+              title="RONA 통합 갤러리 열기"
             >
-              <Images className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-              <span className="hidden sm:inline">KORA 갤러리</span>
+              <Images className="w-3.5 h-3.5 text-[var(--kora-accent)] shrink-0" />
+              <span className="hidden sm:inline">갤러리</span>
             </button>
           )}
-          {isLaylaMiniApp && laylaActivity.active && (
+          {pack.kind === 'custom_webapp' && bridgeActivity.active && (
             <button
               type="button"
-              onClick={() => laylaBridgeRef.current?.abortAll()}
+              onClick={() => bridgeRef.current?.abortAll()}
               className="kora-press h-8 px-2.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-              title="진행 중인 확장 팩 브릿지 요청 중단"
+              title="진행 중인 RONA SDK 요청 중단"
             >
               <Square className="w-3 h-3 fill-current" />
-              <span className="max-w-[120px] truncate">{laylaActivity.label || '중단'}</span>
+              <span className="max-w-[120px] truncate">{bridgeActivity.label || '중단'}</span>
             </button>
           )}
-          {isLaylaMiniApp && characters.length > 0 && (
+          {pack.kind === 'custom_webapp' && characters.length > 0 && (
             <select
-              aria-label="확장 팩 실행 컨텍스트"
+              aria-label="미니앱 실행 컨텍스트"
               value={contextCharId}
               onChange={(e) => {
                 setContextCharId(e.target.value);
@@ -542,28 +420,54 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         </div>
       )}
 
-      {isLaylaMiniApp && (
+      {toastMsg && (
+        <div className="pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4">
+          <div className="kora-composer-bar px-4 py-2 rounded-full text-xs font-semibold text-slate-900 dark:text-white shadow-lg">
+            {toastMsg.message}
+          </div>
+        </div>
+      )}
+
+      {pack.kind === 'custom_webapp' && (
         <UnifiedGalleryPickerModal
-          isOpen={Boolean(laylaGalleryPickerReq)}
-          onClose={() => setLaylaGalleryPickerReq(null)}
+          isOpen={Boolean(galleryPickerReq)}
+          onClose={() => {
+            if (galleryPickerResolveRef.current) {
+              galleryPickerResolveRef.current(null);
+              galleryPickerResolveRef.current = null;
+            }
+            setGalleryPickerReq(null);
+          }}
           onSelect={(item) => {
-            const win = iframeRef.current?.contentWindow;
-            if (win && item?.dataUrl) {
-              win.postMessage(
-                {
-                  __koraLaylaGalleryImageSelected: true,
-                  requestId: laylaGalleryPickerReq?.requestId,
-                  dataUrl: item.dataUrl,
-                  fileName: item.fileName || 'kora_gallery.png',
-                  mimeType: item.mimeType || 'image/png',
-                },
-                '*'
+            const resolver = galleryPickerResolveRef.current;
+            galleryPickerResolveRef.current = null;
+            if (resolver) {
+              resolver(
+                item
+                  ? {
+                      id: item.id,
+                      dataUrl: item.dataUrl,
+                      mediaType: item.mediaType || 'image',
+                      prompt: item.prompt,
+                      negativePrompt: item.negativePrompt,
+                      width: item.width,
+                      height: item.height,
+                      model: item.model,
+                      backend: item.backend,
+                      seed: item.seed,
+                      createdAt: item.createdAt,
+                      fileName: item.fileName,
+                      mimeType: item.mimeType,
+                    }
+                  : null
               );
             }
-            setLaylaGalleryPickerReq(null);
+            setGalleryPickerReq(null);
           }}
-          title="KORA 갤러리에서 이미지 선택"
-          subtitle={`${pack.name} 미니앱으로 선택한 이미지를 바로 전달합니다`}
+          title={galleryPickerReq?.title || 'RONA 갤러리에서 이미지 선택'}
+          subtitle={
+            galleryPickerReq?.subtitle || `${pack.name} 미니앱으로 선택한 이미지를 전달합니다`
+          }
           settings={settings}
         />
       )}

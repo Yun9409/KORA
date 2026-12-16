@@ -35,7 +35,7 @@ A modular on-device AI studio for local AI models (LLM & image generation), char
 | Google ML Kit GenAI APIs | [Google ML Kit GenAI Terms](https://developers.google.com/ml-kit/genai-terms) | ML Kit / GenAI API Terms | Android AICore(Gemini Nano) 프롬프트·요약·임베딩 등 연동 |
 | `RisuAI` (내장 번들) | [kwaroran/RisuAI](https://github.com/kwaroran/RisuAI) | **GPL-3.0** | CI 패치·빌드 내장 미니앱(`/risu/`, `risu-bundle.zip`) · 패치 소스 본 저장소 공개 |
 | `mengod-hf/danbooru-tags-kr` & BetterWaifu KR | [mengod-hf/danbooru-tags-kr](https://huggingface.co/datasets/mengod-hf/danbooru-tags-kr) | **CC BY-SA 4.0** (한국어 설명부) | 한국어 Danbooru 태그 자동완성 사전 (`public/tags/*.csv`) |
-| `@layla-network/sdk` 규격 / `GameNative` | [l3utterfly/layla-sdk](https://github.com/l3utterfly/layla-sdk) · [utkarshdalal/GameNative](https://github.com/utkarshdalal/GameNative) | MIT / GPL-3.0 | 자체 호환 브릿지 구현(미번들) / 외부 앱 선택 Intent 실행(미번들) |
+| `GameNative` (선택 연동 외부 앱) | [utkarshdalal/GameNative](https://github.com/utkarshdalal/GameNative) | GPL-3.0 | 외부 앱 선택 Intent 실행(미번들) |
 
 <details>
 <summary><strong>전체 서드파티 라이선스 상세 보기 (Full Third-Party Licenses &amp; Notices)</strong></summary>
@@ -110,9 +110,8 @@ A modular on-device AI studio for local AI models (LLM & image generation), char
 | ↳ `boorutan/booru-japanese-tag` (일본어 번역 데이터) | https://github.com/boorutan/booru-japanese-tag | MIT | `public/tags/*.csv` 상위 출처 |
 | ↳ `patvessel/danbooru-wiki-2606` (Danbooru 위키 아카이브) | https://huggingface.co/datasets/patvessel/danbooru-wiki-2606 | Danbooru 위키 기여자 (아카이브 표기 CC BY-SA 4.0) | `public/tags/*.csv` 상위 출처 |
 | ↳ `supercatdoing/booru_artists_merged` (작가 참조 데이터) | https://huggingface.co/datasets/supercatdoing/booru_artists_merged | CC0 1.0 | `public/tags/*.csv` 상위 출처 |
-| BetterWaifu 큐레이션 Danbooru 태그 목록 | https://betterwaifu.com/blog/danbooru-tags-ai | 별도 오픈소스 라이선스 미명시 (Danbooru 태그 통계 기반 목록 + 한국어 설명부 CC BY-SA 4.0 병합) | `public/tags/betterwaifu_tags_kr.csv` (9,212행), `src/data/koreanTagCsv.ts`, `src/utils/laylaTagDictionaryBridge.ts` |
+| BetterWaifu 큐레이션 Danbooru 태그 목록 | https://betterwaifu.com/blog/danbooru-tags-ai | 별도 오픈소스 라이선스 미명시 (Danbooru 태그 통계 기반 목록 + 한국어 설명부 CC BY-SA 4.0 병합) | `public/tags/betterwaifu_tags_kr.csv` (9,212행), `src/data/koreanTagCsv.ts` |
 | PocketRisu / RisuAI RPack 치환 테이블 (`rpack_map.bin`) | https://github.com/PocketRisu/PocketRisu / https://github.com/kwaroran/RisuAI | GPL-3.0 | `src/utils/risupCodec.ts` (`RPACK_DECODE_MAP` 256바이트 테이블 참조) |
-| Layla SDK (`@layla-network/sdk`) 인터페이스 규격 | https://github.com/l3utterfly/layla-sdk | MIT | `src/utils/laylaBridgeBootstrap.ts`, `src/utils/laylaHostBridge.ts`, `src/utils/laylaMiniAppStore.ts`, `src/utils/laylaMiniAppDb.ts`, `src/utils/laylaTagDictionaryBridge.ts` (SDK 패키지 미포함, `window.layla` 호환 호스트 브릿지 자체 구현) |
 | GameNative (선택 연동 외부 Android 앱) | https://github.com/utkarshdalal/GameNative | GPL-3.0 | `KoraOnDevicePlugin.java`, `src/components/RpgMakerPlayerView.tsx`, `src/components/CartridgeVaultModal.tsx` (APK 미포함, 사용자 별도 설치 후 Intent 실행 및 릴리스 URL 안내) |
 
 ### 5. 개발 보조용 에이전트 스킬 (`.agents/skills/` — 앱 빌드 미포함)
@@ -126,7 +125,7 @@ A modular on-device AI studio for local AI models (LLM & image generation), char
 
 ### 6. 주요 라이선스 고지 문구 및 전문 링크
 
-- **MIT License** (https://opensource.org/licenses/MIT): React, Vite, Tailwind CSS, Capacitor, Express, fflate, Anime.js, Motion, `llama.cpp`, `stable-diffusion.cpp`, Khronos `SPIRV-Headers`(수정 MIT), `Vulkan-Headers`(Apache-2.0 OR MIT), `PYU224/tagdb-updater`, `boorutan/booru-japanese-tag`, `@layla-network/sdk` 등 — 저작권 및 허가 고지 유지 조건으로 사용·수정·배포 허용, 무보증(AS IS).
+- **MIT License** (https://opensource.org/licenses/MIT): React, Vite, Tailwind CSS, Capacitor, Express, fflate, Anime.js, Motion, `llama.cpp`, `stable-diffusion.cpp`, Khronos `SPIRV-Headers`(수정 MIT), `Vulkan-Headers`(Apache-2.0 OR MIT), `PYU224/tagdb-updater`, `boorutan/booru-japanese-tag` 등 — 저작권 및 허가 고지 유지 조건으로 사용·수정·배포 허용, 무보증(AS IS).
 - **Apache License 2.0** (https://www.apache.org/licenses/LICENSE-2.0): `@google/genai`, TypeScript, Playwright, AndroidX, LiteRT-LM, Guava `ListenableFuture`, Gradle/AGP, Kotlin, Google Services Plugin, Khronos `OpenCL-Headers` / `OpenCL-ICD-Loader` / `Vulkan-Headers`, `.agents/skills/frontend-design` — 저작권·출처 고지 및 수정 표시 조건으로 사용·수정·배포 허용, 무보증(AS IS).
 - **BSD 2-Clause / ISC / EPL-1.0**: `dotenv`(https://opensource.org/licenses/BSD-2-Clause), `lucide-react`(https://opensource.org/licenses/ISC), `junit:junit`(https://www.eclipse.org/legal/epl-v10.html, 테스트 전용).
 - **GNU General Public License v3.0 (GPL-3.0)** (공식 전문: https://www.gnu.org/licenses/gpl-3.0.txt / HTML: https://www.gnu.org/licenses/gpl-3.0.html):

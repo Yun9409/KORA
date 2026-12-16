@@ -1032,7 +1032,7 @@ export interface EngineSettings {
   risuOtaManifestUrl: string;
   componentManifestUrl: string;
 
-  // On-Device llama.cpp / LiteRT-LM Loader & Memory Architecture (Layla / LM Studio / Unsloth)
+  // On-Device llama.cpp / LiteRT-LM Loader & Memory Architecture (LM Studio / Unsloth)
   contextSize: number;
   /** -1 means unlimited (no artificial output token limit) */
   maxTokens: number;
@@ -1078,7 +1078,7 @@ export interface EngineSettings {
   reasoningEffort: 'auto' | 'none' | 'low' | 'medium' | 'high';
   keepThinking: boolean;
 
-  // Full Sampling Suite (Unsloth / LM Studio / Layla / SillyTavern)
+  // Full Sampling Suite (Unsloth / LM Studio / SillyTavern)
   temperature: number;
   dynatempRange: number;
   dynatempExponent: number;

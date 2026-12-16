@@ -1,0 +1,489 @@
+import { RONA_SDK_VERSION } from './ronaSdkTypes';
+
+/**
+ * Builds the self-contained `window.rona` client runtime injected into sandboxed
+ * mini-app iframes (`srcDoc`). Zero third-party dependencies.
+ */
+export function buildRonaBootstrapScript(options: {
+  extensionId: string;
+  bundledPaths?: string[];
+}): string {
+  const extensionIdJson = JSON.stringify(options.extensionId);
+  const sdkVersionJson = JSON.stringify(RONA_SDK_VERSION);
+  const bundledPathsJson = JSON.stringify(options.bundledPaths || []);
+
+  return `(function () {
+  if (window.__ronaBootstrapped) return;
+  window.__ronaBootstrapped = true;
+
+  var EXT_ID = ${extensionIdJson};
+  var SDK_VERSION = ${sdkVersionJson};
+  var BUNDLED_PATHS = new Set(${bundledPathsJson}.map(function (p) {
+    return String(p || '').replace(/^\\.?\\/+/, '').replace(/\\\\/g, '/').toLowerCase();
+  }));
+
+  var seq = 0;
+  var pendingRpc = new Map();
+  var activeStreams = new Map();
+  var activeProgressHandlers = new Map();
+  var pendingAssets = new Map();
+  var busListeners = new Map();
+  var themeListeners = new Set();
+  var ipcHandlers = new Map();
+  var providerHandlers = new Map();
+
+  function nextId(prefix) {
+    return prefix + '-' + Date.now() + '-' + (++seq);
+  }
+
+  function postToHost(msg) {
+    window.parent.postMessage(msg, '*');
+  }
+
+  function sendRpc(method, params, signal) {
+    if (signal && signal.aborted) {
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    }
+    var requestId = nextId('rpc');
+    return new Promise(function (resolve, reject) {
+      var onAbort = function () {
+        pendingRpc.delete(requestId);
+        activeProgressHandlers.delete(requestId);
+        postToHost({ __ronaAbort: true, requestId: requestId });
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      pendingRpc.set(requestId, {
+        resolve: function (val) {
+          if (signal) signal.removeEventListener('abort', onAbort);
+          activeProgressHandlers.delete(requestId);
+          resolve(val);
+        },
+        reject: function (err) {
+          if (signal) signal.removeEventListener('abort', onAbort);
+          activeProgressHandlers.delete(requestId);
+          reject(err);
+        }
+      });
+      postToHost({
+        __ronaRpc: true,
+        requestId: requestId,
+        method: method,
+        params: params === undefined ? null : params
+      });
+    });
+  }
+
+  function createLlmStream(req) {
+    var requestId = nextId('stream');
+    var queue = [];
+    var waiters = [];
+    var finished = false;
+    var aborted = false;
+    var resolveResult;
+    var rejectResult;
+    var resultPromise = new Promise(function (res, rej) {
+      resolveResult = res;
+      rejectResult = rej;
+    });
+
+    function pushItem(item) {
+      if (waiters.length > 0) {
+        waiters.shift()(item);
+      } else {
+        queue.push(item);
+      }
+    }
+
+    function abort() {
+      if (finished || aborted) return;
+      aborted = true;
+      finished = true;
+      postToHost({ __ronaAbort: true, requestId: requestId });
+      var err = new DOMException('Aborted', 'AbortError');
+      pushItem({ error: err, done: true });
+      rejectResult(err);
+      activeStreams.delete(requestId);
+    }
+
+    if (req && req.signal) {
+      if (req.signal.aborted) {
+        queueMicrotask(abort);
+      } else {
+        req.signal.addEventListener('abort', abort, { once: true });
+      }
+    }
+
+    activeStreams.set(requestId, {
+      onChunk: function (chunk) {
+        if (finished) return;
+        pushItem({ value: chunk, done: false });
+      },
+      onEnd: function (ok, result, errorMsg) {
+        if (finished) return;
+        finished = true;
+        activeStreams.delete(requestId);
+        if (ok) {
+          pushItem({ done: true });
+          resolveResult(result);
+        } else {
+          var err = new Error(errorMsg || 'Stream failed');
+          pushItem({ error: err, done: true });
+          rejectResult(err);
+        }
+      }
+    });
+
+    var cleanParams = req ? Object.assign({}, req) : {};
+    delete cleanParams.signal;
+    postToHost({
+      __ronaRpc: true,
+      requestId: requestId,
+      method: 'llm.stream',
+      params: cleanParams,
+      stream: true
+    });
+
+    var handle = {
+      requestId: requestId,
+      abort: abort,
+      result: resultPromise
+    };
+    handle[Symbol.asyncIterator] = function () {
+      return {
+        next: function () {
+          if (queue.length > 0) {
+            var item = queue.shift();
+            if (item.error) return Promise.reject(item.error);
+            if (item.done) return Promise.resolve({ value: undefined, done: true });
+            return Promise.resolve({ value: item.value, done: false });
+          }
+          if (finished) return Promise.resolve({ value: undefined, done: true });
+          return new Promise(function (resolve, reject) {
+            waiters.push(function (item) {
+              if (item.error) reject(item.error);
+              else if (item.done) resolve({ value: undefined, done: true });
+              else resolve({ value: item.value, done: false });
+            });
+          });
+        },
+        return: function () {
+          abort();
+          return Promise.resolve({ value: undefined, done: true });
+        }
+      };
+    };
+    return handle;
+  }
+
+  // Intercept relative fetch() for bundled binary/large assets
+  if (typeof window.fetch === 'function' && BUNDLED_PATHS.size > 0) {
+    var origFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      var rawUrl = typeof input === 'string' ? input : (input && input.url) || '';
+      if (rawUrl && !/^(https?:|data:|blob:|about:)/i.test(rawUrl)) {
+        var clean = rawUrl.split(/[?#]/)[0].replace(/^\\.?\\/+/, '').replace(/\\\\/g, '/');
+        if (BUNDLED_PATHS.has(clean.toLowerCase())) {
+          var reqId = nextId('asset');
+          return new Promise(function (resolve, reject) {
+            pendingAssets.set(reqId, { resolve: resolve, reject: reject });
+            postToHost({ __ronaAssetReq: true, requestId: reqId, path: clean });
+          });
+        }
+      }
+      return origFetch(input, init);
+    };
+  }
+
+  window.addEventListener('message', function (event) {
+    var d = event && event.data;
+    if (!d || typeof d !== 'object') return;
+
+    if (d.__ronaRpcRes === true && d.requestId) {
+      var p = pendingRpc.get(d.requestId);
+      if (!p) return;
+      pendingRpc.delete(d.requestId);
+      if (d.ok) p.resolve(d.result);
+      else p.reject(new Error(d.error || 'RONA RPC failed'));
+      return;
+    }
+
+    if (d.__ronaStreamChunk === true && d.requestId) {
+      var st = activeStreams.get(d.requestId);
+      if (st) st.onChunk(d.chunk);
+      var prog = activeProgressHandlers.get(d.requestId);
+      if (prog) {
+        try { prog(d.chunk); } catch (_) {}
+      }
+      return;
+    }
+
+    if (d.__ronaStreamEnd === true && d.requestId) {
+      var stEnd = activeStreams.get(d.requestId);
+      if (stEnd) stEnd.onEnd(Boolean(d.ok), d.result, d.error);
+      return;
+    }
+
+    if (d.__ronaEvent === true) {
+      if (d.kind === 'theme') {
+        themeListeners.forEach(function (fn) {
+          try { fn(d.payload); } catch (_) {}
+        });
+      } else if (d.kind === 'bus' && d.topic) {
+        var env = { topic: d.topic, senderId: d.senderId || 'host', payload: d.payload };
+        var exact = busListeners.get(d.topic);
+        if (exact) exact.forEach(function (fn) { try { fn(env); } catch (_) {} });
+        var wild = busListeners.get('*');
+        if (wild) wild.forEach(function (fn) { try { fn(env); } catch (_) {} });
+      }
+      return;
+    }
+
+    if (d.__ronaIpcDeliver === true && d.callId) {
+      var handler = d.mode === 'provider'
+        ? providerHandlers.get(d.target)
+        : ipcHandlers.get(d.target);
+      if (!handler) {
+        postToHost({
+          __ronaIpcReply: true,
+          callId: d.callId,
+          ok: false,
+          error: 'No handler registered for "' + d.target + '" in ' + EXT_ID
+        });
+        return;
+      }
+      Promise.resolve()
+        .then(function () {
+          return d.mode === 'provider'
+            ? handler(d.params, { senderId: d.senderId, providerId: d.target })
+            : handler(d.params, { senderId: d.senderId, method: d.target });
+        })
+        .then(function (res) {
+          postToHost({ __ronaIpcReply: true, callId: d.callId, ok: true, result: res });
+        })
+        .catch(function (err) {
+          postToHost({
+            __ronaIpcReply: true,
+            callId: d.callId,
+            ok: false,
+            error: err && err.message ? err.message : String(err)
+          });
+        });
+      return;
+    }
+
+    if (d.__ronaAssetRes === true && d.requestId) {
+      var ap = pendingAssets.get(d.requestId);
+      if (!ap) return;
+      pendingAssets.delete(d.requestId);
+      if (!d.ok || !d.base64) {
+        ap.reject(new Error(d.error || 'Asset not found'));
+        return;
+      }
+      try {
+        var bin = atob(d.base64);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        ap.resolve(new Response(bytes, { status: 200, headers: { 'Content-Type': d.mime || 'application/octet-stream' } }));
+      } catch (e) {
+        ap.reject(e);
+      }
+    }
+  });
+
+  var rona = {
+    version: SDK_VERSION,
+    extensionId: EXT_ID,
+    info: {
+      get: function () { return sendRpc('info.get'); }
+    },
+    llm: {
+      chat: function (req) {
+        var clean = Object.assign({}, req || {});
+        var sig = clean.signal;
+        delete clean.signal;
+        return sendRpc('llm.chat', clean, sig);
+      },
+      stream: createLlmStream,
+      vision: function (req) {
+        var clean = Object.assign({}, req || {});
+        var sig = clean.signal;
+        delete clean.signal;
+        return sendRpc('llm.vision', clean, sig);
+      },
+      abort: function (requestId) {
+        postToHost({ __ronaAbort: true, requestId: requestId });
+        return sendRpc('llm.abort', { requestId: requestId || null });
+      }
+    },
+    images: {
+      generate: function (req) {
+        var clean = Object.assign({}, req || {});
+        var sig = clean.signal;
+        var onProgress = typeof clean.onProgress === 'function' ? clean.onProgress : null;
+        delete clean.signal;
+        delete clean.onProgress;
+        if (sig && sig.aborted) {
+          return Promise.reject(new DOMException('Aborted', 'AbortError'));
+        }
+        var requestId = nextId('img');
+        if (onProgress) {
+          activeProgressHandlers.set(requestId, onProgress);
+        }
+        return new Promise(function (resolve, reject) {
+          var onAbort = function () {
+            pendingRpc.delete(requestId);
+            activeProgressHandlers.delete(requestId);
+            postToHost({ __ronaAbort: true, requestId: requestId });
+            reject(new DOMException('Aborted', 'AbortError'));
+          };
+          if (sig) sig.addEventListener('abort', onAbort, { once: true });
+          pendingRpc.set(requestId, {
+            resolve: function (val) {
+              if (sig) sig.removeEventListener('abort', onAbort);
+              activeProgressHandlers.delete(requestId);
+              resolve(val);
+            },
+            reject: function (err) {
+              if (sig) sig.removeEventListener('abort', onAbort);
+              activeProgressHandlers.delete(requestId);
+              reject(err);
+            }
+          });
+          postToHost({
+            __ronaRpc: true,
+            requestId: requestId,
+            method: 'images.generate',
+            params: clean
+          });
+        });
+      },
+      listBackends: function () { return sendRpc('images.listBackends'); }
+    },
+    gallery: {
+      list: function (opts) { return sendRpc('gallery.list', opts || {}); },
+      save: function (input) { return sendRpc('gallery.save', input || {}); },
+      pick: function (opts) { return sendRpc('gallery.pick', opts || {}); }
+    },
+    memories: {
+      list: function (opts) { return sendRpc('memories.list', opts || {}); },
+      search: function (query, opts) { return sendRpc('memories.search', Object.assign({ query: query }, opts || {})); },
+      add: function (input) { return sendRpc('memories.add', input || {}); },
+      remove: function (id) { return sendRpc('memories.remove', { id: id }); }
+    },
+    characters: {
+      list: function () { return sendRpc('characters.list'); },
+      get: function (id) { return sendRpc('characters.get', { id: id }); },
+      getActiveChat: function () { return sendRpc('characters.getActiveChat'); }
+    },
+    models: {
+      list: function () { return sendRpc('models.list'); },
+      getStatus: function () { return sendRpc('models.getStatus'); }
+    },
+    audio: {
+      speak: function (text, opts) { return sendRpc('audio.speak', Object.assign({ text: text }, opts || {})); },
+      stopSpeaking: function () { return sendRpc('audio.stopSpeaking'); },
+      listVoices: function (locale) { return sendRpc('audio.listVoices', { locale: locale || null }); },
+      listen: function (opts) {
+        var clean = Object.assign({}, opts || {});
+        var sig = clean.signal;
+        delete clean.signal;
+        return sendRpc('audio.listen', clean, sig);
+      }
+    },
+    storage: {
+      get: function (key, opts) { return sendRpc('storage.get', { key: key, scope: (opts && opts.scope) || 'app' }); },
+      set: function (key, value, opts) { return sendRpc('storage.set', { key: key, value: value, scope: (opts && opts.scope) || 'app' }); },
+      remove: function (key, opts) { return sendRpc('storage.remove', { key: key, scope: (opts && opts.scope) || 'app' }); },
+      keys: function (opts) { return sendRpc('storage.keys', { scope: (opts && opts.scope) || 'app' }); },
+      getBlob: function (key, opts) { return sendRpc('storage.getBlob', { key: key, scope: (opts && opts.scope) || 'app' }); },
+      setBlob: function (key, dataBase64, mimeType, opts) {
+        return sendRpc('storage.setBlob', {
+          key: key,
+          dataBase64: dataBase64,
+          mimeType: mimeType || 'application/octet-stream',
+          scope: (opts && opts.scope) || 'app'
+        });
+      }
+    },
+    ui: {
+      toast: function (message, opts) { return sendRpc('ui.toast', Object.assign({ message: message }, opts || {})); },
+      onThemeChange: function (handler) {
+        if (typeof handler !== 'function') return function () {};
+        themeListeners.add(handler);
+        return function () { themeListeners.delete(handler); };
+      },
+      navigate: function (target) { return sendRpc('ui.navigate', { target: target }); },
+      openMiniApp: function (extensionId, launchPayload) {
+        return sendRpc('ui.openMiniApp', { extensionId: extensionId, launchPayload: launchPayload });
+      }
+    },
+    bus: {
+      emit: function (topic, payload) { return sendRpc('bus.emit', { topic: topic, payload: payload }); },
+      on: function (topic, handler) {
+        if (typeof handler !== 'function') return function () {};
+        var key = String(topic || '*');
+        if (!busListeners.has(key)) busListeners.set(key, new Set());
+        busListeners.get(key).add(handler);
+        return function () {
+          var set = busListeners.get(key);
+          if (set) {
+            set.delete(handler);
+            if (set.size === 0) busListeners.delete(key);
+          }
+        };
+      }
+    },
+    ipc: {
+      handle: function (method, handler) {
+        if (typeof handler !== 'function') return function () {};
+        ipcHandlers.set(method, handler);
+        return function () {
+          if (ipcHandlers.get(method) === handler) ipcHandlers.delete(method);
+        };
+      },
+      call: function (targetExtensionId, method, params, opts) {
+        var clean = opts || {};
+        return sendRpc('ipc.call', {
+          targetExtensionId: targetExtensionId,
+          method: method,
+          params: params === undefined ? null : params,
+          timeoutMs: clean.timeoutMs || 15000
+        }, clean.signal);
+      }
+    },
+    registry: {
+      registerProvider: function (service, handler) {
+        if (service && service.id && typeof handler === 'function') {
+          providerHandlers.set(service.id, handler);
+        }
+        return sendRpc('registry.registerProvider', service).then(function () {
+          return function () {
+            if (service && service.id) {
+              if (providerHandlers.get(service.id) === handler) providerHandlers.delete(service.id);
+              void sendRpc('registry.unregisterProvider', { id: service.id }).catch(function () {});
+            }
+          };
+        });
+      },
+      listProviders: function (capability) {
+        return sendRpc('registry.listProviders', { capability: capability || null });
+      },
+      invokeProvider: function (providerId, params, opts) {
+        var clean = opts || {};
+        return sendRpc('registry.invokeProvider', {
+          providerId: providerId,
+          params: params === undefined ? null : params,
+          timeoutMs: clean.timeoutMs || 15000
+        }, clean.signal);
+      }
+    }
+  };
+
+  Object.freeze(rona);
+  window.rona = rona;
+  window.RonaSDK = { version: SDK_VERSION };
+})();`;
+}

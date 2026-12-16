@@ -120,7 +120,6 @@ import {
   deleteWebAppBundleFromIdb,
   loadCartridges,
   loadCartridgesAsync,
-  purgeRemovedBuiltinMiniAppsFromIdb,
   saveCartridges,
 } from './utils/cartridgeStore';
 import {
@@ -1139,7 +1138,6 @@ export default function App() {
     };
 
     if (storageHydrated) {
-      void purgeRemovedBuiltinMiniAppsFromIdb().catch(() => undefined);
       const elapsed = typeof performance !== 'undefined' ? performance.now() : 400;
       const minHoldMs = Math.max(0, 380 - elapsed);
       const timer = window.setTimeout(dismissSplash, minHoldMs);
@@ -2875,20 +2873,16 @@ export default function App() {
                   const idSet = new Set(ids);
                   setLtmMemories((prev) => prev.filter((m) => !idSet.has(m.id)));
                 }}
-                onUpdateCharacter={persistCharacterUpdate}
-                onAddCharacter={handleAddCharacter}
-                onSaveChatMessage={(charId, sessionId, msg, replaceMsgId) =>
-                  handlePatchSession(charId, sessionId, (sess) => ({
-                    ...sess,
-                    updatedAt: msg.createdAt,
-                    messages: replaceMsgId
-                      ? sess.messages.map((m) => (m.id === replaceMsgId ? msg : m))
-                      : [...sess.messages, msg],
-                  }))
-                }
-                onUpdateSettings={updateSettings}
-                onOpenModelsApp={() => navigateToTab('models')}
-                onOpenSettingsApp={() => navigateToTab('settings')}
+                onNavigate={(target) => navigateToTab(target)}
+                onOpenMiniApp={(extensionId) => {
+                  const found = cartridges.find(
+                    (c) => c.id === extensionId && c.kind === 'custom_webapp'
+                  );
+                  if (!found) return false;
+                  setActivePackId(found.id);
+                  navigateToTab('pack');
+                  return true;
+                }}
               />
             )}
 

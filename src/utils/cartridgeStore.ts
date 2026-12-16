@@ -6,11 +6,11 @@ import type {
 } from '../types/cartridge';
 import { boundedUnzipBytes } from './fileParsers';
 import {
-  deleteLaylaMiniAppData,
-  detectAndParseLaylaZip,
-  saveLaylaBundleAssetsToIdb,
-  saveLaylaBundleToIdb,
-} from './laylaMiniAppStore';
+  deleteRonaExtensionData,
+  detectAndParseRonaExtensionZip,
+  saveRonaExtensionAssetsToIdb,
+  saveRonaExtensionToIdb,
+} from '../sdk/ronaExtensionStore';
 import { isSafeHttpUrl, normalizeUrl } from './localBackends';
 
 function isAllowedExternalEndpoint(url: string): boolean {
@@ -244,23 +244,7 @@ const LEGACY_BUILTIN_ORDER = [
 
 const REMOVED_BUILTIN_MINIAPP_IDS = new Set<string>([
   'pack-nightmare',
-  'pack-layla-sd',
-  'pack-layla-upscaler',
-  'pack-layla-tags-manager',
-  'pack-layla-ltm',
-  'pack-layla-roleplay',
-  'pack-layla-python',
-  'pack-layla-llm-ltm',
-  'pack-layla-lorebook-workstation',
-  'pack-layla-sillytavern-lorebook',
-  'pack-layla-parallax',
 ]);
-
-export async function purgeRemovedBuiltinMiniAppsFromIdb(): Promise<void> {
-  for (const id of REMOVED_BUILTIN_MINIAPP_IDS) {
-    await deleteLaylaMiniAppData(id).catch(() => undefined);
-  }
-}
 
 function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
   const cleanedSaved = savedList.filter(
@@ -450,7 +434,7 @@ export async function deleteWebAppBundleFromIdb(packId: string): Promise<void> {
   } finally {
     db.close();
   }
-  await deleteLaylaMiniAppData(packId).catch(() => undefined);
+  await deleteRonaExtensionData(packId).catch(() => undefined);
 }
 
 function guessMime(filePath: string): string {
@@ -667,30 +651,34 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
 
     const manifestKey = fileKeys.find((k) => /(^|\/)kora-pack\.json$/i.test(k));
     if (!manifestKey) {
-      const laylaParsed = detectAndParseLaylaZip(entries, baseName);
-      if (laylaParsed) {
-        const laylaPackId = resolveSafeCustomPackId(
-          `pack-layla-${laylaParsed.slug}`,
-          'pack-layla'
+      const ronaParsed = detectAndParseRonaExtensionZip(entries, baseName);
+      if (ronaParsed) {
+        const ronaPackId = resolveSafeCustomPackId(
+          `pack-rona-${ronaParsed.slug}`,
+          'pack-rona'
         );
-        if (laylaParsed.entryType === 'url' && laylaParsed.entryUrl) {
+        if (ronaParsed.entryType === 'url' && ronaParsed.entryUrl) {
+          const normalized = normalizeUrl(ronaParsed.entryUrl);
+          if (!isAllowedExternalEndpoint(normalized)) {
+            throw new Error('확장 팩 엔드포인트에는 안전한 http:// 또는 https:// 외부 주소가 필요합니다.');
+          }
           const cartridge: KoraCartridge = {
-            id: laylaPackId,
-            name: laylaParsed.metadata.title || baseName,
+            id: ronaPackId,
+            name: ronaParsed.manifest.name || baseName,
             subtitle:
-              laylaParsed.metadata.tagline ||
-              laylaParsed.entryUrl.replace(/^https?:\/\//, ''),
-            description: laylaParsed.metadata.description,
-            version: '1.0',
-            author: '확장 팩',
+              ronaParsed.manifest.tagline ||
+              normalized.replace(/^https?:\/\//, ''),
+            description: ronaParsed.manifest.description,
+            version: ronaParsed.manifest.version || '1.0',
+            author: ronaParsed.manifest.author || 'RONA 확장 팩',
             kind: 'custom_endpoint',
-            miniAppFormat: 'layla',
-            icon: 'sparkles',
-            accent: '#8B5CF6',
-            iconDataUrl: laylaParsed.iconDataUrl,
+            miniAppFormat: 'rona',
+            icon: sanitizeIcon(ronaParsed.manifest.icon || 'sparkles'),
+            accent: sanitizeAccent(ronaParsed.manifest.accent || '#29B6F6'),
+            iconDataUrl: ronaParsed.iconDataUrl,
             mounted: true,
             builtin: false,
-            endpointUrl: laylaParsed.entryUrl,
+            endpointUrl: normalized,
             openInNativeBrowser: false,
             desktopMode: false,
             createdAt: new Date().toISOString().slice(0, 10),
@@ -701,43 +689,37 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
           };
         }
 
-        const { externalAssets, ...bundleWithoutExternal } = laylaParsed;
-        await saveLaylaBundleToIdb({
+        const { externalAssets, ...bundleWithoutExternal } = ronaParsed;
+        await saveRonaExtensionToIdb({
           ...bundleWithoutExternal,
-          packId: laylaPackId,
+          packId: ronaPackId,
           updatedAt: new Date().toISOString(),
         });
-        if (externalAssets.length > 0) {
-          await saveLaylaBundleAssetsToIdb(laylaPackId, externalAssets);
-        } else {
-          await saveLaylaBundleAssetsToIdb(laylaPackId, []);
-        }
-        if (laylaParsed.entryHtml.length <= 4 * 1024 * 1024) {
-          await saveWebAppBundleToIdb(laylaPackId, laylaParsed.entryHtml);
+        await saveRonaExtensionAssetsToIdb(ronaPackId, externalAssets);
+        if (ronaParsed.entryHtml.length <= 4 * 1024 * 1024) {
+          await saveWebAppBundleToIdb(ronaPackId, ronaParsed.entryHtml);
         }
 
-        const subtitleDefault =
-          laylaParsed.entryType === 'task' ? '백그라운드 확장 팩' : '확장 팩 미니앱';
         const cartridge: KoraCartridge = {
-          id: laylaPackId,
-          name: laylaParsed.metadata.title || baseName,
-          subtitle: laylaParsed.metadata.tagline || subtitleDefault,
-          description: laylaParsed.metadata.description,
-          version: '1.0',
-          author: '확장 팩',
+          id: ronaPackId,
+          name: ronaParsed.manifest.name || baseName,
+          subtitle: ronaParsed.manifest.tagline || 'RONA SDK 미니앱',
+          description: ronaParsed.manifest.description,
+          version: ronaParsed.manifest.version || '1.0',
+          author: ronaParsed.manifest.author || 'RONA 확장 팩',
           kind: 'custom_webapp',
-          miniAppFormat: 'layla',
-          icon: laylaParsed.entryType === 'task' ? 'terminal' : 'sparkles',
-          accent: '#8B5CF6',
-          iconDataUrl: laylaParsed.iconDataUrl,
+          miniAppFormat: 'rona',
+          icon: sanitizeIcon(ronaParsed.manifest.icon || 'sparkles'),
+          accent: sanitizeAccent(ronaParsed.manifest.accent || '#29B6F6'),
+          iconDataUrl: ronaParsed.iconDataUrl,
           mounted: true,
           builtin: false,
-          entryPath: laylaParsed.entryPath,
+          entryPath: ronaParsed.entryPath,
           createdAt: new Date().toISOString().slice(0, 10),
         };
         return {
           cartridge,
-          notice: `"${cartridge.name}" 확장 팩을 장착했습니다.`,
+          notice: `"${cartridge.name}" RONA 미니앱을 장착했습니다.`,
         };
       }
     }

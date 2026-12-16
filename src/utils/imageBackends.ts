@@ -102,9 +102,9 @@ export interface GenerateImageParams {
   comfyDynamicModelLoraOverride?: ComfyDynamicOverrideSpec;
   /** When true, also injects resolution/steps/CFG/sampler/scheduler into ComfyUI workflow nodes */
   comfyApplyGenerationParams?: boolean;
-  /** Optional runtime ControlNet reference image (data URL) for Local Dream / sd backend */
+  /** Optional runtime ControlNet reference image (data URL) for Lana / sd backend */
   sdControlNetImageDataUrl?: string;
-  /** Optional runtime IP-Adapter reference image (data URL) for Local Dream / sd backend */
+  /** Optional runtime IP-Adapter reference image (data URL) for Lana / sd backend */
   sdIpAdapterImageDataUrl?: string;
   signal?: AbortSignal;
   onProgress?: (progress: ImageGenerationProgress) => void;
@@ -4125,7 +4125,7 @@ async function generateViaNativeSdCpp(options: {
  * 8. 로컬 이미지 (SD) (`http://127.0.0.1:8081` native `/sdcpp/v1/*` async API)
  * Supports custom API model configurations (`kind === 'api'`) with body template JSON overrides.
  */
-async function generateViaLaylaSd(
+async function generateViaLanaLocalSd(
   settings: EngineSettings,
   params: GenerateImageParams
 ): Promise<GenerateImageResult> {
@@ -4527,7 +4527,7 @@ export async function generateStudioImage(
 
   switch (settings.imageBackend) {
     case 'sd':
-      return generateViaLaylaSd(resolveEffectiveSdSettingsForModel(settings), params);
+      return generateViaLanaLocalSd(resolveEffectiveSdSettingsForModel(settings), params);
 
     case 'openrouter': {
       const effectiveToken = getEffectiveImageToken(settings, 'openrouter');

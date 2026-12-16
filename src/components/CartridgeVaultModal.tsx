@@ -778,18 +778,18 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
 
                   <div className="kora-glass-tile rounded-xl p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-300">
                     <p className="font-semibold text-slate-800 dark:text-slate-100">
-                      지원 포맷: KORA 팩 · 확장 팩 미니앱 (.zip)
+                      지원 포맷: RONA SDK 미니앱 (.zip) · KORA 팩 (.kpack.json)
                     </p>
                     <pre className="text-[11px] font-mono overflow-x-auto text-slate-600 dark:text-slate-400 leading-relaxed">{`{
-  "schema": "kora-pack-v1",
+  "schemaVersion": "1.0",
   "name": "미니앱 이름",
-  "subtitle": "한 줄 설명",
-  "kind": "custom_webapp",
+  "tagline": "한 줄 설명",
   "entry": "index.html",
-  "accent": "#3B9EFF"
+  "accent": "#29B6F6",
+  "permissions": ["llm", "images", "gallery", "ipc"]
 }`}</pre>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      <code className="font-mono">app.json</code> + <code className="font-mono">index.html</code>(또는 <code className="font-mono">index.url</code> · 백그라운드 <code className="font-mono">task.js</code>) 구조의 확장 팩 <code className="font-mono">.zip</code>(최대 1GB)도 자동 인식해 샌드박스 브릿지로 실행합니다.
+                      <code className="font-mono">manifest.json</code> + <code className="font-mono">index.html</code>(또는 <code className="font-mono">kora-pack.json</code>) 구조의 <code className="font-mono">.zip</code>(최대 1GB)에 <code className="font-mono">window.rona</code> SDK 런타임을 자동 주입해 실행합니다.
                     </p>
                   </div>
                 </div>

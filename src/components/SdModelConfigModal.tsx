@@ -105,7 +105,7 @@ const TriPillSelector: React.FC<{
       </span>
       {hint && <span className="text-[10px] text-slate-400 truncate">{hint}</span>}
     </div>
-    <div className="inline-flex rounded-xl p-0.5 bg-slate-900/[0.06] dark:bg-white/[0.06] border border-slate-200/70 dark:border-white/[0.08]">
+    <div className="inline-flex rounded-xl p-0.5 bg-[var(--kora-surface-2)]">
       {TRI_LABELS.map((opt) => {
         const active = value === opt.id;
         return (
@@ -115,7 +115,7 @@ const TriPillSelector: React.FC<{
             onClick={() => onChange(opt.id)}
             className={`px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
               active
-                ? 'bg-[#3B9EFF] text-white shadow-sm'
+                ? 'kora-btn-primary shadow-sm'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -612,8 +612,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
 
   const inputCls =
     'kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none';
-  const tileCls =
-    'bg-slate-100/95 dark:bg-[#171C26] border border-slate-200 dark:border-white/[0.08]';
+  const tileCls = 'kora-glass-tile';
 
   const renderHubComponentSlot = (
     field: SdComponentSlotField,
@@ -737,28 +736,32 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md overscroll-contain p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="SD 모델 설정"
+      aria-label="Lana 모델 설정"
+      onClick={onClose}
     >
-      <div className="bg-white dark:bg-[#0F1218] w-full sm:max-w-2xl h-[92vh] sm:h-[88vh] rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-white/[0.12] flex flex-col overflow-hidden shadow-2xl">
+      <div
+        className="kora-glass-modal w-full sm:max-w-2xl h-[92vh] sm:h-[88vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="bg-slate-50 dark:bg-[#141821] shrink-0 px-4 py-3 flex items-center justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08]">
+        <div className="kora-header shrink-0 px-4 py-3 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+              <Sliders className="w-4 h-4 text-[var(--kora-accent)] shrink-0" />
               <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                {isNew ? '새 SD 모델 설정' : `모델 설정 · ${draft.name}`}
+                {isNew ? '새 Lana 모델 설정' : `모델 설정 · ${draft.name}`}
               </h2>
               {isDit && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-violet-500/18 text-violet-600 dark:text-violet-300">
+                <span className="kora-badge-accent font-mono">
                   DiT · {draft.weightType && draft.weightType !== 'default' ? draft.weightType : 'q4_0'}
                 </span>
               )}
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-              기본값이 아닌 활성 항목만 `sd` 로드/생성 페이로드에 포함됩니다.
+              기본값이 아닌 활성 항목만 Lana 이미지 생성 파이프라인에 전달됩니다.
             </p>
           </div>
           <button
@@ -1930,7 +1933,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="bg-slate-50 dark:bg-[#141821] shrink-0 px-4 py-3 border-t border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2">
+        <div className="kora-header shrink-0 px-4 py-3 flex items-center justify-between gap-2">
           {!isNew && onDelete ? (
             <button
               type="button"

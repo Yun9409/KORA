@@ -84,9 +84,8 @@ GitHub Actions CI 빌드 시 업스트림 저장소에서 클론·패치·크로
 | ↳ `boorutan/booru-japanese-tag` (일본어 번역 데이터) | https://github.com/boorutan/booru-japanese-tag | MIT | `public/tags/*.csv` 상위 출처 |
 | ↳ `patvessel/danbooru-wiki-2606` (Danbooru 위키 아카이브) | https://huggingface.co/datasets/patvessel/danbooru-wiki-2606 | Danbooru 위키 기여자 (아카이브 표기 CC BY-SA 4.0) | `public/tags/*.csv` 상위 출처 |
 | ↳ `supercatdoing/booru_artists_merged` (작가 참조 데이터) | https://huggingface.co/datasets/supercatdoing/booru_artists_merged | CC0 1.0 | `public/tags/*.csv` 상위 출처 |
-| BetterWaifu 큐레이션 Danbooru 태그 목록 | https://betterwaifu.com/blog/danbooru-tags-ai | 별도 오픈소스 라이선스 미명시 (Danbooru 태그 통계 기반 목록 + 한국어 설명부 CC BY-SA 4.0 병합) | `public/tags/betterwaifu_tags_kr.csv` (9,212행), `src/data/koreanTagCsv.ts`, `src/utils/laylaTagDictionaryBridge.ts` |
+| BetterWaifu 큐레이션 Danbooru 태그 목록 | https://betterwaifu.com/blog/danbooru-tags-ai | 별도 오픈소스 라이선스 미명시 (Danbooru 태그 통계 기반 목록 + 한국어 설명부 CC BY-SA 4.0 병합) | `public/tags/betterwaifu_tags_kr.csv` (9,212행), `src/data/koreanTagCsv.ts` |
 | PocketRisu / RisuAI RPack 치환 테이블 (`rpack_map.bin`) | https://github.com/PocketRisu/PocketRisu / https://github.com/kwaroran/RisuAI | GPL-3.0 | `src/utils/risupCodec.ts` (`RPACK_DECODE_MAP` 256바이트 테이블 참조) |
-| Layla SDK (`@layla-network/sdk`) 인터페이스 규격 | https://github.com/l3utterfly/layla-sdk | MIT | `src/utils/laylaBridgeBootstrap.ts`, `src/utils/laylaHostBridge.ts`, `src/utils/laylaMiniAppStore.ts`, `src/utils/laylaMiniAppDb.ts`, `src/utils/laylaTagDictionaryBridge.ts` (SDK 패키지 미포함, `window.layla` 호환 호스트 브릿지 자체 구현) |
 | GameNative (선택 연동 외부 Android 앱) | https://github.com/utkarshdalal/GameNative | GPL-3.0 | `KoraOnDevicePlugin.java`, `src/components/RpgMakerPlayerView.tsx`, `src/components/CartridgeVaultModal.tsx` (APK 미포함, 사용자 별도 설치 후 Intent 실행 및 릴리스 URL 안내) |
 
 ---
@@ -109,7 +108,7 @@ GitHub Actions CI 빌드 시 업스트림 저장소에서 클론·패치·크로
 각 서드파티 프로젝트의 전체 라이선스 원문은 위 표의 공식 저장소 `LICENSE` 파일 또는 아래 SPDX 표준 링크에서 확인할 수 있습니다.
 
 ### MIT License
-- **적용 대상**: React, Vite, Tailwind CSS, Capacitor, Express, fflate, Anime.js, Motion, esbuild, tsx, Autoprefixer, `llama.cpp`, `stable-diffusion.cpp`, Khronos `SPIRV-Headers`(Khronos 수정 MIT), `Vulkan-Headers`(Apache-2.0 OR MIT), `PYU224/tagdb-updater`, `boorutan/booru-japanese-tag`, `@layla-network/sdk` 등
+- **적용 대상**: React, Vite, Tailwind CSS, Capacitor, Express, fflate, Anime.js, Motion, esbuild, tsx, Autoprefixer, `llama.cpp`, `stable-diffusion.cpp`, Khronos `SPIRV-Headers`(Khronos 수정 MIT), `Vulkan-Headers`(Apache-2.0 OR MIT), `PYU224/tagdb-updater`, `boorutan/booru-japanese-tag` 등
 - **고지 요약**: 원저작자의 저작권 표시 및 허가 고지를 유지하는 조건으로 상업적 이용, 수정, 배포 및 서브라이선스가 허용됩니다. 소프트웨어는 "있는 그대로(AS IS)" 제공되며, 어떠한 명시적·묵시적 보증도 하지 않습니다.
 - **전문 링크**: https://opensource.org/licenses/MIT
 
