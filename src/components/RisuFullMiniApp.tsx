@@ -29,7 +29,7 @@ interface RisuMeta {
 }
 
 const DEFAULT_OTA_MANIFEST_URL =
-  'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json';
+  'https://github.com/Yun9409/RONA-AI/releases/download/risu-latest/risu-version.json';
 
 function getCardImportKey(card: PendingRisuCardImport | null): string {
   if (!card) return '';

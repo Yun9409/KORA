@@ -235,9 +235,9 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   preventUserImpersonation: true,
   risuAutoUpdate: true,
   risuOtaManifestUrl:
-    'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json',
+    'https://github.com/Yun9409/RONA-AI/releases/download/risu-latest/risu-version.json',
   componentManifestUrl:
-    'https://github.com/Yun9409/KORA/releases/download/kora-latest/kora-components.json',
+    'https://github.com/Yun9409/RONA-AI/releases/download/kora-latest/kora-components.json',
 
   // On-Device llama.cpp / LiteRT-LM Loader & Memory Architecture
   contextSize: 8192,
