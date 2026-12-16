@@ -54,6 +54,19 @@ export const CartridgeIcon: React.FC<CartridgeIconProps> = ({
         </svg>
       );
 
+    case 'hub':
+      // Model Hub: Cloud vault & downward model stream arrow
+      return (
+        <svg {...shared}>
+          <path
+            d="M6.8 17.5H5.9a3.4 3.4 0 0 1-.4-6.77A5.2 5.2 0 0 1 15.6 9.3a3.9 3.9 0 0 1 1.9 7.3h-.5"
+            fill="currentColor"
+            fillOpacity="0.18"
+          />
+          <path d="M12 11.2v7.6M9.2 16l2.8 2.8 2.8-2.8" />
+        </svg>
+      );
+
     case 'sliders':
       // Presets: Precision tuning sliders
       return (

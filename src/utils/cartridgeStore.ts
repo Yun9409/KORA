@@ -73,6 +73,19 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     createdAt: 'builtin',
   },
   {
+    id: 'pack-model-hub',
+    name: '모델 허브',
+    subtitle: 'HuggingFace · Civitai 다운로드',
+    version: 'builtin',
+    author: 'Kora',
+    kind: 'builtin_model_hub',
+    icon: 'hub',
+    accent: '#EC4899',
+    mounted: true,
+    builtin: true,
+    createdAt: 'builtin',
+  },
+  {
     id: 'pack-presets',
     name: '프리셋',
     subtitle: '프롬프트 블록 · 샘플링 · 출력 규칙',
@@ -308,6 +321,15 @@ function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
           continue;
         }
       }
+      if (b.id === 'pack-model-hub') {
+        const aiCoreIdx = merged.findIndex((m) => m.id === 'pack-aicore');
+        const risuIdx = merged.findIndex((m) => m.id === 'pack-risu');
+        const anchorIdx = aiCoreIdx >= 0 ? aiCoreIdx : risuIdx;
+        if (anchorIdx >= 0) {
+          merged.splice(anchorIdx + 1, 0, { ...b });
+          continue;
+        }
+      }
       if (b.id === 'pack-presets') {
         const aiCoreIdx = merged.findIndex((m) => m.id === 'pack-aicore');
         if (aiCoreIdx >= 0) {
@@ -522,6 +544,9 @@ function inlineZipAssetsIntoHtml(
 const VALID_ICONS: CartridgeIconKey[] = [
   'layers',
   'cpu',
+  'hub',
+  'sliders',
+  'bot',
   'sparkles',
   'image',
   'message',

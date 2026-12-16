@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   Cpu,
+  Download,
   Edit3,
   Globe,
   Globe2,
@@ -38,6 +39,7 @@ import type {
   RisuPreset,
   UserPersona,
 } from '../types/studio';
+import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
 import { applyRegexScripts } from '../utils/fileParsers';
 import { evaluateRisuCbs } from '../utils/risuRenderer';
 import {
@@ -127,6 +129,7 @@ interface GroupChatViewProps {
   onOpenSettings: () => void;
   onOpenModels: () => void;
   onOpenAiCore?: () => void;
+  onOpenModelHub?: (ctx: ModelHubLaunchContext) => void;
   onBack?: () => void;
   onUpdateSettings?: (patch: Partial<EngineSettings>) => void;
 }
@@ -168,6 +171,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   onOpenSettings,
   onOpenModels,
   onOpenAiCore,
+  onOpenModelHub,
   onBack,
   onUpdateSettings,
 }) => {
@@ -2586,27 +2590,46 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 )}
             </div>
 
-            <div className="px-4 pt-2 grid grid-cols-2 gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setModelSheetOpen(false);
-                  onOpenModels();
-                }}
-                className="kora-btn-glass min-h-[44px] px-3 rounded-full text-xs font-semibold text-slate-800 dark:text-[#E3E3E3]"
-              >
-                로컬 모델 관리
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setModelSheetOpen(false);
-                  onOpenSettings();
-                }}
-                className="kora-btn-tonal min-h-[44px] px-3 rounded-full text-xs font-semibold"
-              >
-                API · 엔진 설정
-              </button>
+            <div className="px-4 pt-2 space-y-2 shrink-0">
+              {onOpenModelHub && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModelSheetOpen(false);
+                    onOpenModelHub({
+                      tab: 'huggingface',
+                      mode: 'llm',
+                      hfFilter: 'gguf',
+                    });
+                  }}
+                  className="kora-btn-primary w-full min-h-[42px] px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>모델 허브에서 찾기 / 다운로드</span>
+                </button>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModelSheetOpen(false);
+                    onOpenModels();
+                  }}
+                  className="kora-btn-glass min-h-[44px] px-3 rounded-full text-xs font-semibold text-slate-800 dark:text-[#E3E3E3]"
+                >
+                  로컬 모델 관리
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModelSheetOpen(false);
+                    onOpenSettings();
+                  }}
+                  className="kora-btn-tonal min-h-[44px] px-3 rounded-full text-xs font-semibold"
+                >
+                  API · 엔진 설정
+                </button>
+              </div>
             </div>
           </motion.div>
         </motion.div>

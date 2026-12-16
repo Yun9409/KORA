@@ -31,6 +31,7 @@ import type {
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { isNativeAndroidApp, KoraOnDevice, type SdVaultFileEntry } from '../utils/nativeBridge';
 import { validateSdApiBodyTemplate } from '../utils/imageBackends';
+import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
 import {
   autoPairFamilyEncodersAndVae,
   createSdModelConfig,
@@ -75,6 +76,7 @@ interface SdModelPickerSheetProps {
   onSelectModel: (model: SdModelConfig) => void;
   onOpenModelConfig: (model: SdModelConfig) => void;
   onAddModel: (model: SdModelConfig) => void;
+  onOpenModelHub?: (ctx: ModelHubLaunchContext) => void;
   onClose: () => void;
 }
 
@@ -99,6 +101,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   onSelectModel,
   onOpenModelConfig,
   onAddModel,
+  onOpenModelHub,
   onClose,
 }) => {
   useOverlayBackHandler(open, onClose);
@@ -543,6 +546,24 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenModelHub && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenModelHub({
+                    tab: 'civitai',
+                    mode: 'image',
+                    civitaiType: 'Checkpoint',
+                    hfFilter: 'sd_dit',
+                  });
+                }}
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                모델 허브에서 찾기
+              </button>
+            )}
             <button
               type="button"
               onClick={handleOpenAddForm}
@@ -678,14 +699,34 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                   [+ 모델 추가]로 DiT(기본 weightType: q4_0) 또는 Checkpoint 모델을 등록하거나 서버 목록을 새로고침하세요.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleOpenAddForm}
-                className="kora-btn-primary h-9 px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                모델 추가하기
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleOpenAddForm}
+                  className="kora-btn-primary h-9 px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  모델 추가하기
+                </button>
+                {onOpenModelHub && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenModelHub({
+                        tab: 'civitai',
+                        mode: 'image',
+                        civitaiType: 'Checkpoint',
+                        hfFilter: 'sd_dit',
+                      });
+                    }}
+                    className="kora-btn-glass h-9 px-4 rounded-xl text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    모델 허브에서 찾기 / 다운로드
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-3">
@@ -860,6 +901,34 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
 
             {/* Scrollable Body per Selected Tab */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5">
+              {onOpenModelHub && addKind !== 'api' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddForm(false);
+                    onClose();
+                    if (addKind === 'dit') {
+                      onOpenModelHub({
+                        tab: 'huggingface',
+                        mode: 'image',
+                        hfFilter: 'sd_dit',
+                        civitaiType: 'Checkpoint',
+                      });
+                    } else {
+                      onOpenModelHub({
+                        tab: 'civitai',
+                        mode: 'image',
+                        civitaiType: 'Checkpoint',
+                        hfFilter: 'sd_dit',
+                      });
+                    }
+                  }}
+                  className="w-full min-h-[40px] px-3.5 rounded-2xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 hover:bg-[#3B9EFF]/20 text-xs font-bold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>모델 허브에서 찾기 / 다운로드 (HuggingFace · Civitai 자동 등록)</span>
+                </button>
+              )}
               {/* Architecture selector per tab */}
               {addKind === 'dit' && (
                 <div className="rounded-2xl bg-violet-500/[0.07] border border-violet-500/20 p-3 space-y-2">

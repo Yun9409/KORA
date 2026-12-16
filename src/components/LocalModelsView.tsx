@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   Check,
   Cpu,
+  Download,
   FolderOpen,
   HardDrive,
   MessageSquare,
@@ -34,6 +35,7 @@ import {
 import { isExcludedImageModelPath } from '../utils/sdStudioHelpers';
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { ModelHubPanel } from './ModelHubPanel';
+import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
 
 interface LocalModelsViewProps {
   models: LocalModel[];
@@ -44,6 +46,7 @@ interface LocalModelsViewProps {
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenChat: () => void;
   onOpenImageStudio: () => void;
+  onOpenModelHub?: (ctx: ModelHubLaunchContext) => void;
   embedded?: boolean;
 }
 
@@ -147,6 +150,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   onUpdateSettings,
   onOpenChat,
   onOpenImageStudio,
+  onOpenModelHub,
   embedded = false,
 }) => {
   const isNative = isNativeAndroidApp();
@@ -635,6 +639,23 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <FolderOpen className="w-4 h-4 text-[var(--kora-accent-text)] shrink-0" />
               {picking ? '선택 중...' : 'LLM 파일 직접 선택'}
             </button>
+
+            {onOpenModelHub && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenModelHub({
+                    tab: 'huggingface',
+                    mode: 'llm',
+                    hfFilter: 'gguf',
+                  })
+                }
+                className="col-span-2 sm:col-span-1 kora-btn-tonal w-full sm:w-auto min-h-[44px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                모델 허브에서 찾기 / 다운로드
+              </button>
+            )}
 
             {isNative && engineStatus && !engineStatus.hasAllFilesAccess && (
               <button

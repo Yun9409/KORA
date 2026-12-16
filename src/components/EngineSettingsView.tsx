@@ -76,6 +76,7 @@ import {
 import {
   buildComfyWorkflowTemplate,
   parseComfyWorkflowJson,
+  type ModelHubLaunchContext,
 } from '../utils/modelHubAndComfy';
 import {
   isNativeAndroidApp,
@@ -142,6 +143,7 @@ import { PromptTagAutocompleteDropdown, useTagInputFocus } from './TagAutocomple
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { SdModelPickerSheet } from './SdModelPickerSheet';
 import { SdModelConfigModal } from './SdModelConfigModal';
+import { ModelHubTokenCard } from './ModelHubTokenCard';
 
 export type SettingsSectionTab =
   | 'general'
@@ -170,6 +172,8 @@ interface EngineSettingsViewProps {
   onOpenChat: () => void;
   onOpenImageStudio: () => void;
   onOpenSdStudio?: () => void;
+  onOpenModelHub?: (ctx: ModelHubLaunchContext) => void;
+  focusHubTokens?: boolean;
   wallpaperDataUrl?: string;
   wallpaperDim?: number;
   onChangeWallpaper?: (dataUrl: string, dim?: number) => void;
@@ -246,6 +250,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   onOpenChat,
   onOpenImageStudio,
   onOpenSdStudio,
+  onOpenModelHub,
+  focusHubTokens = false,
   wallpaperDataUrl = '',
   wallpaperDim = 45,
   onChangeWallpaper,
@@ -308,6 +314,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
   const [openBlocks, setOpenBlocks] = useState({
     localModels: true,
+    hubTokens: true,
     auxRouting: true,
     api: true,
     imageApi: true,
@@ -559,9 +566,20 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     };
   }, [isNative]);
 
+  const hubTokensRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!focusHubTokens) return;
+    setActiveSection('ai_engine');
+    setOpenBlocks((prev) => ({ ...prev, hubTokens: true }));
+    const timer = window.setTimeout(() => {
+      hubTokensRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [focusHubTokens]);
+
   const sectionBlockKeys: Record<SettingsSectionTab, Array<keyof typeof openBlocks>> = {
     general: ['systemPrefs', 'chatDisplay', 'personas', 'chatColors', 'updates'],
-    ai_engine: ['localModels', 'api', 'auxRouting', 'loader', 'template', 'samplingBasic', 'samplingAdv', 'streamDiag'],
+    ai_engine: ['localModels', 'hubTokens', 'api', 'auxRouting', 'loader', 'template', 'samplingBasic', 'samplingAdv', 'streamDiag'],
     image: ['imageApi'],
     memory_rag: ['ltmSettings', 'ragSettings'],
     data_backup: ['backup'],
@@ -654,13 +672,21 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       })
       .catch(() => {});
     if (isNativeAndroidApp()) {
-      KoraOnDevice.listSdVaultFiles()
-        .then((res) => {
-          if (active && res) {
-            setSdVaultFiles(Array.isArray(res.files) ? res.files : []);
-          }
-        })
-        .catch(() => {});
+      const refreshSdVault = () => {
+        KoraOnDevice.listSdVaultFiles()
+          .then((res) => {
+            if (active && res) {
+              setSdVaultFiles(Array.isArray(res.files) ? res.files : []);
+            }
+          })
+          .catch(() => {});
+      };
+      refreshSdVault();
+      window.addEventListener('kora:sd-vault-updated', refreshSdVault);
+      return () => {
+        active = false;
+        window.removeEventListener('kora:sd-vault-updated', refreshSdVault);
+      };
     }
     return () => {
       active = false;
@@ -1332,9 +1358,52 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 onUpdateSettings={onUpdateSettings}
                 onOpenChat={onOpenChat}
                 onOpenImageStudio={onOpenImageStudio}
+                onOpenModelHub={onOpenModelHub}
               />
             </div>
           </CollapsibleBlock>
+        )}
+
+        {/* INFERENCE TAB — Dedicated Model Hub Auth Tokens Card (HuggingFace & Civitai) */}
+        {activeSection === 'ai_engine' && (
+          <div ref={hubTokensRef}>
+            <CollapsibleBlock
+              title="모델 허브 인증 토큰"
+              subtitle={
+                settings.hfToken?.trim() && settings.civitaiToken?.trim()
+                  ? 'HuggingFace · Civitai 등록됨'
+                  : settings.hfToken?.trim()
+                    ? 'HuggingFace 등록됨 · Civitai 미등록'
+                    : settings.civitaiToken?.trim()
+                      ? 'Civitai 등록됨 · HuggingFace 미등록'
+                      : 'HuggingFace Access Token · Civitai API Key'
+              }
+              open={openBlocks.hubTokens}
+              onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, hubTokens: v }))}
+              headerRight={
+                onOpenModelHub ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenModelHub({ tab: 'huggingface' });
+                    }}
+                    className="kora-btn-glass min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Download className="w-3 h-3" />
+                    모델 허브 열기
+                  </button>
+                ) : undefined
+              }
+            >
+              <div className="pt-2">
+                <ModelHubTokenCard
+                  settings={settings}
+                  onUpdateSettings={onUpdateSettings}
+                />
+              </div>
+            </CollapsibleBlock>
+          </div>
         )}
 
         {/* INFERENCE TAB — Task-Specific Auxiliary Model Routing & RAM Guard */}
@@ -3336,21 +3405,40 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <div className="space-y-3 pt-1">
                   {/* Active Model Tile Picker Card */}
                   <div className="rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-slate-900/[0.03] dark:bg-white/[0.03] p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                         활성 모델
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSdPickerAdd(true);
-                          setSdPickerOpen(true);
-                        }}
-                        className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1"
-                      >
-                        <Plus className="w-3 h-3" />
-                        모델 추가
-                      </button>
+                      <div className="flex items-center gap-2.5">
+                        {onOpenModelHub && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenModelHub({
+                                tab: 'civitai',
+                                mode: 'image',
+                                civitaiType: 'Checkpoint',
+                                hfFilter: 'sd_dit',
+                              })
+                            }
+                            className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline flex items-center gap-1"
+                          >
+                            <Download className="w-3 h-3" />
+                            모델 허브에서 찾기 / 다운로드
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSdPickerAdd(true);
+                            setSdPickerOpen(true);
+                          }}
+                          className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1"
+                        >
+                          <Plus className="w-3 h-3" />
+                          모델 추가
+                        </button>
+                      </div>
                     </div>
                     <div className="flex items-center gap-2.5">
                       {activeSdModelPoster ? (
@@ -3468,14 +3556,33 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           </span>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setSdLoraOpen((v) => !v)}
-                        className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0"
-                      >
-                        <Plus className="w-3 h-3 text-[#3B9EFF]" />
-                        LoRA 추가
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onOpenModelHub && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenModelHub({
+                                tab: 'civitai',
+                                mode: 'lora',
+                                civitaiType: 'LORA',
+                                hfFilter: 'sd_dit',
+                              })
+                            }
+                            className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center gap-1"
+                          >
+                            <Download className="w-3 h-3" />
+                            허브에서 찾기
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSdLoraOpen((v) => !v)}
+                          className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0"
+                        >
+                          <Plus className="w-3 h-3 text-[#3B9EFF]" />
+                          LoRA 추가
+                        </button>
+                      </div>
                     </div>
                     {sdLoraOpen && (
                       <div className="space-y-1.5 pt-0.5">
@@ -3599,6 +3706,23 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             추가
                           </button>
                         </div>
+                        {onOpenModelHub && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenModelHub({
+                                tab: 'civitai',
+                                mode: 'lora',
+                                civitaiType: 'LORA',
+                                hfFilter: 'sd_dit',
+                              })
+                            }
+                            className="w-full h-8 px-3 rounded-xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center justify-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            모델 허브에서 LoRA 찾기 / 다운로드
+                          </button>
+                        )}
                       </div>
                     )}
                     {(settings.activeLoras || []).length > 0 && (
@@ -4613,20 +4737,34 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Hugging Face LLM Download Token */}
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Hugging Face 토큰 (비공개/게이트 LLM 다운로드용 · 선택)
-              </label>
-              <input
-                type={showImageTokens ? 'text' : 'password'}
-                value={settings.hfToken}
-                onChange={(e) => onUpdateSettings({ hfToken: e.target.value })}
-                onInput={(e) => onUpdateSettings({ hfToken: e.currentTarget.value })}
-                placeholder="hf_..."
-                autoComplete="off"
-                spellCheck={false}
-                className={numInputClass}
+            {/* Model Hub Auth Tokens (HuggingFace & Civitai — shared with AI Engine & Model Hub) */}
+            <div className="p-3.5 rounded-xl bg-slate-900/[0.03] dark:bg-white/[0.03] border border-slate-200/75 dark:border-white/[0.08] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-900 dark:text-white">
+                  모델 허브 인증 토큰 (HuggingFace · Civitai)
+                </label>
+                {onOpenModelHub && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenModelHub({
+                        tab: 'civitai',
+                        mode: 'image',
+                        civitaiType: 'Checkpoint',
+                        hfFilter: 'sd_dit',
+                      })
+                    }
+                    className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline flex items-center gap-1"
+                  >
+                    <Download className="w-3 h-3" />
+                    모델 허브 열기
+                  </button>
+                )}
+              </div>
+              <ModelHubTokenCard
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+                compact
               />
             </div>
 
@@ -6799,6 +6937,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             setSdPickerOpen(false);
             setSdPickerAdd(false);
           }}
+          onOpenModelHub={onOpenModelHub}
         />
         <SdModelConfigModal
           open={Boolean(sdEditingModel)}

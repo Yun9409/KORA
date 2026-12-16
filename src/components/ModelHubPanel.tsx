@@ -1,47 +1,72 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Download,
+  ExternalLink,
+  EyeOff,
   FolderSearch,
+  Image as ImageIcon,
   KeyRound,
+  Lock,
   RefreshCw,
   Search,
+  Sparkles,
   Square,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { EngineSettings, LocalModel } from '../types/studio';
+import { useOverlayBackHandler } from '../utils/backNavigation';
 import {
   CURATED_ONDEVICE_PACKAGES,
   fetchHuggingFaceRepoFiles,
+  formatHubBytesLabel,
+  isGatedAccessErrorMessage,
+  searchCivitaiModels,
   searchHuggingFaceModels,
+  type CivitaiBaseModelFilter,
+  type CivitaiModelSearchItem,
+  type CivitaiModelTypeFilter,
   type HubDownloadItem,
   type HuggingFaceRepoFile,
   type HuggingFaceRepoSearchItem,
   type HuggingFaceSearchFilter,
+  type ModelHubLaunchContext,
 } from '../utils/modelHubAndComfy';
 import {
-  isNativeAndroidApp,
-  KoraOnDevice,
-  type NativeDownloadStatus,
-} from '../utils/nativeBridge';
+  cancelActiveHubDownload,
+  clearHubDownloadFeedback,
+  clearQueuedHubDownloads,
+  enqueueOrStartHubDownload,
+  reconcileHubDownloadsNow,
+  removeQueuedHubDownload,
+  useHubDownloadManager,
+} from '../utils/modelHubDownloader';
+import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
 import { isMmprojModelFile } from '../utils/onDeviceLifecycle';
+import {
+  isExcludedImageModelPath,
+  resolveSdStudioSettings,
+  stripModelFileExtension,
+} from '../utils/sdStudioHelpers';
+import { ModelHubTokenCard } from './ModelHubTokenCard';
 
-interface ModelHubPanelProps {
+export interface ModelHubPanelProps {
   settings: EngineSettings;
   models: LocalModel[];
   onAddModel: (model: LocalModel) => void;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenSettingsApp?: () => void;
+  onOpenTokenSettingsInApp?: () => void;
+  initialContext?: ModelHubLaunchContext | null;
+  fullScreen?: boolean;
 }
 
-type HubSubTab = 'curated' | 'huggingface';
-
-const processedCompletedDownloadKeys = new Set<string>();
-
-function buildCompletedDownloadKey(st: NativeDownloadStatus): string {
-  return `${st.downloadId || ''}|${(st.targetPath || st.fileName || '').trim().toLowerCase()}`;
-}
+type PrimaryHubTab = 'huggingface' | 'civitai';
 
 export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   settings,
@@ -49,62 +74,266 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   onAddModel,
   onUpdateSettings,
   onOpenSettingsApp,
+  onOpenTokenSettingsInApp,
+  initialContext,
+  fullScreen = false,
 }) => {
   const isNative = isNativeAndroidApp();
-  const [subTab, setSubTab] = useState<HubSubTab>('curated');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [hfFilter, setHfFilter] = useState<HuggingFaceSearchFilter>('all');
-  const [hfTokenDraft, setHfTokenDraft] = useState(settings.hfToken || '');
-  const [searching, setSearching] = useState(false);
-  const [scanningLocal, setScanningLocal] = useState(false);
+  const dlSnap = useHubDownloadManager();
+
+  const [primaryTab, setPrimaryTab] = useState<PrimaryHubTab>(
+    initialContext?.tab || 'huggingface'
+  );
+  const [tokenModalOpen, setTokenModalOpen] = useState(false);
+  const [queueDrawerOpen, setQueueDrawerOpen] = useState(false);
+  const [showCurated, setShowCurated] = useState(!fullScreen);
+
+  useOverlayBackHandler(tokenModalOpen, () => setTokenModalOpen(false));
+  useOverlayBackHandler(queueDrawerOpen, () => setQueueDrawerOpen(false));
+
+  // HuggingFace state
+  const [hfQuery, setHfQuery] = useState(
+    initialContext?.tab === 'huggingface' ? initialContext.query || '' : ''
+  );
+  const [hfFilter, setHfFilter] = useState<HuggingFaceSearchFilter>(
+    initialContext?.hfFilter || 'all'
+  );
+  const [hfSearching, setHfSearching] = useState(false);
   const [hfRepos, setHfRepos] = useState<HuggingFaceRepoSearchItem[]>([]);
   const [expandedRepo, setExpandedRepo] = useState<string | null>(null);
-  const [hfFilesByRepo, setHfFilesByRepo] = useState<Record<string, HuggingFaceRepoFile[]>>({});
+  const [hfFilesByRepo, setHfFilesByRepo] = useState<Record<string, HuggingFaceRepoFile[]>>(
+    {}
+  );
   const [loadingRepoFiles, setLoadingRepoFiles] = useState<string | null>(null);
+
+  // Civitai state
+  const [civitaiQuery, setCivitaiQuery] = useState(
+    initialContext?.tab === 'civitai' ? initialContext.query || '' : ''
+  );
+  const [civitaiType, setCivitaiType] = useState<CivitaiModelTypeFilter>(
+    initialContext?.civitaiType || 'Checkpoint'
+  );
+  const [civitaiBase, setCivitaiBase] = useState<CivitaiBaseModelFilter>(
+    initialContext?.civitaiBase || 'all'
+  );
+  const [civitaiNsfw, setCivitaiNsfw] = useState(false);
+  const [civitaiSearching, setCivitaiSearching] = useState(false);
+  const [civitaiItems, setCivitaiItems] = useState<CivitaiModelSearchItem[]>([]);
+  const [selectedVersionByModel, setSelectedVersionByModel] = useState<
+    Record<number, number>
+  >({});
+
+  // Local feedback & folder scan state
+  const [scanningLocal, setScanningLocal] = useState(false);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<{
+    message: string;
+    isGated: boolean;
+  } | null>(null);
   const webFileInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    setHfTokenDraft(settings.hfToken || '');
-  }, [settings.hfToken]);
-
-  const [dlStatus, setDlStatus] = useState<NativeDownloadStatus | null>(null);
-  const [activeDlItem, setActiveDlItem] = useState<HubDownloadItem | null>(null);
-  const [hubNotice, setHubNotice] = useState<string | null>(null);
-  const [hubError, setHubError] = useState<string | null>(null);
-
-  const dlPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pollInFlightRef = useRef(false);
-  const mountedRef = useRef(true);
   const modelsRef = useRef(models);
   modelsRef.current = models;
 
-  const registerDownloadedFile = (
-    item: HubDownloadItem,
-    filePath: string,
-    sizeBytes: number,
-    options?: { skipExistingMmprojOverride?: boolean }
-  ) => {
-    const normalizedPath = (filePath || '').trim().toLowerCase();
-    const lower = item.fileName.toLowerCase();
-    const existing = modelsRef.current.find((m) => {
-      const mPath = (m.filePath || '').trim().toLowerCase();
-      if (normalizedPath && mPath) {
-        return mPath === normalizedPath;
+  const sdStudio = useMemo(
+    () => resolveSdStudioSettings(settings.sdStudio),
+    [settings.sdStudio]
+  );
+
+  // Reconcile any background-completed native download whenever Model Hub mounts
+  useEffect(() => {
+    void reconcileHubDownloadsNow();
+  }, []);
+
+  const runHuggingFaceSearch = useCallback(
+    async (overrideFilter?: HuggingFaceSearchFilter, overrideQuery?: string) => {
+      const activeFilter = overrideFilter ?? hfFilter;
+      const activeQuery = overrideQuery ?? hfQuery;
+      setHfSearching(true);
+      setLocalError(null);
+      setLocalNotice(null);
+      try {
+        // Strictly send ONLY hfToken to HuggingFace
+        const effectiveToken = (settings.hfToken || '').trim();
+        const res = await searchHuggingFaceModels(
+          activeQuery,
+          effectiveToken,
+          20,
+          activeFilter
+        );
+        setHfRepos(res);
+        setExpandedRepo(null);
+        if (res.length === 0) {
+          setLocalNotice(
+            '일치하는 HuggingFace 모델이 없습니다. 다른 키워드(예: qwen3, gemma, flux, illustrious, litert)나 포맷 필터를 선택해 보세요.'
+          );
+        }
+      } catch (err) {
+        const gated = isGatedAccessErrorMessage(err);
+        setLocalError({
+          message: gated
+            ? '접근 토큰이 필요한 모델입니다. 설정에서 토큰을 입력하거나 라이선스 동의를 확인해 주세요.'
+            : err instanceof Error
+              ? err.message
+              : 'HuggingFace 검색 실패',
+          isGated: gated,
+        });
+      } finally {
+        setHfSearching(false);
       }
-      return m.fileName.trim().toLowerCase() === lower;
-    });
-    if (existing) {
-      if (isMmprojModelFile(item.fileName) && !options?.skipExistingMmprojOverride) {
-        onUpdateSettings({ llamaMmprojModelId: existing.id });
+    },
+    [hfFilter, hfQuery, settings.hfToken]
+  );
+
+  const runCivitaiSearch = useCallback(
+    async (overrides?: {
+      type?: CivitaiModelTypeFilter;
+      baseModel?: CivitaiBaseModelFilter;
+      nsfw?: boolean;
+      query?: string;
+    }) => {
+      const nextType = overrides?.type ?? civitaiType;
+      const nextBase = overrides?.baseModel ?? civitaiBase;
+      const nextNsfw = overrides?.nsfw ?? civitaiNsfw;
+      const nextQuery = overrides?.query ?? civitaiQuery;
+      setCivitaiSearching(true);
+      setLocalError(null);
+      setLocalNotice(null);
+      try {
+        // Strictly send ONLY civitaiToken to Civitai
+        const effectiveKey = (settings.civitaiToken || '').trim();
+        const res = await searchCivitaiModels({
+          query: nextQuery,
+          type: nextType,
+          baseModel: nextBase,
+          nsfw: nextNsfw,
+          civitaiToken: effectiveKey,
+          limit: 20,
+        });
+        setCivitaiItems(res);
+        if (res.length === 0) {
+          setLocalNotice(
+            '조건에 일치하는 Civitai 모델이 없습니다. 타입·베이스 모델 필터를 변경해 보세요.'
+          );
+        }
+      } catch (err) {
+        const gated = isGatedAccessErrorMessage(err);
+        setLocalError({
+          message: gated
+            ? '접근 토큰이 필요한 모델입니다. 설정에서 토큰을 입력하거나 라이선스 동의를 확인해 주세요.'
+            : err instanceof Error
+              ? err.message
+              : 'Civitai 모델 조회 실패',
+          isGated: gated,
+        });
+      } finally {
+        setCivitaiSearching(false);
+      }
+    },
+    [civitaiBase, civitaiNsfw, civitaiQuery, civitaiType, settings.civitaiToken]
+  );
+
+  // Sync launch context whenever entering from SD Studio / LoRA / Local LLM / Home
+  const appliedNonceRef = useRef<number | string>('');
+  useEffect(() => {
+    if (!initialContext) {
+      if (fullScreen && appliedNonceRef.current === '') {
+        appliedNonceRef.current = 'init';
+        void runHuggingFaceSearch('all', '');
       }
       return;
     }
+    const ctxKey = `${initialContext.nonce || 0}|${initialContext.tab}|${initialContext.hfFilter || ''}|${initialContext.civitaiType || ''}|${initialContext.civitaiBase || ''}|${initialContext.query || ''}`;
+    if (appliedNonceRef.current === ctxKey) return;
+    appliedNonceRef.current = ctxKey;
 
-    const newId = `hub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const nextTab = initialContext.tab || 'huggingface';
+    setPrimaryTab(nextTab);
+    if (initialContext.hfFilter) setHfFilter(initialContext.hfFilter);
+    if (initialContext.civitaiType) setCivitaiType(initialContext.civitaiType);
+    if (initialContext.civitaiBase) setCivitaiBase(initialContext.civitaiBase);
+
+    if (nextTab === 'civitai') {
+      const q = initialContext.query ?? '';
+      setCivitaiQuery(q);
+      void runCivitaiSearch({
+        type: initialContext.civitaiType || 'Checkpoint',
+        baseModel: initialContext.civitaiBase || 'all',
+        query: q,
+      });
+    } else {
+      const q = initialContext.query ?? '';
+      const f = initialContext.hfFilter || 'all';
+      setHfQuery(q);
+      void runHuggingFaceSearch(f, q);
+    }
+  }, [initialContext, fullScreen, runCivitaiSearch, runHuggingFaceSearch]);
+
+  const handleSwitchPrimaryTab = (tab: PrimaryHubTab) => {
+    setPrimaryTab(tab);
+    setLocalError(null);
+    setLocalNotice(null);
+    if (tab === 'civitai' && civitaiItems.length === 0 && !civitaiSearching) {
+      void runCivitaiSearch();
+    } else if (tab === 'huggingface' && hfRepos.length === 0 && !hfSearching) {
+      void runHuggingFaceSearch();
+    }
+  };
+
+  const handleExpandHfRepo = async (repo: HuggingFaceRepoSearchItem) => {
+    if (expandedRepo === repo.repoId) {
+      setExpandedRepo(null);
+      return;
+    }
+    setExpandedRepo(repo.repoId);
+    const cacheKey = `${repo.repoId}::${hfFilter}`;
+    if (hfFilesByRepo[cacheKey]) return;
+    setLoadingRepoFiles(repo.repoId);
+    setLocalError(null);
+    try {
+      const effectiveToken = (settings.hfToken || '').trim();
+      const files = await fetchHuggingFaceRepoFiles(
+        repo.repoId,
+        effectiveToken,
+        hfFilter,
+        repo.tags
+      );
+      setHfFilesByRepo((prev) => ({ ...prev, [cacheKey]: files }));
+    } catch (err) {
+      const gated = isGatedAccessErrorMessage(err);
+      setLocalError({
+        message: gated
+          ? '접근 토큰이 필요한 모델입니다. 설정에서 토큰을 입력하거나 라이선스 동의를 확인해 주세요.'
+          : err instanceof Error
+            ? err.message
+            : '저장소 파일 목록 조회 실패',
+        isGated: gated,
+      });
+    } finally {
+      setLoadingRepoFiles(null);
+    }
+  };
+
+  const registerLocalLlmDirect = (
+    fileName: string,
+    filePath: string,
+    sizeBytes: number
+  ): boolean => {
+    if (isExcludedImageModelPath(filePath)) return false;
+    const normalizedPath = (filePath || '').trim().toLowerCase();
+    const lower = fileName.toLowerCase();
+    if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) return false;
+
+    const existing = modelsRef.current.find((m) => {
+      const mPath = (m.filePath || '').trim().toLowerCase();
+      if (normalizedPath && mPath) return mPath === normalizedPath;
+      return m.fileName.trim().toLowerCase() === lower;
+    });
+    if (existing) return false;
+
     const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
     const isTflite = lower.endsWith('.tflite');
     const isOnnx = lower.endsWith('.onnx');
-    const isMmproj = isMmprojModelFile(item.fileName);
+    const isMmproj = isMmprojModelFile(fileName);
     const format: LocalModel['format'] = isLiteRt
       ? 'LITERT'
       : isTflite
@@ -114,11 +343,12 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           : 'GGUF';
     const category: LocalModel['category'] =
       isMmproj || isTflite || isOnnx || lower.includes('embedding') ? 'encoder' : 'llm';
+    const newId = `hub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     const newModel: LocalModel = {
       id: newId,
-      name: item.fileName.replace(/\.(gguf|litertlm|task|tflite|onnx)$/i, ''),
-      fileName: item.fileName,
+      name: fileName.replace(/\.(gguf|litertlm|task|tflite|onnx)$/i, ''),
+      fileName,
       filePath,
       category,
       format,
@@ -137,22 +367,22 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                 : isLiteRt || isTflite || isOnnx
                   ? 'INT4'
                   : 'Q4_K_M',
-      sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024)) || item.sizeMB || 100),
+      sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024))),
       addedAt: new Date().toISOString().slice(0, 10),
-      source: 'huggingface',
+      source: 'local',
     };
     onAddModel(newModel);
-
-    if (isMmproj) {
+    if (isMmproj && !settings.llamaMmprojModelId) {
       onUpdateSettings({ llamaMmprojModelId: newId });
     }
+    return true;
   };
 
   const handleScanKoraModelsFolder = async () => {
-    setHubError(null);
-    setHubNotice(null);
+    setLocalError(null);
+    setLocalNotice(null);
     if (!isNative) {
-      setHubNotice('공용 폴더(Download/KoraModels/) 자동 스캔은 Android APK에서 동작합니다.');
+      setLocalNotice('공용 폴더(Download/KoraModels/) 자동 스캔은 Android APK에서 동작합니다.');
       return;
     }
     setScanningLocal(true);
@@ -161,45 +391,32 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       let found = 0;
       let added = 0;
       for (const f of res.files || []) {
+        if (isExcludedImageModelPath(f.path)) continue;
         const lower = (f.name || '').toLowerCase();
         if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) continue;
         found++;
-        const beforeCount = modelsRef.current.length;
-        registerDownloadedFile(
-          {
-            id: `scan-${f.name}`,
-            name: f.name,
-            subtitle: f.folder || 'Download/KoraModels',
-            source: 'huggingface',
-            category: f.category === 'encoder' ? 'encoder' : 'llm',
-            subdir: 'KoraModels',
-            fileName: f.name,
-            downloadUrl: '',
-            sizeLabel: '',
-            baseArch: 'LLM',
-          },
-          f.path,
-          f.sizeBytes
-        );
-        if (modelsRef.current.length >= beforeCount) {
+        if (registerLocalLlmDirect(f.name, f.path, f.sizeBytes)) {
           added++;
         }
       }
-      setHubNotice(
+      setLocalNotice(
         found === 0
-          ? 'Download/KoraModels/ 및 공용 폴더에서 모델(.task, .tflite, .litertlm, .gguf, .onnx)을 찾지 못했습니다.'
-          : `공용 폴더 스캔 완료: 모델 파일 ${found}개 확인 (${added}개 등록 시도).`
+          ? 'Download/KoraModels/ 및 공용 폴더에서 LLM 파일(.gguf, .litertlm, .task)을 찾지 못했습니다.'
+          : `공용 폴더 스캔 완료: 모델 ${found}개 확인 (신규 ${added}개 등록).`
       );
     } catch (err) {
-      setHubError(err instanceof Error ? err.message : 'Download/KoraModels/ 스캔 실패');
+      setLocalError({
+        message: err instanceof Error ? err.message : 'Download/KoraModels/ 스캔 실패',
+        isGated: false,
+      });
     } finally {
       setScanningLocal(false);
     }
   };
 
   const handlePickLocalModelFile = async () => {
-    setHubError(null);
-    setHubNotice(null);
+    setLocalError(null);
+    setLocalNotice(null);
     if (!isNative) {
       webFileInputRef.current?.click();
       return;
@@ -208,30 +425,27 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       const picked = await KoraOnDevice.pickModelFile();
       if (!picked?.name) return;
       const lower = picked.name.toLowerCase();
-      if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) {
-        setHubError('지원 형식(.task, .tflite, .litertlm, .gguf, .onnx) 파일만 가져올 수 있습니다.');
+      if (
+        isExcludedImageModelPath(picked.path) ||
+        !/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)
+      ) {
+        setLocalError({
+          message: '로컬 LLM 가져오기는 .gguf, .litertlm, .task, .tflite, .onnx 파일만 지원합니다.',
+          isGated: false,
+        });
         return;
       }
-      registerDownloadedFile(
-        {
-          id: `pick-${Date.now()}`,
-          name: picked.name,
-          subtitle: '로컬 파일 직접 가져오기',
-          source: 'huggingface',
-          category: lower.endsWith('.tflite') || lower.endsWith('.onnx') ? 'encoder' : 'llm',
-          subdir: 'KoraModels',
-          fileName: picked.name,
-          downloadUrl: '',
-          sizeLabel: '',
-          baseArch: 'LLM',
-        },
-        picked.path,
-        picked.sizeBytes
+      const added = registerLocalLlmDirect(picked.name, picked.path, picked.sizeBytes);
+      setLocalNotice(
+        added
+          ? `로컬 모델 등록 완료: ${picked.name}`
+          : `${picked.name} 파일은 이미 등록되어 있습니다.`
       );
-      setHubNotice(`로컬 모델 직접 등록 완료: ${picked.name}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '로컬 파일 가져오기 실패';
-      if (!msg.includes('취소')) setHubError(msg);
+      if (!msg.includes('취소')) {
+        setLocalError({ message: msg, isGated: false });
+      }
     }
   };
 
@@ -241,286 +455,233 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     if (!file) return;
     const lower = file.name.toLowerCase();
     if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) {
-      setHubError('지원 형식(.task, .tflite, .litertlm, .gguf, .onnx) 파일만 가져올 수 있습니다.');
-      return;
-    }
-    registerDownloadedFile(
-      {
-        id: `web-pick-${Date.now()}`,
-        name: file.name,
-        subtitle: '로컬 파일 가져오기',
-        source: 'huggingface',
-        category: lower.endsWith('.tflite') || lower.endsWith('.onnx') ? 'encoder' : 'llm',
-        subdir: 'KoraModels',
-        fileName: file.name,
-        downloadUrl: '',
-        sizeLabel: '',
-        baseArch: 'LLM',
-      },
-      `Download/KoraModels/${file.name}`,
-      file.size
-    );
-    setHubNotice(`모델 파일 등록 완료: ${file.name}`);
-  };
-
-  const stopDownloadPoll = () => {
-    if (dlPollRef.current) {
-      clearInterval(dlPollRef.current);
-      dlPollRef.current = null;
-    }
-    pollInFlightRef.current = false;
-  };
-
-  const startDownloadPoll = (item: HubDownloadItem) => {
-    stopDownloadPoll();
-    dlPollRef.current = setInterval(async () => {
-      if (!mountedRef.current || pollInFlightRef.current) return;
-      pollInFlightRef.current = true;
-      try {
-        const st = await KoraOnDevice.getDownloadStatus();
-        if (!mountedRef.current) return;
-        setDlStatus(st);
-        if (!st.active) {
-          stopDownloadPoll();
-          if (st.status === 'completed') {
-            processedCompletedDownloadKeys.add(buildCompletedDownloadKey(st));
-            registerDownloadedFile(item, st.targetPath, st.totalBytes || st.downloadedBytes);
-            setHubNotice(`다운로드 및 자동 등록 완료: ${st.fileName} (${st.targetPath})`);
-            setActiveDlItem(null);
-          } else if (st.status === 'error') {
-            setHubError(st.error || '다운로드 중 오류가 발생했습니다.');
-            setActiveDlItem(null);
-          } else if (st.status === 'cancelled') {
-            setHubNotice('다운로드가 취소되었습니다.');
-            setActiveDlItem(null);
-          }
-        }
-      } catch {
-        // Ignore polling hiccup
-      } finally {
-        pollInFlightRef.current = false;
-      }
-    }, 650);
-  };
-
-  useEffect(() => {
-    mountedRef.current = true;
-    if (isNative) {
-      void KoraOnDevice.getDownloadStatus()
-        .then((st) => {
-          if (!mountedRef.current) return;
-          setDlStatus(st);
-          if (st.fileName && (st.active || st.status === 'completed')) {
-            const lower = st.fileName.toLowerCase();
-            const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
-            const isMmproj = isMmprojModelFile(st.fileName);
-            const resumedItem: HubDownloadItem = {
-              id: `resumed-${st.fileName}`,
-              name: st.fileName,
-              subtitle: st.active ? '진행 중인 다운로드' : '완료된 다운로드',
-              source: 'huggingface',
-              category: isMmproj ? 'encoder' : 'llm',
-              subdir: isMmproj ? 'encoders' : 'llm',
-              fileName: st.fileName,
-              downloadUrl: '',
-              sizeLabel: '',
-              sizeMB: st.totalBytes > 0 ? Math.max(1, Math.round(st.totalBytes / (1024 * 1024))) : 100,
-              baseArch: 'LLM',
-              autoSlot: isMmproj ? 'mmproj' : 'llm',
-            };
-            void isLiteRt;
-            if (st.active) {
-              setActiveDlItem(resumedItem);
-              startDownloadPoll(resumedItem);
-            } else if (st.targetPath) {
-              const dlKey = buildCompletedDownloadKey(st);
-              if (!processedCompletedDownloadKeys.has(dlKey)) {
-                processedCompletedDownloadKeys.add(dlKey);
-                registerDownloadedFile(
-                  resumedItem,
-                  st.targetPath,
-                  st.totalBytes || st.downloadedBytes,
-                  { skipExistingMmprojOverride: true }
-                );
-                setHubNotice(`다운로드 및 자동 등록 완료: ${st.fileName} (${st.targetPath})`);
-              }
-            }
-          }
-        })
-        .catch(() => undefined);
-    }
-    return () => {
-      mountedRef.current = false;
-      stopDownloadPoll();
-    };
-  }, [isNative]);
-
-  const handleStartDownload = async (item: HubDownloadItem) => {
-    setHubError(null);
-    setHubNotice(null);
-
-    if (!isNative) {
-      const a = document.createElement('a');
-      a.href = item.downloadUrl;
-      a.download = item.fileName;
-      a.rel = 'noopener noreferrer';
-      a.click();
-      setHubNotice(
-        `${item.fileName} 브라우저 다운로드를 시작했습니다 (Android APK에서는 기기 저장소에 직접 저장·자동 등록됩니다).`
-      );
-      return;
-    }
-
-    try {
-      setActiveDlItem(item);
-      await KoraOnDevice.downloadModelFile({
-        url: item.downloadUrl,
-        fileName: item.fileName,
-        subdir: item.subdir,
-        authToken: settings.hfToken || '',
+      setLocalError({
+        message: '지원 형식(.gguf, .litertlm, .task, .tflite, .onnx) 파일만 가져올 수 있습니다.',
+        isGated: false,
       });
-
-      startDownloadPoll(item);
-    } catch (err) {
-      setHubError(err instanceof Error ? err.message : '다운로드 시작 실패');
-      setActiveDlItem(null);
+      return;
     }
+    registerLocalLlmDirect(file.name, `Download/KoraModels/${file.name}`, file.size);
+    setLocalNotice(`모델 파일 등록 완료: ${file.name}`);
   };
 
-  const handleCancelDownload = async () => {
-    if (!isNative) return;
-    await KoraOnDevice.cancelDownload().catch(() => undefined);
-  };
-
-  const handleSearchHuggingFace = async (overrideFilter?: HuggingFaceSearchFilter) => {
-    const activeFilter = overrideFilter ?? hfFilter;
-    setSearching(true);
-    setHubError(null);
-    setHubNotice(null);
-    try {
-      const effectiveToken = (hfTokenDraft || settings.hfToken || '').trim();
-      const res = await searchHuggingFaceModels(searchQuery, effectiveToken, 16, activeFilter);
-      setHfRepos(res);
-      setExpandedRepo(null);
-      setHfFilesByRepo({});
-      if (res.length === 0) {
-        setHubNotice(
-          '일치하는 모델 검색 결과가 없습니다. 다른 키워드(예: gemma, qwen3, litert-community, onnx, gguf)나 필터를 선택해 보세요.'
+  const isFileInstalled = useCallback(
+    (fileName: string, targetVault?: 'sd_vault' | 'kora_models', role?: string): boolean => {
+      const lower = fileName.toLowerCase();
+      if (targetVault === 'sd_vault') {
+        if (role === 'sd_lora') {
+          const stem = stripModelFileExtension(fileName).toLowerCase();
+          return (settings.activeLoras || []).some(
+            (l) =>
+              (l.filePath || '').toLowerCase().endsWith(lower) ||
+              l.name.toLowerCase() === stem
+          );
+        }
+        return sdStudio.models.some((m) =>
+          [m.checkpointPath, m.diffusionModelPath, m.vaePath, m.llmPath, m.t5xxlPath]
+            .filter(Boolean)
+            .some((p) => (p || '').toLowerCase().endsWith(lower))
         );
       }
-    } catch (err) {
-      setHubError(err instanceof Error ? err.message : 'Hugging Face 검색 실패');
-    } finally {
-      setSearching(false);
-    }
-  };
+      return models.some((m) => m.fileName.toLowerCase() === lower);
+    },
+    [models, sdStudio.models, settings.activeLoras]
+  );
 
-  const handleExpandHfRepo = async (repoId: string) => {
-    if (expandedRepo === repoId) {
-      setExpandedRepo(null);
-      return;
-    }
-    setExpandedRepo(repoId);
-    const cacheKey = `${repoId}::${hfFilter}`;
-    if (hfFilesByRepo[cacheKey]) return;
-    setLoadingRepoFiles(repoId);
-    try {
-      const effectiveToken = (hfTokenDraft || settings.hfToken || '').trim();
-      const files = await fetchHuggingFaceRepoFiles(repoId, effectiveToken, hfFilter);
-      setHfFilesByRepo((prev) => ({ ...prev, [cacheKey]: files }));
-    } catch (err) {
-      setHubError(err instanceof Error ? err.message : '저장소 파일 목록 조회 실패');
-    } finally {
-      setLoadingRepoFiles(null);
-    }
-  };
+  const hasHfToken = Boolean((settings.hfToken || '').trim());
+  const hasCivitaiToken = Boolean((settings.civitaiToken || '').trim());
+  const tokenBadgeLabel =
+    hasHfToken && hasCivitaiToken
+      ? 'HF·Civitai'
+      : hasHfToken
+        ? 'HF 등록됨'
+        : hasCivitaiToken
+          ? 'Civitai 등록됨'
+          : '미등록';
 
-  const handleSaveHfToken = () => {
-    onUpdateSettings({ hfToken: hfTokenDraft.trim() });
-    setHubNotice(
-      hfTokenDraft.trim()
-        ? 'Hugging Face Access Token을 저장했습니다. 게이트 모델(Gemma 등) 다운로드에 자동 적용됩니다.'
-        : 'Hugging Face Access Token을 비웠습니다.'
-    );
-  };
+  const activeDownloading = Boolean(dlSnap.nativeStatus?.active || dlSnap.activeItem);
+  const totalQueueCount = (activeDownloading ? 1 : 0) + dlSnap.queue.length;
+  const speedMBps =
+    dlSnap.nativeStatus?.speedBytesPerSec && dlSnap.nativeStatus.speedBytesPerSec > 0
+      ? (dlSnap.nativeStatus.speedBytesPerSec / (1024 * 1024)).toFixed(1)
+      : null;
 
-  return (
+  const combinedError = dlSnap.error || localError;
+  const combinedNotice = dlSnap.notice || localNotice;
+
+  const content = (
     <div className="space-y-4">
-      {/* Sub-navigation + Local KoraModels Actions */}
+      {/* Top Bar: HuggingFace | Civitai Tabs + Token Shortcut + Download Queue Badge */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl overflow-x-auto">
+        <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl">
           {(
             [
-              { id: 'curated', label: '추천 온디바이스 4종' },
-              { id: 'huggingface', label: 'Hugging Face 검색 · 다운로드' },
+              { id: 'huggingface', label: 'HuggingFace' },
+              { id: 'civitai', label: 'Civitai' },
             ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setSubTab(tab.id)}
-              className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
-                subTab === tab.id
-                  ? 'kora-glass-pill text-slate-900 dark:text-white'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+          ).map((tab) => {
+            const active = primaryTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => handleSwitchPrimaryTab(tab.id)}
+                className={`min-h-[38px] px-4 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
+                  active
+                    ? 'bg-[#3B9EFF] text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            disabled={scanningLocal}
-            onClick={() => void handleScanKoraModelsFolder()}
-            className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+            onClick={() => setTokenModalOpen(true)}
+            className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap"
           >
-            <FolderSearch className={`w-3.5 h-3.5 ${scanningLocal ? 'animate-spin' : ''}`} />
-            <span>KoraModels 스캔</span>
+            <KeyRound className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span>토큰 설정</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                hasHfToken || hasCivitaiToken
+                  ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {tokenBadgeLabel}
+            </span>
           </button>
+
           <button
             type="button"
-            onClick={() => void handlePickLocalModelFile()}
-            className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5"
+            onClick={() => setQueueDrawerOpen((v) => !v)}
+            className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              totalQueueCount > 0
+                ? 'bg-[#3B9EFF]/18 border border-[#3B9EFF]/45 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+            }`}
           >
-            <Upload className="w-3.5 h-3.5" />
-            <span>로컬 파일 가져오기</span>
+            <Download
+              className={`w-3.5 h-3.5 shrink-0 ${
+                activeDownloading ? 'animate-bounce text-[#3B9EFF]' : ''
+              }`}
+            />
+            <span>다운로드 큐</span>
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-black/10 dark:bg-white/10">
+              {totalQueueCount}
+            </span>
           </button>
-          <input
-            ref={webFileInputRef}
-            type="file"
-            accept=".task,.tflite,.litertlm,.gguf,.onnx"
-            onChange={handleWebFileImport}
-            className="hidden"
-          />
-          {onOpenSettingsApp && (
-            <button
-              type="button"
-              onClick={onOpenSettingsApp}
-              className="text-[11px] font-medium text-[#3B9EFF] hover:underline whitespace-nowrap px-1"
-            >
-              전체 설정
-            </button>
-          )}
         </div>
       </div>
 
-      <p className="text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
-        공용 저장 경로: <span className="font-mono text-slate-700 dark:text-slate-300">Download/KoraModels/</span> · 지원 확장자: <span className="font-mono">.task · .tflite · .litertlm · .gguf · .onnx</span>
-      </p>
+      {/* Expandable Download Queue Panel */}
+      {queueDrawerOpen && (
+        <div className="kora-surface rounded-2xl p-4 space-y-3 border border-[#3B9EFF]/35">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Download className="w-3.5 h-3.5 text-[#3B9EFF]" />
+              다운로드 큐 ({totalQueueCount})
+            </h3>
+            <div className="flex items-center gap-2">
+              {dlSnap.queue.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => clearQueuedHubDownloads()}
+                  className="text-[11px] font-semibold text-rose-500 hover:underline"
+                >
+                  대기열 비우기
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setQueueDrawerOpen(false)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
 
-      {/* Active Native Download Progress Banner */}
-      {dlStatus?.active && activeDlItem && (
+          {!activeDownloading && dlSnap.queue.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+              진행 중이거나 대기 중인 다운로드가 없습니다. 다운로드 중 다른 화면으로 이동해도 백그라운드에서 자동 분류·등록됩니다.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {dlSnap.activeItem && (
+                <div className="rounded-xl bg-[#3B9EFF]/10 border border-[#3B9EFF]/35 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      진행 중 · {dlSnap.activeItem.fileName}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void cancelActiveHubDownload(false)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500 text-white text-[11px] font-semibold shrink-0"
+                    >
+                      취소
+                    </button>
+                  </div>
+                  <p className="text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                    {dlSnap.nativeStatus?.percent ?? 0}%
+                    {speedMBps ? ` · ${speedMBps} MB/s` : ''} · 저장 위치:{' '}
+                    {dlSnap.activeItem.targetVault === 'sd_vault'
+                      ? `kora_vault/sd_models/${dlSnap.activeItem.sdCategory || 'checkpoints'}`
+                      : 'Download/KoraModels'}
+                  </p>
+                </div>
+              )}
+              {dlSnap.queue.map((qItem, idx) => (
+                <div
+                  key={qItem.id}
+                  className="kora-glass-tile rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      #{idx + 1} 대기 · {qItem.name}
+                    </p>
+                    <p className="text-[10.5px] font-mono text-slate-500 truncate">
+                      {qItem.fileName} ({qItem.sizeLabel})
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeQueuedHubDownload(qItem.id)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 shrink-0"
+                    aria-label="대기열에서 제거"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Active Native Download Progress Banner */}
+      {activeDownloading && (dlSnap.nativeStatus || dlSnap.activeItem) && (
         <div className="rounded-2xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 p-4 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-              다운로드 중: {dlStatus.fileName}
-            </p>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                다운로드 중: {dlSnap.nativeStatus?.fileName || dlSnap.activeItem?.fileName}
+              </p>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-300 truncate">
+                {dlSnap.activeItem?.targetVault === 'sd_vault'
+                  ? `비공개 SD 보관함 (kora_vault/sd_models/${dlSnap.activeItem.sdCategory || 'checkpoints'}) 자동 등록`
+                  : '온디바이스 LLM 폴더 (Download/KoraModels/) 자동 등록'}
+                {dlSnap.queue.length > 0 ? ` · 대기 ${dlSnap.queue.length}개` : ''}
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => void handleCancelDownload()}
+              onClick={() => void cancelActiveHubDownload(false)}
               className="min-h-[32px] px-2.5 rounded-lg bg-rose-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1 shrink-0"
             >
               <Square className="w-3 h-3" />
@@ -530,261 +691,408 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-[#1E2430] overflow-hidden">
             <div
               className="h-full bg-[#3B9EFF] transition-all"
-              style={{ width: `${Math.max(3, dlStatus.percent)}%` }}
+              style={{ width: `${Math.max(3, dlSnap.nativeStatus?.percent ?? 3)}%` }}
             />
           </div>
           <p className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-            {dlStatus.percent}% · {(dlStatus.downloadedBytes / (1024 * 1024)).toFixed(1)} MB
-            {dlStatus.totalBytes > 0
-              ? ` / ${(dlStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+            {dlSnap.nativeStatus?.percent ?? 0}% ·{' '}
+            {((dlSnap.nativeStatus?.downloadedBytes ?? 0) / (1024 * 1024)).toFixed(1)} MB
+            {dlSnap.nativeStatus && dlSnap.nativeStatus.totalBytes > 0
+              ? ` / ${(dlSnap.nativeStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB`
               : ''}
+            {speedMBps ? ` · ${speedMBps} MB/s` : ''}
           </p>
         </div>
       )}
 
-      {hubNotice && (
-        <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
-          <Check className="w-4 h-4 shrink-0" />
-          <span>{hubNotice}</span>
-        </div>
-      )}
-      {hubError && (
-        <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{hubError}</span>
+      {/* Notices & 401/403 Gated Model Guidance */}
+      {combinedNotice && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Check className="w-4 h-4 shrink-0" />
+            <span className="min-w-0 break-words">{combinedNotice}</span>
           </div>
-          <button type="button" onClick={() => setHubError(null)} className="text-rose-500 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setLocalNotice(null);
+              clearHubDownloadFeedback();
+            }}
+            className="text-emerald-600 dark:text-emerald-300 text-[11px] shrink-0"
+          >
             닫기
           </button>
         </div>
       )}
 
-      {/* TAB 1: Curated On-Device LLMs */}
-      {subTab === 'curated' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {CURATED_ONDEVICE_PACKAGES.map((item) => {
-            const installed = models.some(
-              (m) => m.fileName.toLowerCase() === item.fileName.toLowerCase()
-            );
-            return (
-              <div
-                key={item.id}
-                className="kora-surface rounded-2xl p-4 flex flex-col justify-between gap-3"
+      {combinedError && (
+        <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-700 dark:text-rose-200 space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              {combinedError.isGated ? (
+                <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-1 min-w-0">
+                <p className="font-semibold leading-relaxed">
+                  {combinedError.isGated
+                    ? '접근 토큰이 필요한 모델입니다. 설정에서 토큰을 입력하거나 라이선스 동의를 확인해 주세요.'
+                    : combinedError.message}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setLocalError(null);
+                clearHubDownloadFeedback();
+              }}
+              className="text-rose-500 shrink-0"
+            >
+              닫기
+            </button>
+          </div>
+          {combinedError.isGated && (
+            <div className="flex flex-wrap items-center gap-2 pl-6">
+              <button
+                type="button"
+                onClick={() => setTokenModalOpen(true)}
+                className="kora-btn-primary h-8 px-3.5 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1.5"
               >
-                <div className="space-y-1">
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      {item.name}
-                    </h3>
-                    <span className="text-xs font-mono tabular-nums text-[#3B9EFF] shrink-0">
-                      {item.sizeLabel}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    {item.subtitle}
-                  </p>
-                  <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
-                    {item.fileName} · {item.runtimeTag || 'On-Device'}
-                  </p>
-                </div>
+                <KeyRound className="w-3.5 h-3.5" />
+                토큰 설정 열기
+              </button>
+              {onOpenTokenSettingsInApp && (
                 <button
                   type="button"
-                  disabled={Boolean(dlStatus?.active)}
-                  onClick={() => void handleStartDownload(item)}
-                  className={`w-full min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50 ${
-                    installed
-                      ? 'border border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                      : 'kora-btn-primary'
-                  }`}
+                  onClick={onOpenTokenSettingsInApp}
+                  className="kora-btn-glass h-8 px-3 rounded-xl text-[11px] font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  {installed ? '이미 보유 중 (다시 다운로드)' : '기기에 바로 다운로드 · 자동 등록'}
+                  <ExternalLink className="w-3 h-3" />
+                  설정 화면에서 관리
                 </button>
-              </div>
-            );
-          })}
+              )}
+            </div>
+          )}
         </div>
       )}
 
-      {/* TAB 2: Live Hugging Face Model Search */}
-      {subTab === 'huggingface' && (
-        <div className="space-y-3">
-          {/* Optional Hugging Face Access Token */}
-          <div className="kora-surface rounded-2xl p-3.5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
-                <KeyRound className="w-3.5 h-3.5 text-amber-500" />
-                Hugging Face Access Token (선택 · Gemma 등 게이트 모델용)
-              </span>
-              {settings.hfToken ? (
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                  저장됨
-                </span>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="password"
-                value={hfTokenDraft}
-                onChange={(e) => setHfTokenDraft(e.target.value)}
-                placeholder="hf_..."
-                aria-label="Hugging Face Access Token"
-                className="kora-input flex-1 min-w-0 h-9 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={handleSaveHfToken}
-                className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 shrink-0"
-              >
-                토큰 저장
-              </button>
-            </div>
-          </div>
-
-          {/* Search Input + Format Filter Chips */}
-          <div className="kora-surface rounded-2xl p-3.5 space-y-2.5">
+      {/* ===================================================================== */}
+      {/* TAB 1: HUGGING FACE                                                   */}
+      {/* ===================================================================== */}
+      {primaryTab === 'huggingface' && (
+        <div className="space-y-3.5">
+          <div className="kora-surface rounded-2xl p-3.5 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                value={hfQuery}
+                onChange={(e) => setHfQuery(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleSearchHuggingFace();
+                  if (e.key === 'Enter') void runHuggingFaceSearch();
                 }}
-                placeholder="huggingface.co 모델 검색 (예: gemma, qwen3, litert-community, onnx, gguf)..."
-                aria-label="Hugging Face 모델 검색"
+                placeholder="HuggingFace 모델 검색 (예: qwen3, gemma, litert-community, flux, illustrious, moss)..."
+                aria-label="HuggingFace 모델 검색"
                 className="kora-input flex-1 min-w-[180px] h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
               />
               <button
                 type="button"
-                disabled={searching}
-                onClick={() => void handleSearchHuggingFace()}
+                disabled={hfSearching}
+                onClick={() => void runHuggingFaceSearch()}
                 className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
-                <Search className={`w-3.5 h-3.5 ${searching ? 'animate-spin' : ''}`} />
+                <Search className={`w-3.5 h-3.5 ${hfSearching ? 'animate-spin' : ''}`} />
                 검색
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'all', label: '전체' },
-                  { id: 'gguf', label: 'GGUF' },
-                  { id: 'litert', label: 'LiteRT (.litertlm, .task)' },
-                  { id: 'onnx_tflite', label: 'ONNX·TFLite' },
-                ] as const
-              ).map((chip) => {
-                const active = hfFilter === chip.id;
+            {/* Format Filter Chips */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: '전체' },
+                    { id: 'gguf', label: 'GGUF (LLM)' },
+                    { id: 'litert', label: 'LiteRT (.litertlm/.task)' },
+                    { id: 'sd_dit', label: 'SD/DiT (.safetensors/.gguf)' },
+                  ] as const
+                ).map((chip) => {
+                  const active = hfFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => {
+                        setHfFilter(chip.id);
+                        void runHuggingFaceSearch(chip.id);
+                      }}
+                      className={`min-h-[32px] px-3 rounded-xl text-[11px] font-semibold transition ${
+                        active
+                          ? 'bg-[#0284C7] text-white shadow-sm'
+                          : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowCurated((v) => !v)}
+                  className="kora-btn-glass min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                >
+                  <Sparkles className="w-3 h-3 text-[#3B9EFF]" />
+                  추천 온디바이스
+                  {showCurated ? (
+                    <ChevronUp className="w-3 h-3" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={scanningLocal}
+                  onClick={() => void handleScanKoraModelsFolder()}
+                  className="kora-btn-glass min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 disabled:opacity-50"
+                >
+                  <FolderSearch
+                    className={`w-3.5 h-3.5 ${scanningLocal ? 'animate-spin' : ''}`}
+                  />
+                  KoraModels 스캔
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handlePickLocalModelFile()}
+                  className="kora-btn-glass min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                >
+                  <Upload className="w-3 h-3" />
+                  로컬 파일
+                </button>
+                <input
+                  ref={webFileInputRef}
+                  type="file"
+                  accept=".task,.tflite,.litertlm,.gguf,.onnx"
+                  onChange={handleWebFileImport}
+                  className="hidden"
+                />
+              </div>
+            </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              자동 분류 저장: LLM·LiteRT·mmproj →{' '}
+              <span className="font-mono text-slate-700 dark:text-slate-300">
+                Download/KoraModels/
+              </span>{' '}
+              · SD/DiT·LoRA·VAE·인코더 →{' '}
+              <span className="font-mono text-slate-700 dark:text-slate-300">
+                kora_vault/sd_models/
+              </span>
+            </p>
+          </div>
+
+          {/* Optional Curated On-Device Quick Packages */}
+          {showCurated && hfFilter !== 'sd_dit' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {CURATED_ONDEVICE_PACKAGES.map((item) => {
+                const installed = isFileInstalled(item.fileName, 'kora_models', 'llm');
                 return (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    onClick={() => {
-                      setHfFilter(chip.id);
-                      if (hfRepos.length > 0 || searchQuery.trim()) {
-                        void handleSearchHuggingFace(chip.id);
-                      }
-                    }}
-                    className={`min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold transition ${
-                      active
-                        ? 'bg-[#0284C7] text-white'
-                        : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                    }`}
+                  <div
+                    key={item.id}
+                    className="kora-surface rounded-2xl p-3.5 flex flex-col justify-between gap-2.5"
                   >
-                    {chip.label}
-                  </button>
+                    <div className="space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                          {item.name}
+                        </h3>
+                        <span className="text-[11px] font-mono tabular-nums text-[#3B9EFF] shrink-0">
+                          {item.sizeLabel}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                        {item.subtitle}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void enqueueOrStartHubDownload(item)}
+                      className={`w-full min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                        installed
+                          ? 'border border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                          : 'kora-btn-primary'
+                      }`}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {installed
+                        ? '보유 중 (다시 다운로드)'
+                        : activeDownloading
+                          ? '다운로드 큐에 추가'
+                          : '다운로드 · 자동 등록'}
+                    </button>
+                  </div>
                 );
               })}
             </div>
-          </div>
+          )}
 
+          {/* HuggingFace Repo Search Results */}
           <div className="space-y-2.5">
+            {hfSearching && hfRepos.length === 0 && (
+              <div className="kora-surface rounded-2xl p-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-[#3B9EFF]" />
+                <span>HuggingFace 저장소 검색 중…</span>
+              </div>
+            )}
+
             {hfRepos.map((repo) => {
               const isOpen = expandedRepo === repo.repoId;
               const files = hfFilesByRepo[`${repo.repoId}::${hfFilter}`] || [];
               return (
-                <div
-                  key={repo.repoId}
-                  className="kora-surface rounded-2xl overflow-hidden"
-                >
+                <div key={repo.repoId} className="kora-surface rounded-2xl overflow-hidden">
                   <button
                     type="button"
-                    onClick={() => void handleExpandHfRepo(repo.repoId)}
+                    onClick={() => void handleExpandHfRepo(repo)}
                     className="w-full p-3.5 flex items-center justify-between gap-2 text-left hover:bg-white/25 dark:hover:bg-white/[0.04]"
                   >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold font-mono text-slate-900 dark:text-white truncate">
-                        {repo.repoId}
-                      </p>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-xs sm:text-[13px] font-bold font-mono text-slate-900 dark:text-white truncate">
+                          {repo.repoId}
+                        </p>
+                        {Boolean(repo.gated) && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold inline-flex items-center gap-0.5">
+                            <Lock className="w-2.5 h-2.5" />
+                            Gated
+                          </span>
+                        )}
+                        {repo.pipelineTag && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-[10px] font-mono">
+                            {repo.pipelineTag}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        다운로드 {repo.downloads.toLocaleString()} · 좋아요 {repo.likes.toLocaleString()} · {repo.lastModified}
+                        다운로드 {repo.downloads.toLocaleString()} · 좋아요{' '}
+                        {repo.likes.toLocaleString()}
+                        {repo.lastModified ? ` · ${repo.lastModified}` : ''}
                       </p>
                     </div>
                     <span className="text-xs font-semibold text-[#3B9EFF] shrink-0">
-                      {isOpen ? '닫기' : '파일 보기'}
+                      {isOpen ? '접기' : '파일 목록'}
                     </span>
                   </button>
 
                   {isOpen && (
-                    <div className="border-t border-white/40 dark:border-white/[0.08] p-3 space-y-2 bg-white/15 dark:bg-black/15">
+                    <div className="border-t border-slate-200/70 dark:border-white/[0.08] p-3 space-y-2 bg-slate-50/70 dark:bg-black/20">
                       {loadingRepoFiles === repo.repoId ? (
-                        <p className="text-xs text-slate-500 flex items-center gap-1.5">
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          모델 파일 목록 조회 중...
+                        <p className="text-xs text-slate-500 flex items-center gap-1.5 py-2">
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#3B9EFF]" />
+                          /api/models/{repo.repoId} 파일 목록 및 용량 조회 중…
                         </p>
                       ) : files.length === 0 ? (
-                        <p className="text-xs text-slate-500">
-                          선택한 필터에 해당하는 파일(.gguf / .litertlm / .task / .onnx / .tflite)이 없습니다.
+                        <p className="text-xs text-slate-500 py-1">
+                          선택한 포맷 필터에 해당하는 모델 파일이 없습니다. [전체] 필터로 전환해 확인해 보세요.
                         </p>
                       ) : (
                         files.map((f) => {
                           const baseName = f.path.split('/').pop() || f.path;
-                          const lower = baseName.toLowerCase();
-                          const isMmproj = isMmprojModelFile(baseName);
-                          const isTfliteOrOnnx = lower.endsWith('.tflite') || lower.endsWith('.onnx');
-                          const cat: 'llm' | 'encoder' = isMmproj || isTfliteOrOnnx ? 'encoder' : 'llm';
                           const sizeMB = Math.max(1, Math.round(f.size / (1024 * 1024)));
-                          const sizeLabel =
-                            sizeMB >= 1024
-                              ? `${(sizeMB / 1024).toFixed(2)} GB`
-                              : `${sizeMB} MB`;
+                          const sizeLabel = formatHubBytesLabel(f.size);
+                          const installed = isFileInstalled(
+                            baseName,
+                            f.targetVault,
+                            f.targetRole
+                          );
+                          const cat: HubDownloadItem['category'] =
+                            f.targetRole === 'sd_lora'
+                              ? 'lora'
+                              : f.targetRole === 'sd_vae'
+                                ? 'vae'
+                                : f.targetRole === 'sd_checkpoint' ||
+                                    f.targetRole === 'sd_dit'
+                                  ? 'image'
+                                  : f.targetRole === 'mmproj' ||
+                                      f.targetRole === 'sd_encoder'
+                                    ? 'encoder'
+                                    : 'llm';
+
                           return (
                             <div
                               key={f.path}
                               className="kora-glass-tile flex items-center justify-between gap-2 p-2.5 rounded-xl"
                             >
-                              <div className="min-w-0">
+                              <div className="min-w-0 space-y-0.5">
                                 <p className="text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
                                   {f.path}
                                 </p>
-                                <p className="text-[11px] font-mono text-slate-500">
-                                  {sizeLabel} · {isMmproj ? '비전 mmproj' : isTfliteOrOnnx ? 'TFLite/ONNX' : 'On-Device'}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-500">
+                                  <span>{sizeLabel}</span>
+                                  <span>·</span>
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded text-[10px] font-sans font-semibold ${
+                                      f.targetVault === 'sd_vault'
+                                        ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300'
+                                        : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                    }`}
+                                  >
+                                    {f.roleBadge}
+                                  </span>
+                                  <span className="text-[10px] opacity-80">
+                                    {f.targetVault === 'sd_vault'
+                                      ? `sd_models/${f.sdCategory || 'checkpoints'}`
+                                      : 'KoraModels'}
+                                  </span>
+                                </div>
                               </div>
                               <button
                                 type="button"
-                                disabled={Boolean(dlStatus?.active)}
                                 onClick={() =>
-                                  void handleStartDownload({
+                                  void enqueueOrStartHubDownload({
                                     id: `hf-${repo.repoId}-${f.path}`,
-                                    name: baseName,
+                                    name:
+                                      f.targetVault === 'sd_vault'
+                                        ? `${repo.repoId.split('/').pop() || baseName} · ${stripModelFileExtension(baseName)}`
+                                        : baseName,
                                     subtitle: repo.repoId,
                                     source: 'huggingface',
                                     category: cat,
-                                    subdir: 'KoraModels',
+                                    subdir:
+                                      f.targetVault === 'sd_vault'
+                                        ? f.sdCategory || 'checkpoints'
+                                        : 'KoraModels',
                                     fileName: baseName,
                                     downloadUrl: f.downloadUrl,
                                     sizeLabel,
                                     sizeMB,
-                                    baseArch: 'LLM',
-                                    autoSlot: isMmproj ? 'mmproj' : 'llm',
+                                    baseArch: f.targetVault === 'sd_vault' ? 'SDXL' : 'LLM',
+                                    autoSlot: f.targetRole === 'mmproj' ? 'mmproj' : 'llm',
+                                    repoId: repo.repoId,
+                                    targetRole: f.targetRole,
+                                    targetVault: f.targetVault,
+                                    sdCategory: f.sdCategory,
                                   })
                                 }
-                                className="kora-btn-primary min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
+                                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                                  installed
+                                    ? 'border border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                    : 'kora-btn-primary'
+                                }`}
                               >
-                                받기
+                                {installed ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" />
+                                    보유 중
+                                  </>
+                                ) : (
+                                  <>
+                                    <Download className="w-3.5 h-3.5" />
+                                    {activeDownloading ? '큐 추가' : '받기'}
+                                  </>
+                                )}
                               </button>
                             </div>
                           );
@@ -798,6 +1106,347 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* ===================================================================== */}
+      {/* TAB 2: CIVITAI                                                        */}
+      {/* ===================================================================== */}
+      {primaryTab === 'civitai' && (
+        <div className="space-y-3.5">
+          <div className="kora-surface rounded-2xl p-3.5 space-y-3">
+            {/* Search Row + NSFW Toggle */}
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={civitaiQuery}
+                onChange={(e) => setCivitaiQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void runCivitaiSearch();
+                }}
+                placeholder="Civitai 모델 검색 (예: illustrious, noobai, anime style, flux, detailer)..."
+                aria-label="Civitai 모델 검색"
+                className="kora-input flex-1 min-w-[180px] h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={civitaiSearching}
+                onClick={() => void runCivitaiSearch()}
+                className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <Search className={`w-3.5 h-3.5 ${civitaiSearching ? 'animate-spin' : ''}`} />
+                검색
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !civitaiNsfw;
+                  setCivitaiNsfw(next);
+                  void runCivitaiSearch({ nsfw: next });
+                }}
+                className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  civitaiNsfw
+                    ? 'bg-rose-500/18 border-rose-500/55 text-rose-600 dark:text-rose-300'
+                    : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                }`}
+                aria-pressed={civitaiNsfw}
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                NSFW 표시 {civitaiNsfw ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            {/* Type Filter Chips */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
+                타입:
+              </span>
+              {(
+                [
+                  { id: 'Checkpoint', label: 'Checkpoint' },
+                  { id: 'LORA', label: 'LoRA' },
+                  { id: 'VAE', label: 'VAE' },
+                  { id: 'TextualInversion', label: 'TextualInversion' },
+                ] as const
+              ).map((t) => {
+                const active = civitaiType === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setCivitaiType(t.id);
+                      void runCivitaiSearch({ type: t.id });
+                    }}
+                    className={`min-h-[30px] px-3 rounded-xl text-[11px] font-semibold transition ${
+                      active
+                        ? 'bg-[#3B9EFF] text-white shadow-sm'
+                        : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Base Model Filter Chips */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
+                베이스:
+              </span>
+              {(
+                [
+                  { id: 'all', label: '전체' },
+                  { id: 'SDXL', label: 'SDXL' },
+                  { id: 'Illustrious', label: 'Illustrious' },
+                  { id: 'Pony', label: 'Pony' },
+                  { id: 'Flux', label: 'Flux' },
+                  { id: 'SD 1.5', label: 'SD 1.5' },
+                ] as const
+              ).map((b) => {
+                const active = civitaiBase === b.id;
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => {
+                      setCivitaiBase(b.id);
+                      void runCivitaiSearch({ baseModel: b.id });
+                    }}
+                    className={`min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold transition ${
+                      active
+                        ? 'bg-violet-600 text-white shadow-sm'
+                        : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Civitai Model Cards Grid */}
+          {civitaiSearching && civitaiItems.length === 0 ? (
+            <div className="kora-surface rounded-2xl p-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-[#3B9EFF]" />
+              <span>Civitai 모델 목록 불러오는 중…</span>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {civitaiItems.map((item) => {
+                const selectedVerId =
+                  selectedVersionByModel[item.id] ?? item.versions[0]?.id;
+                const activeVer =
+                  item.versions.find((v) => v.id === selectedVerId) || item.versions[0];
+                const poster = activeVer?.thumbnailUrl || item.thumbnailUrl;
+
+                return (
+                  <div
+                    key={item.id}
+                    className="kora-surface rounded-2xl overflow-hidden flex flex-col justify-between border border-slate-200/70 dark:border-white/[0.08]"
+                  >
+                    <div>
+                      {/* Thumbnail Header */}
+                      <div className="relative h-44 bg-gradient-to-br from-slate-800 via-indigo-950 to-slate-900 overflow-hidden">
+                        {poster ? (
+                          <img
+                            src={poster}
+                            alt={item.name}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-white/40">
+                            <ImageIcon className="w-9 h-9" />
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
+
+                        <div className="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1">
+                          <span className="px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm border border-white/15 text-[10px] font-bold text-white">
+                            {item.type}
+                          </span>
+                          {(activeVer?.baseModel || item.baseModel) && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#3B9EFF]/85 text-[10px] font-bold text-white">
+                              {activeVer?.baseModel || item.baseModel}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="absolute inset-x-0 bottom-0 p-3 space-y-0.5">
+                          <h3 className="text-sm font-bold text-white leading-snug line-clamp-1">
+                            {item.name}
+                          </h3>
+                          <p className="text-[11px] text-white/75 truncate">
+                            @{item.creator} · 다운로드 {item.downloads.toLocaleString()} · 좋아요{' '}
+                            {item.likes.toLocaleString()}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Version Pills */}
+                      <div className="p-3 space-y-2.5">
+                        {item.versions.length > 1 && (
+                          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+                            {item.versions.map((ver) => {
+                              const isVerActive = ver.id === activeVer?.id;
+                              return (
+                                <button
+                                  key={ver.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedVersionByModel((prev) => ({
+                                      ...prev,
+                                      [item.id]: ver.id,
+                                    }))
+                                  }
+                                  className={`px-2.5 py-1 rounded-lg text-[10.5px] font-semibold whitespace-nowrap transition-colors ${
+                                    isVerActive
+                                      ? 'bg-[#3B9EFF] text-white'
+                                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {ver.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* Files in Selected Version */}
+                        <div className="space-y-1.5">
+                          {(activeVer?.files || []).map((file) => {
+                            const installed = isFileInstalled(
+                              file.name,
+                              'sd_vault',
+                              file.downloadItem.targetRole
+                            );
+                            return (
+                              <div
+                                key={`${activeVer.id}-${file.id}`}
+                                className="kora-glass-tile rounded-xl p-2.5 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <p className="text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                    {file.name}
+                                  </p>
+                                  <p className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                    {file.sizeLabel}
+                                    {file.fp ? ` · ${file.fp}` : ''}
+                                    {file.format ? ` · ${file.format}` : ''} ·{' '}
+                                    <span className="text-violet-600 dark:text-violet-300 font-sans font-semibold">
+                                      {file.downloadItem.runtimeTag || 'SD Vault'}
+                                    </span>
+                                  </p>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void enqueueOrStartHubDownload(file.downloadItem)
+                                  }
+                                  className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                                    installed
+                                      ? 'border border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                      : 'kora-btn-primary'
+                                  }`}
+                                >
+                                  {installed ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" />
+                                      보유 중
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Download className="w-3.5 h-3.5" />
+                                      {activeDownloading ? '큐 추가' : '받기'}
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Shared Token Management Modal (linked 1:1 with Settings Token Store) */}
+      {tokenModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="모델 허브 인증 토큰 설정"
+          onClick={() => setTokenModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-[#11151E] w-full sm:max-w-lg max-h-[88vh] rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-white/[0.12] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3.5 border-b border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <KeyRound className="w-4 h-4 text-amber-500 shrink-0" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                  모델 허브 인증 토큰
+                </h2>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {(onOpenTokenSettingsInApp || onOpenSettingsApp) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTokenModalOpen(false);
+                      if (onOpenTokenSettingsInApp) onOpenTokenSettingsInApp();
+                      else onOpenSettingsApp?.();
+                    }}
+                    className="text-[11px] font-semibold text-[#3B9EFF] hover:underline px-2"
+                  >
+                    전체 설정 열기
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setTokenModalOpen(false)}
+                  className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-500"
+                  aria-label="닫기"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 pb-[max(1.25rem,var(--safe-bottom))]">
+              <ModelHubTokenCard
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+                compact
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  if (!fullScreen) {
+    return content;
+  }
+
+  return (
+    <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-4 pb-[max(2.5rem,var(--safe-bottom))]">
+        {content}
+      </div>
     </div>
   );
 };
+
+export const ModelHubView: React.FC<Omit<ModelHubPanelProps, 'fullScreen'>> = (props) => (
+  <ModelHubPanel {...props} fullScreen />
+);

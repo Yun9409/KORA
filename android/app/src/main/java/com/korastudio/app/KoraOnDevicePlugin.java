@@ -383,6 +383,9 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile long dlTotalBytes = 0L;
     private volatile String dlStatus = "idle";
     private volatile String dlError = "";
+    private volatile long dlSpeedBytesPerSec = 0L;
+    private volatile int dlHttpStatus = 0;
+    private volatile String dlMetaJson = "";
 
     // Component auto-updater progress state (Web OTA / RisuAI OTA / In-place APK update)
     private final AtomicBoolean updateInProgress = new AtomicBoolean(false);
@@ -6242,50 +6245,111 @@ public class KoraOnDevicePlugin extends Plugin {
 
     // ==================== 1C. Native On-Device Model / LoRA / Companion Downloader ====================
 
+    private File resolveModelDownloadBaseDir(String rawTargetVault, String rawSdCategory, String safeSubdir) {
+        Context ctx = getContext();
+        if ("sd_vault".equalsIgnoreCase(rawTargetVault)) {
+            File sdVaultRoot = getKoraVaultSdModelsDir(ctx);
+            String safeCat = ("loras".equals(rawSdCategory)
+                || "vae".equals(rawSdCategory)
+                || "encoders".equals(rawSdCategory))
+                ? rawSdCategory
+                : "checkpoints";
+            if (sdVaultRoot != null) {
+                ensureNoMediaFile(getKoraVaultRoot(ctx), false);
+                ensureNoMediaFile(sdVaultRoot, false);
+                File subDir = new File(sdVaultRoot, safeCat);
+                if (!subDir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    subDir.mkdirs();
+                }
+                ensureNoMediaFile(subDir, false);
+                return subDir;
+            }
+        }
+        if ("KoraModels".equalsIgnoreCase(safeSubdir)) {
+            if (hasAllFilesAccess()) {
+                File pubRootDir = new File(Environment.getExternalStorageDirectory(), "Download/KoraModels");
+                if (pubRootDir.exists() || pubRootDir.mkdirs()) {
+                    return pubRootDir;
+                }
+            }
+            try {
+                File pubDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (pubDownloads != null) {
+                    File pubDir = new File(pubDownloads, "KoraModels");
+                    if ((pubDir.exists() || pubDir.mkdirs()) && pubDir.canWrite()) {
+                        return pubDir;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Fall back to app-scoped external storage below
+            }
+        }
+        if (hasAllFilesAccess()) {
+            File extRoot = Environment.getExternalStorageDirectory();
+            File dir = new File(new File(extRoot, "Download/KoraStudio"), safeSubdir);
+            if (!dir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+            }
+            return dir;
+        }
+        File appExt = ctx.getExternalFilesDir(null);
+        File fallbackDir = new File(appExt != null ? appExt : ctx.getFilesDir(), safeSubdir);
+        if (!fallbackDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            fallbackDir.mkdirs();
+        }
+        return fallbackDir;
+    }
+
     @PluginMethod
     public void downloadModelFile(PluginCall call) {
-        String rawUrl = call.getString("url", "");
-        String rawName = call.getString("fileName", "");
-        String rawSubdir = call.getString("subdir", "Models");
-        String authToken = call.getString("authToken", "");
+        final String rawUrl = call.getString("url", "");
+        final String rawName = call.getString("fileName", "");
+        final String rawSubdir = call.getString("subdir", "Models");
+        final String rawAuthToken = call.getString("authToken", "");
+        final String rawAuthProvider = call.getString("authProvider", "");
+        final String rawTargetVault = call.getString("targetVault", "");
+        final String rawSdCategory = call.getString("sdCategory", "checkpoints");
+        final String rawMetaJson = call.getString("metaJson", "");
 
         if (rawUrl == null || (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://"))) {
             call.reject("유효한 http/https 다운로드 URL이 필요합니다.");
             return;
         }
-        String trimmedInitialUrl = rawUrl.trim();
-        boolean startedHttps = trimmedInitialUrl.toLowerCase(Locale.ROOT).startsWith("https://");
+        final String trimmedInitialUrl = rawUrl.trim();
+        final boolean startedHttps = trimmedInitialUrl.toLowerCase(Locale.ROOT).startsWith("https://");
         if (!startedHttps && !isPrivateOrLanHostUrl(trimmedInitialUrl)) {
             call.reject("공개 인터넷 모델 다운로드는 보안상 HTTPS(https://)만 허용됩니다.");
             return;
         }
-        String safeName = sanitizeVaultModelFileName(
+        final String safeName = sanitizeVaultModelFileName(
             rawName,
             "model_" + System.currentTimeMillis() + ".gguf"
         );
-        String safeSubdir = (rawSubdir != null && !rawSubdir.trim().isEmpty())
+        final String safeSubdir = (rawSubdir != null && !rawSubdir.trim().isEmpty())
             ? rawSubdir.trim().replaceAll("[^a-zA-Z0-9_-]", "")
             : "Models";
+        final String cleanAuthToken = rawAuthToken != null ? rawAuthToken.trim() : "";
+        final String cleanAuthProvider = rawAuthProvider != null
+            ? rawAuthProvider.trim().toLowerCase(Locale.ROOT)
+            : "";
+        final String cleanMetaJson = rawMetaJson != null ? rawMetaJson : "";
 
-        File baseDir;
-        if (hasAllFilesAccess()) {
-            File extRoot = Environment.getExternalStorageDirectory();
-            if ("KoraModels".equalsIgnoreCase(safeSubdir)) {
-                baseDir = new File(extRoot, "Download/KoraModels");
-            } else {
-                baseDir = new File(new File(extRoot, "Download/KoraStudio"), safeSubdir);
-            }
-        } else {
-            File appExt = getContext().getExternalFilesDir(null);
-            baseDir = new File(appExt != null ? appExt : getContext().getFilesDir(), safeSubdir);
-        }
+        final File baseDir = resolveModelDownloadBaseDir(
+            rawTargetVault != null ? rawTargetVault.trim() : "",
+            rawSdCategory != null ? rawSdCategory.trim() : "checkpoints",
+            safeSubdir
+        );
         if (!baseDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
             baseDir.mkdirs();
         }
-        File targetFile = new File(baseDir, safeName);
-        File partFile = new File(baseDir, safeName + ".part");
+        final File targetFile = new File(baseDir, safeName);
+        final File partFile = new File(baseDir, safeName + ".part");
 
-        String newId;
+        final String newId;
         synchronized (downloadLock) {
             if (dlActive) {
                 call.reject("이미 다른 모델 다운로드가 진행 중입니다: " + dlFileName);
@@ -6297,6 +6361,9 @@ public class KoraOnDevicePlugin extends Plugin {
             dlTargetPath = targetFile.getAbsolutePath();
             dlDownloadedBytes = 0L;
             dlTotalBytes = 0L;
+            dlSpeedBytesPerSec = 0L;
+            dlHttpStatus = 0;
+            dlMetaJson = cleanMetaJson;
             dlError = "";
             dlCancelRequested = false;
             dlStatus = "downloading";
@@ -6312,7 +6379,7 @@ public class KoraOnDevicePlugin extends Plugin {
         IO_EXECUTOR.execute(() -> {
             HttpURLConnection conn = null;
             try {
-                String currentUrl = rawUrl.trim();
+                String currentUrl = trimmedInitialUrl;
                 boolean connected = false;
                 for (int hops = 0; hops < 8; hops++) {
                     conn = (HttpURLConnection) new URL(currentUrl).openConnection();
@@ -6320,15 +6387,23 @@ public class KoraOnDevicePlugin extends Plugin {
                     conn.setConnectTimeout(25000);
                     conn.setReadTimeout(60000);
                     conn.setRequestProperty("User-Agent", "KoraStudio/1.0 (Android)");
-                    if (authToken != null && !authToken.trim().isEmpty()) {
-                        String tok = authToken.trim();
+                    if (!cleanAuthToken.isEmpty()) {
                         try {
                             URL parsedHopUrl = new URL(currentUrl);
-                            String hopScheme = parsedHopUrl.getProtocol() != null ? parsedHopUrl.getProtocol().toLowerCase(Locale.ROOT) : "";
-                            String hopHost = parsedHopUrl.getHost() != null ? parsedHopUrl.getHost().toLowerCase(Locale.ROOT) : "";
-                            if ("https".equals(hopScheme)
-                                && ("huggingface.co".equals(hopHost) || hopHost.endsWith(".huggingface.co"))) {
-                                conn.setRequestProperty("Authorization", "Bearer " + tok);
+                            String hopScheme = parsedHopUrl.getProtocol() != null
+                                ? parsedHopUrl.getProtocol().toLowerCase(Locale.ROOT)
+                                : "";
+                            String hopHost = parsedHopUrl.getHost() != null
+                                ? parsedHopUrl.getHost().toLowerCase(Locale.ROOT)
+                                : "";
+                            if ("https".equals(hopScheme)) {
+                                boolean allowHf = ("huggingface".equals(cleanAuthProvider) || cleanAuthProvider.isEmpty())
+                                    && ("huggingface.co".equals(hopHost) || hopHost.endsWith(".huggingface.co"));
+                                boolean allowCivitai = "civitai".equals(cleanAuthProvider)
+                                    && ("civitai.com".equals(hopHost) || hopHost.endsWith(".civitai.com"));
+                                if (allowHf || allowCivitai) {
+                                    conn.setRequestProperty("Authorization", "Bearer " + cleanAuthToken);
+                                }
                             }
                         } catch (Exception ignored) {
                             // Omit auth token on malformed URL
@@ -6342,17 +6417,33 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (loc == null || loc.trim().isEmpty()) {
                             throw new IOException("리다이렉트 위치가 비어 있습니다 (HTTP " + code + ")");
                         }
-                        String nextUrl = new URL(new URL(currentUrl), loc.trim()).toString();
+                        URL nextParsed = new URL(new URL(currentUrl), loc.trim());
+                        String nextUrl = nextParsed.toString();
                         String nextLower = nextUrl.toLowerCase(Locale.ROOT);
                         if (!nextLower.startsWith("https://")
                             && !(nextLower.startsWith("http://") && !startedHttps && isPrivateOrLanHostUrl(nextUrl))) {
                             throw new IOException("리다이렉트 대상이 안전하지 않은 HTTP 주소입니다.");
                         }
+                        String nextHost = nextParsed.getHost() != null
+                            ? nextParsed.getHost().toLowerCase(Locale.ROOT)
+                            : "";
+                        String nextPath = nextParsed.getPath() != null
+                            ? nextParsed.getPath().toLowerCase(Locale.ROOT)
+                            : "";
+                        if (("civitai.com".equals(nextHost) || nextHost.endsWith(".civitai.com"))
+                            && (nextPath.startsWith("/login") || nextPath.contains("/auth/signin"))) {
+                            dlHttpStatus = 401;
+                            throw new IOException("접근 토큰이 필요한 모델입니다 (HTTP 401). 설정에서 토큰을 입력하거나 라이선스 동의를 확인해 주세요.");
+                        }
                         currentUrl = nextUrl;
                         continue;
                     }
+                    dlHttpStatus = code;
+                    if (code == 401 || code == 403) {
+                        throw new IOException("접근 토큰이 필요한 모델입니다 (HTTP " + code + "). 설정에서 토큰을 입력하거나 라이선스 동의를 확인해 주세요.");
+                    }
                     if (code < 200 || code >= 300) {
-                        throw new IOException("다운로드 실패 (HTTP " + code + ") — 비공개 모델이면 설정에서 Hugging Face 토큰을 입력해 주세요.");
+                        throw new IOException("다운로드 실패 (HTTP " + code + ")");
                     }
                     connected = true;
                     break;
@@ -6361,8 +6452,19 @@ public class KoraOnDevicePlugin extends Plugin {
                     throw new IOException("다운로드 리다이렉트 횟수가 초과되었습니다.");
                 }
 
+                String contentType = conn.getContentType();
+                if (contentType != null
+                    && contentType.toLowerCase(Locale.ROOT).startsWith("text/html")
+                    && !safeName.toLowerCase(Locale.ROOT).endsWith(".html")) {
+                    dlHttpStatus = 401;
+                    throw new IOException("접근 토큰이 필요한 모델입니다 (HTTP 401). 설정에서 토큰을 입력하거나 라이선스 동의를 확인해 주세요.");
+                }
+
                 long contentLen = conn.getContentLengthLong();
                 if (contentLen > 0) dlTotalBytes = contentLen;
+
+                long windowStartMs = System.currentTimeMillis();
+                long windowBytes = 0L;
 
                 try (
                     InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
@@ -6376,19 +6478,35 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                         out.write(buf, 0, n);
                         dlDownloadedBytes += n;
+                        windowBytes += n;
+                        long nowMs = System.currentTimeMillis();
+                        long elapsed = nowMs - windowStartMs;
+                        if (elapsed >= 450L) {
+                            dlSpeedBytesPerSec = (windowBytes * 1000L) / elapsed;
+                            windowStartMs = nowMs;
+                            windowBytes = 0L;
+                        }
                     }
                     out.flush();
                 }
 
-                if (targetFile.exists()) targetFile.delete();
+                if (targetFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    targetFile.delete();
+                }
                 if (!partFile.renameTo(targetFile)) {
                     throw new IOException("다운로드 임시 파일 이름 변경 실패");
                 }
                 dlTotalBytes = Math.max(dlTotalBytes, targetFile.length());
                 dlDownloadedBytes = targetFile.length();
+                dlSpeedBytesPerSec = 0L;
                 dlStatus = "completed";
             } catch (Exception e) {
-                if (partFile.exists()) partFile.delete();
+                if (partFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                }
+                dlSpeedBytesPerSec = 0L;
                 if ("CANCELLED_BY_USER".equals(e.getMessage()) || dlCancelRequested) {
                     dlStatus = "cancelled";
                     dlError = "사용자가 다운로드를 취소했습니다.";
@@ -6398,6 +6516,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             } finally {
                 if (conn != null) conn.disconnect();
+                dlSpeedBytesPerSec = 0L;
                 dlActive = false;
             }
         });
@@ -6412,6 +6531,9 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("targetPath", dlTargetPath);
         ret.put("downloadedBytes", dlDownloadedBytes);
         ret.put("totalBytes", dlTotalBytes);
+        ret.put("speedBytesPerSec", dlSpeedBytesPerSec);
+        ret.put("httpStatus", dlHttpStatus);
+        ret.put("metaJson", dlMetaJson);
         int pct = (dlTotalBytes > 0)
             ? (int) Math.min(100L, Math.round((dlDownloadedBytes * 100.0) / dlTotalBytes))
             : (dlStatus.equals("completed") ? 100 : 0);

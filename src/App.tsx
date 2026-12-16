@@ -1,5 +1,5 @@
 import { lazy, Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Menu, Monitor, Moon, Settings, Sun } from 'lucide-react';
+import { ArrowLeft, Check, Menu, Monitor, Moon, Settings, Sun, X } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { animate } from 'animejs';
 import { shouldRunSmoothMotion, stopAnime } from './utils/animeMotion';
@@ -113,6 +113,9 @@ const PresetManagerView = lazy(() =>
 const AgentHubView = lazy(() =>
   import('./components/AgentHubView').then((m) => ({ default: m.AgentHubView }))
 );
+const ModelHubView = lazy(() =>
+  import('./components/ModelHubPanel').then((m) => ({ default: m.ModelHubView }))
+);
 import {
   deleteWebAppBundleFromIdb,
   loadCartridges,
@@ -137,7 +140,12 @@ import {
   isMmprojModelFile,
   prepareLocalEndpointForExternalClient,
 } from './utils/onDeviceLifecycle';
-import { isExcludedImageModelPath } from './utils/sdStudioHelpers';
+import { isExcludedImageModelPath, resolveSdStudioSettings } from './utils/sdStudioHelpers';
+import type { ModelHubLaunchContext } from './utils/modelHubAndComfy';
+import {
+  bindModelHubStoreCallbacks,
+  type HubRegistrationEvent,
+} from './utils/modelHubDownloader';
 import { consumeTopOverlayBackHandler } from './utils/backNavigation';
 import {
   normalizeAppLanguage,
@@ -316,6 +324,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   rpgmaker: '게임',
   locale: '언어 복구',
   models: '설정',
+  model_hub: '모델 허브',
   aicore: 'AI Core',
   presets: '프리셋',
   agents: '에이전트',
@@ -329,6 +338,12 @@ export default function App() {
   const [workshopInitialTab, setWorkshopInitialTab] = useState<WorkshopTab>('character');
   const [settingsInitialSection, setSettingsInitialSection] =
     useState<SettingsSectionTab>('general');
+  const [settingsFocusHubTokens, setSettingsFocusHubTokens] = useState(false);
+  const [modelHubContext, setModelHubContext] =
+    useState<ModelHubLaunchContext | null>(null);
+  const [hubRegisteredToast, setHubRegisteredToast] =
+    useState<HubRegistrationEvent | null>(null);
+  const hubToastTimerRef = useRef<number | null>(null);
   const [ltmInitialSessionId, setLtmInitialSessionId] = useState<string | null>(null);
   const [vaultOpen, setVaultOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -483,6 +498,9 @@ export default function App() {
       if (exitToastTimerRef.current !== null) {
         window.clearTimeout(exitToastTimerRef.current);
       }
+      if (hubToastTimerRef.current !== null) {
+        window.clearTimeout(hubToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -537,6 +555,9 @@ export default function App() {
       }
       if (nextTab === 'models') {
         setSettingsInitialSection('ai_engine');
+      }
+      if (resolvedTab !== 'settings') {
+        setSettingsFocusHubTokens(false);
       }
       if (prevTab !== resolvedTab) {
         if (resolvedTab === 'home') {
@@ -1297,6 +1318,8 @@ export default function App() {
   // Register parent-side local endpoint coordinator for embedded RisuAI iframe
   const latestSettingsRef = useRef(settings);
   latestSettingsRef.current = settings;
+  const latestModelsRef = useRef(models);
+  latestModelsRef.current = models;
 
   useEffect(() => {
     window.__koraPrepareLocalEndpoint = (url: string) =>
@@ -1508,6 +1531,91 @@ export default function App() {
     setSettings((cur) => ({ ...cur, ...patch }));
   }, []);
 
+  const openModelHubWithContext = useCallback(
+    (ctx?: ModelHubLaunchContext) => {
+      setModelHubContext({
+        tab: ctx?.tab || 'huggingface',
+        ...ctx,
+        nonce: Date.now(),
+      });
+      navigateToTab('model_hub');
+    },
+    [navigateToTab]
+  );
+
+  const openHubTokenSettingsInSettingsView = useCallback(() => {
+    setSettingsInitialSection('ai_engine');
+    setSettingsFocusHubTokens(true);
+    navigateToTab('settings');
+  }, [navigateToTab]);
+
+  // Global Model Hub background completion & auto-registration binding (never misses unmount/background completions)
+  useEffect(() => {
+    return bindModelHubStoreCallbacks({
+      getSettings: () => latestSettingsRef.current,
+      getModels: () => latestModelsRef.current,
+      onAddLocalModel: (newModel) => {
+        setModels((prev) => {
+          const exists = prev.some(
+            (m) =>
+              (m.filePath &&
+                newModel.filePath &&
+                m.filePath.toLowerCase() === newModel.filePath.toLowerCase()) ||
+              m.fileName.toLowerCase() === newModel.fileName.toLowerCase()
+          );
+          return exists ? prev : [newModel, ...prev];
+        });
+      },
+      onUpdateSettings: updateSettings,
+      onRegisteredToast: (ev) => {
+        setHubRegisteredToast(ev);
+        if (hubToastTimerRef.current !== null) {
+          window.clearTimeout(hubToastTimerRef.current);
+        }
+        hubToastTimerRef.current = window.setTimeout(() => {
+          hubToastTimerRef.current = null;
+          setHubRegisteredToast(null);
+        }, 7000);
+      },
+    });
+  }, [updateSettings]);
+
+  const handleUseRegisteredHubModel = useCallback(
+    (ev: HubRegistrationEvent) => {
+      setHubRegisteredToast(null);
+      if (hubToastTimerRef.current !== null) {
+        window.clearTimeout(hubToastTimerRef.current);
+        hubToastTimerRef.current = null;
+      }
+      if (ev.role === 'llm' && ev.localModelId) {
+        const isLiteRt = /\.(litertlm|task)$/i.test(ev.fileName);
+        updateSettings({
+          activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+          activeLocalModelId: ev.localModelId,
+        });
+        navigateToTab('chat');
+        return;
+      }
+      if (ev.role === 'mmproj' && ev.localModelId) {
+        updateSettings({ llamaMmprojModelId: ev.localModelId });
+        navigateToTab('chat');
+        return;
+      }
+      if ((ev.role === 'sd_checkpoint' || ev.role === 'sd_dit') && ev.sdModelId) {
+        const curStudio = resolveSdStudioSettings(latestSettingsRef.current.sdStudio);
+        updateSettings({
+          sdModelName: ev.filePath || ev.displayName,
+          sdStudio: {
+            ...curStudio,
+            selectedModelId: ev.sdModelId,
+          },
+        });
+      }
+      navigateToTab('sd_studio');
+    },
+    [navigateToTab, updateSettings]
+  );
+
   const handleLaunchCartridge = useCallback(
     async (pack: KoraCartridge) => {
       switch (pack.kind) {
@@ -1516,6 +1624,10 @@ export default function App() {
           return;
         case 'builtin_aicore':
           navigateToTab('aicore');
+          return;
+        case 'builtin_model_hub':
+          setModelHubContext(null);
+          navigateToTab('model_hub');
           return;
         case 'builtin_presets':
           navigateToTab('presets');
@@ -2074,6 +2186,7 @@ export default function App() {
     rpgmaker: t('app.rpgmaker'),
     locale: t('app.locale'),
     models: t('app.settings'),
+    model_hub: '모델 허브',
     aicore: 'AI Core',
     presets: t('app.presets'),
     agents: '에이전트',
@@ -2268,6 +2381,11 @@ export default function App() {
               onEjectCartridge={handleEjectCartridge}
               onMoveCartridge={handleMoveCartridge}
               onOpenVault={() => setVaultOpen(true)}
+              onOpenModelHub={(ctx, origin) =>
+                triggerHomeDropletLaunch(origin, '#EC4899', () =>
+                  openModelHubWithContext(ctx)
+                )
+              }
             />
           </div>
         )}
@@ -2359,6 +2477,7 @@ export default function App() {
                 onOpenImageStudio={() => navigateToTab('image')}
                 onOpenSdStudio={() => navigateToTab('sd_studio')}
                 onOpenFullRisu={() => navigateToTab('risu')}
+                onOpenModelHub={openModelHubWithContext}
                 ltmMemories={ltmMemories}
                 ltmSettings={ltmSettings}
                 onAddLtmMemory={handleAddAutoLtmMemory}
@@ -2430,6 +2549,7 @@ export default function App() {
                 onOpenSettings={() => navigateToTab('settings')}
                 onOpenModels={() => navigateToTab('models')}
                 onOpenAiCore={() => navigateToTab('aicore')}
+                onOpenModelHub={openModelHubWithContext}
               />
             )}
 
@@ -2523,9 +2643,10 @@ export default function App() {
                   characters.find((c) => c.id === activeCharId) || characters[0] || null
                 }
                 onUpdateSettings={updateSettings}
-                onBack={() => navigateToTab('home')}
+                onBack={() => stepBackNavigation('ui')}
                 onOpenGallery={() => navigateToTab('image')}
                 onOpenSettings={() => navigateToTab('settings')}
+                onOpenModelHub={openModelHubWithContext}
               />
             )}
 
@@ -2622,6 +2743,18 @@ export default function App() {
                   setSettingsInitialSection('ai_engine');
                   navigateToTab('settings');
                 }}
+              />
+            )}
+
+            {activeTab === 'model_hub' && (
+              <ModelHubView
+                settings={settings}
+                models={models}
+                onAddModel={(m) => setModels((prev) => [m, ...prev])}
+                onUpdateSettings={updateSettings}
+                initialContext={modelHubContext}
+                onOpenSettingsApp={() => navigateToTab('settings')}
+                onOpenTokenSettingsInApp={openHubTokenSettingsInSettingsView}
               />
             )}
 
@@ -2759,6 +2892,8 @@ export default function App() {
                 onOpenChat={() => navigateToTab('chat')}
                 onOpenImageStudio={() => navigateToTab('image')}
                 onOpenSdStudio={() => navigateToTab('sd_studio')}
+                onOpenModelHub={openModelHubWithContext}
+                focusHubTokens={settingsFocusHubTokens}
                 wallpaperDataUrl={wallpaper.dataUrl}
                 wallpaperDim={wallpaper.dim}
                 onChangeWallpaper={handleChangeWallpaper}
@@ -2821,6 +2956,55 @@ export default function App() {
 
       {/* Home-only Water Droplet Drop & Concentric Glass Ripple Overlay */}
       <DropletTransitionOverlay event={dropletEvent} />
+
+      {/* Global Model Hub Auto-Registration Completion Toast */}
+      <AnimatePresence>
+        {hubRegisteredToast && (
+          <motion.div
+            key={hubRegisteredToast.id}
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 10 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            role="status"
+            aria-live="polite"
+            className="fixed inset-x-0 bottom-[max(1.25rem,var(--safe-bottom))] z-[65] flex justify-center px-4 pointer-events-none"
+          >
+            <div className="pointer-events-auto max-w-md w-full rounded-2xl border border-emerald-500/40 bg-slate-900/95 text-white px-3.5 py-2.5 shadow-2xl backdrop-blur-md flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                  <Check className="w-3.5 h-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold truncate">
+                    모델 등록 완료 · {hubRegisteredToast.displayName}
+                  </p>
+                  <p className="text-[10.5px] text-slate-300 truncate">
+                    {hubRegisteredToast.badge} 자동 분류 완료
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleUseRegisteredHubModel(hubRegisteredToast)}
+                  className="h-8 px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2589F5] text-white text-[11px] font-bold whitespace-nowrap"
+                >
+                  바로 사용하기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHubRegisteredToast(null)}
+                  className="p-1 text-slate-400 hover:text-white"
+                  aria-label="알림 닫기"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* 2-Tap Back Exit Toast */}
       <AnimatePresence>

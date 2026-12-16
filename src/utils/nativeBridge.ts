@@ -218,6 +218,9 @@ export interface NativeDownloadStatus {
   targetPath: string;
   downloadedBytes: number;
   totalBytes: number;
+  speedBytesPerSec?: number;
+  httpStatus?: number;
+  metaJson?: string;
   percent: number;
   status: 'idle' | 'downloading' | 'completed' | 'error' | 'cancelled';
   error?: string;
@@ -714,6 +717,10 @@ export interface KoraOnDevicePlugin {
     fileName: string;
     subdir?: string;
     authToken?: string;
+    authProvider?: 'huggingface' | 'civitai' | '';
+    targetVault?: 'sd_vault' | 'kora_models' | '';
+    sdCategory?: SdVaultCategory;
+    metaJson?: string;
   }): Promise<{ ok: boolean; downloadId: string; targetPath: string }>;
   getDownloadStatus(): Promise<NativeDownloadStatus>;
   cancelDownload(): Promise<{ ok: boolean }>;

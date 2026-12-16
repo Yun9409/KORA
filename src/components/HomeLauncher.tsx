@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Download,
   PackagePlus,
   SlidersHorizontal,
   X,
@@ -25,6 +26,8 @@ import {
 } from '../utils/mlKitGenAiService';
 import { DEFAULT_MLKIT_GENAI_SETTINGS } from '../data/defaults';
 import { useI18n } from '../utils/i18n';
+import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
+import { useHubDownloadManager } from '../utils/modelHubDownloader';
 import { getWorkspaceBadgeMeta } from './AppShellNav';
 import { CartridgeIcon } from './CartridgeIcon';
 
@@ -46,6 +49,7 @@ interface HomeLauncherProps {
   onEjectCartridge: (id: string) => void;
   onMoveCartridge: (id: string, direction: -1 | 1) => void;
   onOpenVault: () => void;
+  onOpenModelHub?: (ctx?: ModelHubLaunchContext, origin?: LaunchOrigin) => void;
 }
 
 function getClickOrigin(e: React.MouseEvent<HTMLElement>): LaunchOrigin {
@@ -71,8 +75,10 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
   onEjectCartridge,
   onMoveCartridge,
   onOpenVault,
+  onOpenModelHub,
 }) => {
   const { t } = useI18n();
+  const hubDl = useHubDownloadManager();
   const isNative = isNativeAndroidApp();
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const [mlKitSnap, setMlKitSnap] = useState<MlKitCapabilitiesSnapshot | null>(null);
@@ -233,23 +239,40 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
           <p className="text-[13px] sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
             온디바이스 AI 모델과 창작 도구를 한곳에서 바로 실행해 보세요.
           </p>
-          <button
-            type="button"
-            onClick={(e) =>
-              onOpenApp(
-                'models',
-                getClickOrigin(e),
-                typeof document !== 'undefined' &&
-                  document.documentElement.classList.contains('dark')
-                  ? '#F472B6'
-                  : '#29B6F6'
-              )
-            }
-            className="kora-glass-pill kora-press inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-full text-xs font-medium text-[var(--kora-accent-text)]"
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0 opacity-85" />
-            <span className="truncate">현재 모델: {currentModelLabel}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={(e) =>
+                onOpenApp(
+                  'models',
+                  getClickOrigin(e),
+                  typeof document !== 'undefined' &&
+                    document.documentElement.classList.contains('dark')
+                    ? '#F472B6'
+                    : '#29B6F6'
+                )
+              }
+              className="kora-glass-pill kora-press inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-full text-xs font-medium text-[var(--kora-accent-text)]"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0 opacity-85" />
+              <span className="truncate">현재 모델: {currentModelLabel}</span>
+            </button>
+            {onOpenModelHub && (
+              <button
+                type="button"
+                onClick={(e) =>
+                  onOpenModelHub(
+                    { tab: 'huggingface', mode: 'llm', hfFilter: 'gguf' },
+                    getClickOrigin(e)
+                  )
+                }
+                className="kora-glass-pill kora-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-slate-700 dark:text-slate-200"
+              >
+                <Download className="w-3.5 h-3.5 text-[#EC4899] shrink-0" />
+                <span>모델 허브에서 찾기</span>
+              </button>
+            )}
+          </div>
         </section>
 
         {/* Section 1: Featured 2 Wide Horizontal Cards */}
@@ -357,11 +380,15 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 const metaLabel =
                   pack.kind === 'builtin_aicore'
                     ? aiCoreMetaText
-                    : pack.kind === 'builtin_presets'
-                      ? activePresetName
-                        ? `활성: ${activePresetName} · ${presetCount}개`
-                        : `미사용 · 보유 ${presetCount}개`
-                      : badge.meta;
+                    : pack.kind === 'builtin_model_hub'
+                      ? hubDl.nativeStatus?.active
+                        ? `다운로드 중 ${hubDl.nativeStatus.percent}%`
+                        : badge.meta
+                      : pack.kind === 'builtin_presets'
+                        ? activePresetName
+                          ? `활성: ${activePresetName} · ${presetCount}개`
+                          : `미사용 · 보유 ${presetCount}개`
+                        : badge.meta;
                 return (
                   <motion.div
                     key={pack.id}

@@ -43,15 +43,24 @@ export {
 } from './comfyWorkflowControls';
 
 // ============================================================================
-// 1. On-Device LLM Model Hub (Hugging Face · GGUF / LiteRT-LM Only)
+// 1. Unified On-Device & SD/DiT Model Hub (Hugging Face · Civitai)
 // ============================================================================
+
+export type HubTargetRole =
+  | 'llm'
+  | 'mmproj'
+  | 'sd_checkpoint'
+  | 'sd_dit'
+  | 'sd_lora'
+  | 'sd_vae'
+  | 'sd_encoder';
 
 export interface HubDownloadItem {
   id: string;
   name: string;
   subtitle: string;
-  source: 'huggingface';
-  category: 'llm' | 'encoder';
+  source: 'huggingface' | 'civitai';
+  category: 'llm' | 'encoder' | 'image' | 'lora' | 'vae';
   subdir: string;
   fileName: string;
   downloadUrl: string;
@@ -61,9 +70,29 @@ export interface HubDownloadItem {
   autoSlot?: 'llm' | 'mmproj';
   runtimeTag?: string;
   repoId?: string;
+  targetRole?: HubTargetRole;
+  targetVault?: 'sd_vault' | 'kora_models';
+  sdCategory?: 'checkpoints' | 'loras' | 'vae' | 'encoders';
+  civitaiModelId?: number;
+  civitaiVersionId?: number;
+  civitaiType?: string;
+  civitaiBaseModel?: string;
+  thumbnailUrl?: string;
 }
 
-export type HuggingFaceSearchFilter = 'all' | 'gguf' | 'litert' | 'onnx_tflite';
+export type HuggingFaceSearchFilter = 'all' | 'gguf' | 'litert' | 'sd_dit' | 'onnx_tflite';
+export type CivitaiModelTypeFilter = 'Checkpoint' | 'LORA' | 'VAE' | 'TextualInversion';
+export type CivitaiBaseModelFilter = 'all' | 'SDXL' | 'Illustrious' | 'Pony' | 'Flux' | 'SD 1.5';
+
+export interface ModelHubLaunchContext {
+  tab: 'huggingface' | 'civitai';
+  mode?: 'all' | 'llm' | 'image' | 'lora' | 'vae' | 'encoder';
+  hfFilter?: HuggingFaceSearchFilter;
+  civitaiType?: CivitaiModelTypeFilter;
+  civitaiBase?: CivitaiBaseModelFilter;
+  query?: string;
+  nonce?: number;
+}
 
 const IMAGE_DIFFUSION_TAG_SET = new Set([
   'text-to-image',
@@ -207,6 +236,8 @@ export interface HuggingFaceRepoSearchItem {
   downloads: number;
   likes: number;
   tags: string[];
+  pipelineTag?: string;
+  gated?: boolean | string;
   lastModified: string;
 }
 
@@ -214,24 +245,293 @@ export interface HuggingFaceRepoFile {
   path: string;
   size: number;
   downloadUrl: string;
+  targetRole: HubTargetRole;
+  targetVault: 'sd_vault' | 'kora_models';
+  sdCategory?: 'checkpoints' | 'loras' | 'vae' | 'encoders';
+  roleBadge: string;
+}
+
+export interface HubTokenVerificationResult {
+  ok: boolean;
+  status?: number;
+  username?: string;
+  displayName?: string;
+  detail?: string;
+  message: string;
+}
+
+export function isGatedAccessErrorMessage(errOrMsg: unknown, httpStatus?: number): boolean {
+  if (httpStatus === 401 || httpStatus === 403) return true;
+  const text =
+    errOrMsg instanceof Error
+      ? errOrMsg.message
+      : typeof errOrMsg === 'string'
+        ? errOrMsg
+        : '';
+  return /\b(401|403)\b|unauthorized|forbidden|gated|접근 토큰이 필요한/i.test(text);
+}
+
+export function formatHubBytesLabel(sizeBytes: number): string {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return '용량 미상';
+  const mb = sizeBytes / (1024 * 1024);
+  if (mb >= 1024) {
+    return `${(mb / 1024).toFixed(2)} GB`;
+  }
+  if (mb >= 1) {
+    return `${Math.round(mb)} MB`;
+  }
+  return `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
+}
+
+export async function verifyHuggingFaceToken(
+  hfToken: string
+): Promise<HubTokenVerificationResult> {
+  const clean = (hfToken || '').trim().replace(/^Bearer\s+/i, '').trim();
+  if (!clean) {
+    return { ok: false, message: '검증할 HuggingFace Access Token을 입력해 주세요.' };
+  }
+  try {
+    const res = await resolveRemoteOrJsonCall({
+      targetUrl: 'https://huggingface.co/api/whoami-v2',
+      method: 'GET',
+      token: clean,
+      noCache: true,
+      timeoutMs: 12000,
+    });
+    const data = (res.data || {}) as {
+      name?: string;
+      fullname?: string;
+      type?: string;
+      auth?: { accessToken?: { displayName?: string; role?: string } };
+    };
+    const username = (data.name || '').trim();
+    if (!username) {
+      return {
+        ok: false,
+        message: '토큰 응답에서 HuggingFace 계정 정보를 확인하지 못했습니다.',
+      };
+    }
+    const role =
+      data.auth?.accessToken?.role || data.auth?.accessToken?.displayName || '';
+    return {
+      ok: true,
+      username,
+      displayName: data.fullname || username,
+      detail: role,
+      message: `유효한 토큰입니다 · 계정: @${username}${role ? ` (${role})` : ''}`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (isGatedAccessErrorMessage(msg)) {
+      return {
+        ok: false,
+        status: 401,
+        message: '유효하지 않거나 만료된 HuggingFace Access Token입니다.',
+      };
+    }
+    return {
+      ok: false,
+      message: `HuggingFace 토큰 검증 실패: ${msg}`,
+    };
+  }
+}
+
+export async function verifyCivitaiApiKey(
+  civitaiKey: string
+): Promise<HubTokenVerificationResult> {
+  const clean = (civitaiKey || '').trim().replace(/^Bearer\s+/i, '').trim();
+  if (!clean) {
+    return { ok: false, message: '검증할 Civitai API Key를 입력해 주세요.' };
+  }
+  try {
+    const res = await resolveRemoteOrJsonCall({
+      targetUrl: 'https://civitai.com/api/v1/me',
+      method: 'GET',
+      token: clean,
+      noCache: true,
+      timeoutMs: 12000,
+    });
+    const data = (res.data || {}) as {
+      id?: number;
+      username?: string;
+      tier?: string;
+      status?: string;
+    };
+    const username = (data.username || (data.id ? `user#${data.id}` : '')).trim();
+    if (!username) {
+      return {
+        ok: false,
+        message: 'Civitai 계정 정보를 확인하지 못했습니다. API Key를 다시 확인해 주세요.',
+      };
+    }
+    const detail = [data.tier, data.status].filter(Boolean).join(' · ');
+    return {
+      ok: true,
+      username,
+      detail,
+      message: `유효한 API Key입니다 · 계정: @${username}${detail ? ` (${detail})` : ''}`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (isGatedAccessErrorMessage(msg)) {
+      return {
+        ok: false,
+        status: 401,
+        message: '유효하지 않거나 만료된 Civitai API Key입니다.',
+      };
+    }
+    return {
+      ok: false,
+      message: `Civitai 키 검증 실패: ${msg}`,
+    };
+  }
+}
+
+export function classifyHuggingFaceFile(
+  repoId: string,
+  filePath: string,
+  repoTags: string[] = [],
+  activeFilter: HuggingFaceSearchFilter = 'all'
+): {
+  targetRole: HubTargetRole;
+  targetVault: 'sd_vault' | 'kora_models';
+  sdCategory?: 'checkpoints' | 'loras' | 'vae' | 'encoders';
+  roleBadge: string;
+} {
+  const lowerPath = filePath.toLowerCase();
+  const baseName = lowerPath.split('/').pop() || lowerPath;
+  const lowerRepo = repoId.toLowerCase();
+  const normTags = repoTags.map((t) => t.toLowerCase());
+
+  if (/\.(litertlm|task)$/i.test(baseName)) {
+    return {
+      targetRole: 'llm',
+      targetVault: 'kora_models',
+      roleBadge: 'LiteRT',
+    };
+  }
+  if (/\.(tflite|onnx)$/i.test(baseName)) {
+    return {
+      targetRole: 'llm',
+      targetVault: 'kora_models',
+      roleBadge: 'TFLite/ONNX',
+    };
+  }
+
+  const isMmproj =
+    baseName.includes('mmproj') ||
+    baseName.includes('vision-proj') ||
+    baseName.includes('vision_proj') ||
+    baseName.includes('visual-proj') ||
+    baseName.includes('projector');
+
+  const repoIsDiffusion =
+    activeFilter === 'sd_dit' ||
+    normTags.some((t) => IMAGE_DIFFUSION_TAG_SET.has(t)) ||
+    isImageDiffusionText(lowerRepo);
+
+  const fileIsDiffusion =
+    /\.(safetensors|sft|ckpt)$/i.test(baseName) ||
+    baseName === 'tokenizer.json' ||
+    (baseName.endsWith('.gguf') && (repoIsDiffusion || isImageDiffusionText(lowerPath)));
+
+  if (!fileIsDiffusion) {
+    if (isMmproj) {
+      return {
+        targetRole: 'mmproj',
+        targetVault: 'kora_models',
+        roleBadge: '비전 mmproj',
+      };
+    }
+    return {
+      targetRole: 'llm',
+      targetVault: 'kora_models',
+      roleBadge: 'LLM (GGUF)',
+    };
+  }
+
+  // Image / Diffusion classification (saved strictly into kora_vault/sd_models/*)
+  if (
+    baseName === 'tokenizer.json' ||
+    /(^|[/_-])(text_encoders?|encoders?|clip_l|clip-l|clip_g|clip-g|t5xxl|t5-v1_1-xxl|umt5|clip_vision)([/_.-]|$)/i.test(
+      lowerPath
+    ) ||
+    (isMmproj && repoIsDiffusion)
+  ) {
+    return {
+      targetRole: 'sd_encoder',
+      targetVault: 'sd_vault',
+      sdCategory: 'encoders',
+      roleBadge: 'SD/DiT 인코더',
+    };
+  }
+
+  if (
+    normTags.includes('vae') ||
+    /(^|[/_-])(vae|taesd|ae\.safetensors|flux2?-vae|sdxl_vae|qwen_image_vae)([/_.-]|$)/i.test(
+      lowerPath
+    )
+  ) {
+    return {
+      targetRole: 'sd_vae',
+      targetVault: 'sd_vault',
+      sdCategory: 'vae',
+      roleBadge: 'VAE',
+    };
+  }
+
+  if (
+    normTags.includes('lora') ||
+    /(^|[/_-])(loras?|lycoris|locon|dora)([/_.-]|$)/i.test(lowerPath)
+  ) {
+    return {
+      targetRole: 'sd_lora',
+      targetVault: 'sd_vault',
+      sdCategory: 'loras',
+      roleBadge: 'LoRA',
+    };
+  }
+
+  const isDit =
+    /\b(dit|flux|moss|qwen[-_ ]?image|z[-_ ]?image|chroma|wan|ltx|lumina|hidream|anima|sd3)\b/i.test(
+      `${lowerRepo} ${lowerPath} ${normTags.join(' ')}`
+    ) || baseName.endsWith('.gguf');
+
+  if (isDit) {
+    return {
+      targetRole: 'sd_dit',
+      targetVault: 'sd_vault',
+      sdCategory: 'checkpoints',
+      roleBadge: 'DiT · q4_0',
+    };
+  }
+
+  return {
+    targetRole: 'sd_checkpoint',
+    targetVault: 'sd_vault',
+    sdCategory: 'checkpoints',
+    roleBadge: 'Checkpoint',
+  };
 }
 
 export async function searchHuggingFaceModels(
   query: string,
   hfToken?: string,
-  limit = 16,
+  limit = 20,
   filter: HuggingFaceSearchFilter = 'all'
 ): Promise<HuggingFaceRepoSearchItem[]> {
   const rawQuery = query.trim();
   let effectiveQuery = rawQuery;
   if (filter === 'gguf') {
-    effectiveQuery = rawQuery ? (/gguf/i.test(rawQuery) ? rawQuery : `${rawQuery} gguf`) : 'gguf';
+    effectiveQuery = rawQuery ? (/gguf/i.test(rawQuery) ? rawQuery : `${rawQuery} gguf`) : 'qwen3 gguf';
   } else if (filter === 'litert') {
     effectiveQuery = rawQuery
       ? /litert|task|gemma/i.test(rawQuery)
         ? rawQuery
         : `${rawQuery} litert`
       : 'litert-community';
+  } else if (filter === 'sd_dit') {
+    effectiveQuery = rawQuery || 'flux gguf';
   } else if (filter === 'onnx_tflite') {
     effectiveQuery = rawQuery
       ? /onnx|tflite/i.test(rawQuery)
@@ -239,7 +539,7 @@ export async function searchHuggingFaceModels(
         : `${rawQuery} onnx`
       : 'onnx';
   } else if (!rawQuery) {
-    effectiveQuery = 'litert-community';
+    effectiveQuery = 'gguf';
   }
 
   const fetchLimit = Math.min(48, Math.max(limit * 2, 24));
@@ -251,6 +551,8 @@ export async function searchHuggingFaceModels(
   });
   if (filter === 'gguf') {
     params.set('filter', 'gguf');
+  } else if (filter === 'sd_dit' && !rawQuery) {
+    params.set('filter', 'text-to-image');
   }
   const url = `https://huggingface.co/api/models?${params.toString()}`;
   const res = await resolveRemoteOrJsonCall({
@@ -260,21 +562,41 @@ export async function searchHuggingFaceModels(
     timeoutMs: 15000,
   });
   const list = Array.isArray(res.data) ? res.data : [];
-  return (list as Array<{
-    id?: string;
-    modelId?: string;
-    downloads?: number;
-    likes?: number;
-    tags?: string[];
-    pipeline_tag?: string;
-    lastModified?: string;
-  }>)
+  return (
+    list as Array<{
+      id?: string;
+      modelId?: string;
+      downloads?: number;
+      likes?: number;
+      tags?: string[];
+      pipeline_tag?: string;
+      gated?: boolean | string;
+      lastModified?: string;
+    }>
+  )
     .filter((item) => {
       const repoId = item.id || item.modelId || '';
       if (!repoId) return false;
       const tags = (item.tags || []).map((t) => t.toLowerCase());
-      if (tags.some((t) => IMAGE_DIFFUSION_TAG_SET.has(t))) return false;
-      if (isImageDiffusionText(repoId)) return false;
+      const pipe = (item.pipeline_tag || '').toLowerCase();
+      const isDiff =
+        tags.some((t) => IMAGE_DIFFUSION_TAG_SET.has(t)) ||
+        pipe === 'text-to-image' ||
+        pipe === 'image-to-image' ||
+        isImageDiffusionText(repoId);
+
+      if (filter === 'gguf' || filter === 'litert' || filter === 'onnx_tflite') {
+        if (isDiff) return false;
+      } else if (filter === 'sd_dit') {
+        if (
+          !isDiff &&
+          !tags.includes('safetensors') &&
+          !tags.includes('gguf') &&
+          pipe === 'text-generation'
+        ) {
+          return false;
+        }
+      }
       return true;
     })
     .map((item) => ({
@@ -282,6 +604,8 @@ export async function searchHuggingFaceModels(
       downloads: item.downloads || 0,
       likes: item.likes || 0,
       tags: item.tags || [],
+      pipelineTag: item.pipeline_tag,
+      gated: item.gated,
       lastModified: (item.lastModified || '').slice(0, 10),
     }))
     .slice(0, limit);
@@ -290,42 +614,409 @@ export async function searchHuggingFaceModels(
 export async function fetchHuggingFaceRepoFiles(
   repoId: string,
   hfToken?: string,
-  filter: HuggingFaceSearchFilter = 'all'
+  filter: HuggingFaceSearchFilter = 'all',
+  hintTags: string[] = []
 ): Promise<HuggingFaceRepoFile[]> {
-  const url = `https://huggingface.co/api/models/${repoId}/tree/main?recursive=true`;
-  const res = await resolveRemoteOrJsonCall({
-    targetUrl: url,
+  // Primary: /api/models/{repoId}?blobs=true (works on any default branch, includes file sizes & gated check)
+  const modelMetaUrl = `https://huggingface.co/api/models/${repoId}?blobs=true`;
+  let rawEntries: Array<{ path: string; size: number }> = [];
+  let mergedTags: string[] = [...hintTags];
+
+  const metaRes = await resolveRemoteOrJsonCall({
+    targetUrl: modelMetaUrl,
     method: 'GET',
     token: hfToken,
     timeoutMs: 15000,
   });
-  const list = Array.isArray(res.data) ? res.data : [];
-  return (list as Array<{ type?: string; path?: string; size?: number }>)
+  const metaObj = (metaRes.data || {}) as {
+    tags?: string[];
+    pipeline_tag?: string;
+    siblings?: Array<{ rfilename?: string; size?: number; lfs?: { size?: number } }>;
+  };
+  if (Array.isArray(metaObj.tags)) {
+    mergedTags = Array.from(new Set([...mergedTags, ...metaObj.tags]));
+  }
+  if (metaObj.pipeline_tag) {
+    mergedTags.push(metaObj.pipeline_tag);
+  }
+  if (Array.isArray(metaObj.siblings) && metaObj.siblings.length > 0) {
+    rawEntries = metaObj.siblings
+      .filter((s) => Boolean(s.rfilename))
+      .map((s) => ({
+        path: s.rfilename || '',
+        size: s.size ?? s.lfs?.size ?? 0,
+      }));
+  }
+
+  // Fallback to /tree/main if siblings lacked byte sizes
+  if (rawEntries.length === 0 || rawEntries.every((e) => e.size === 0)) {
+    try {
+      const treeRes = await resolveRemoteOrJsonCall({
+        targetUrl: `https://huggingface.co/api/models/${repoId}/tree/main?recursive=true`,
+        method: 'GET',
+        token: hfToken,
+        timeoutMs: 15000,
+      });
+      const treeList = Array.isArray(treeRes.data) ? treeRes.data : [];
+      const fromTree = (treeList as Array<{ type?: string; path?: string; size?: number; lfs?: { size?: number } }>)
+        .filter((f) => f.type === 'file' && Boolean(f.path))
+        .map((f) => ({
+          path: f.path || '',
+          size: f.size ?? f.lfs?.size ?? 0,
+        }));
+      if (fromTree.length > 0) {
+        rawEntries = fromTree;
+      }
+    } catch {
+      // Keep metaObj.siblings fallback
+    }
+  }
+
+  return rawEntries
     .filter((f) => {
-      if (f.type !== 'file' || !f.path) return false;
+      if (!f.path) return false;
       const lower = f.path.toLowerCase();
+      const base = lower.split('/').pop() || lower;
       if (filter === 'gguf') {
         if (!lower.endsWith('.gguf')) return false;
+        if (isImageDiffusionText(lower) && !base.includes('mmproj')) return false;
       } else if (filter === 'litert') {
         if (!/\.(litertlm|task)$/i.test(lower)) return false;
+      } else if (filter === 'sd_dit') {
+        if (!(/\.(safetensors|sft|gguf|ckpt)$/i.test(lower) || base === 'tokenizer.json')) {
+          return false;
+        }
       } else if (filter === 'onnx_tflite') {
         if (!/\.(onnx|tflite)$/i.test(lower)) return false;
       } else {
-        if (!/\.(gguf|litertlm|task|onnx|tflite)$/i.test(lower)) return false;
+        if (
+          !(
+            /\.(gguf|litertlm|task|safetensors|sft|ckpt|onnx|tflite)$/i.test(lower) ||
+            base === 'tokenizer.json'
+          )
+        ) {
+          return false;
+        }
       }
-      if (isImageDiffusionText(lower)) return false;
       return true;
     })
-    .map((f) => ({
-      path: f.path || '',
-      size: f.size || 0,
-      downloadUrl: `https://huggingface.co/${repoId}/resolve/main/${(f.path || '')
-        .split('/')
-        .map((seg) => encodeURIComponent(seg))
-        .join('/')}`,
-    }))
-    .sort((a, b) => a.size - b.size)
-    .slice(0, 40);
+    .map((f) => {
+      const cls = classifyHuggingFaceFile(repoId, f.path, mergedTags, filter);
+      return {
+        path: f.path,
+        size: f.size || 0,
+        downloadUrl: `https://huggingface.co/${repoId}/resolve/main/${f.path
+          .split('/')
+          .map((seg) => encodeURIComponent(seg))
+          .join('/')}`,
+        targetRole: cls.targetRole,
+        targetVault: cls.targetVault,
+        sdCategory: cls.sdCategory,
+        roleBadge: cls.roleBadge,
+      };
+    })
+    .sort((a, b) => (a.size || Number.MAX_SAFE_INTEGER) - (b.size || Number.MAX_SAFE_INTEGER))
+    .slice(0, 60);
+}
+
+// ============================================================================
+// 1B. Civitai REST API v1 Search & Model Versions Mapper
+// ============================================================================
+
+export interface CivitaiVersionFileItem {
+  id: number;
+  name: string;
+  sizeBytes: number;
+  sizeLabel: string;
+  downloadUrl: string;
+  primary: boolean;
+  format?: string;
+  fp?: string;
+  downloadItem: HubDownloadItem;
+}
+
+export interface CivitaiModelVersionItem {
+  id: number;
+  name: string;
+  baseModel: string;
+  publishedAt: string;
+  thumbnailUrl?: string;
+  files: CivitaiVersionFileItem[];
+}
+
+export interface CivitaiModelSearchItem {
+  id: number;
+  name: string;
+  type: string;
+  nsfw: boolean;
+  creator: string;
+  downloads: number;
+  likes: number;
+  tags: string[];
+  baseModel: string;
+  thumbnailUrl?: string;
+  versions: CivitaiModelVersionItem[];
+}
+
+function classifyCivitaiTarget(
+  civitaiType: string,
+  baseModel: string,
+  modelName: string,
+  fileName: string,
+  fileType?: string
+): {
+  targetRole: HubTargetRole;
+  sdCategory: 'checkpoints' | 'loras' | 'vae' | 'encoders';
+  category: HubDownloadItem['category'];
+  roleBadge: string;
+} {
+  const normType = (fileType === 'VAE' ? 'VAE' : civitaiType || '').trim().toLowerCase();
+  if (normType === 'lora' || normType === 'locon' || normType === 'dora') {
+    return {
+      targetRole: 'sd_lora',
+      sdCategory: 'loras',
+      category: 'lora',
+      roleBadge: 'LoRA',
+    };
+  }
+  if (normType === 'vae') {
+    return {
+      targetRole: 'sd_vae',
+      sdCategory: 'vae',
+      category: 'vae',
+      roleBadge: 'VAE',
+    };
+  }
+  if (normType === 'textualinversion') {
+    return {
+      targetRole: 'sd_encoder',
+      sdCategory: 'encoders',
+      category: 'encoder',
+      roleBadge: 'Embedding',
+    };
+  }
+
+  const hay = `${baseModel} ${modelName} ${fileName}`.toLowerCase();
+  const isDit =
+    /\b(flux|sd\s*3|sd3|wan|chroma|qwen|moss|z-?image|lumina|hidream|anima|dit)\b/i.test(hay) ||
+    fileName.toLowerCase().endsWith('.gguf');
+
+  if (isDit) {
+    return {
+      targetRole: 'sd_dit',
+      sdCategory: 'checkpoints',
+      category: 'image',
+      roleBadge: 'DiT · q4_0',
+    };
+  }
+  return {
+    targetRole: 'sd_checkpoint',
+    sdCategory: 'checkpoints',
+    category: 'image',
+    roleBadge: 'Checkpoint',
+  };
+}
+
+export async function searchCivitaiModels(options: {
+  query?: string;
+  type?: CivitaiModelTypeFilter;
+  baseModel?: CivitaiBaseModelFilter;
+  nsfw?: boolean;
+  civitaiToken?: string;
+  limit?: number;
+}): Promise<CivitaiModelSearchItem[]> {
+  const {
+    query = '',
+    type = 'Checkpoint',
+    baseModel = 'all',
+    nsfw = false,
+    civitaiToken,
+    limit = 20,
+  } = options;
+
+  const params = new URLSearchParams();
+  params.set('limit', String(Math.min(40, Math.max(1, limit))));
+  params.set('sort', 'Most Downloaded');
+  params.set('nsfw', nsfw ? 'true' : 'false');
+  if (type) {
+    params.set('types', type);
+  }
+  const cleanQuery = query.trim();
+  if (cleanQuery) {
+    // Note: Civitai v1 forbids combining `query` with `page` (returns HTTP 400).
+    params.set('query', cleanQuery);
+  }
+  if (baseModel === 'SDXL') {
+    params.append('baseModels', 'SDXL 1.0');
+  } else if (baseModel === 'Illustrious') {
+    params.append('baseModels', 'Illustrious');
+  } else if (baseModel === 'Pony') {
+    params.append('baseModels', 'Pony');
+  } else if (baseModel === 'Flux') {
+    params.append('baseModels', 'Flux.1 D');
+    params.append('baseModels', 'Flux.1 S');
+  } else if (baseModel === 'SD 1.5') {
+    params.append('baseModels', 'SD 1.5');
+  }
+
+  const url = `https://civitai.com/api/v1/models?${params.toString()}`;
+  const res = await resolveRemoteOrJsonCall({
+    targetUrl: url,
+    method: 'GET',
+    token: civitaiToken,
+    timeoutMs: 18000,
+  });
+
+  const payload = (res.data || {}) as {
+    items?: Array<{
+      id?: number;
+      name?: string;
+      type?: string;
+      nsfw?: boolean;
+      tags?: string[];
+      creator?: { username?: string };
+      stats?: { downloadCount?: number; thumbsUpCount?: number };
+      modelVersions?: Array<{
+        id?: number;
+        name?: string;
+        baseModel?: string;
+        publishedAt?: string;
+        downloadUrl?: string;
+        images?: Array<{
+          url?: string;
+          type?: string;
+          nsfw?: boolean | string;
+          nsfwLevel?: number;
+        }>;
+        files?: Array<{
+          id?: number;
+          name?: string;
+          type?: string;
+          sizeKB?: number;
+          downloadUrl?: string;
+          primary?: boolean;
+          metadata?: { format?: string; size?: string; fp?: string };
+        }>;
+      }>;
+    }>;
+  };
+
+  const rawItems = Array.isArray(payload.items) ? payload.items : [];
+  return rawItems
+    .filter((m) => Boolean(m?.id && m?.name) && (nsfw || !m.nsfw))
+    .map((m) => {
+      const modelId = m.id!;
+      const modelName = (m.name || '').trim();
+      const modelType = m.type || type;
+      const versions: CivitaiModelVersionItem[] = (m.modelVersions || [])
+        .filter((v) => Boolean(v?.id))
+        .slice(0, 8)
+        .map((v) => {
+          const verId = v.id!;
+          const verName = (v.name || 'v1.0').trim();
+          const verBase = (v.baseModel || '').trim() || 'SDXL';
+
+          const candidateImgs = (v.images || []).filter((img) => {
+            if (!img?.url || img.type === 'video') return false;
+            if (!nsfw) {
+              if (img.nsfw === true) return false;
+              if (typeof img.nsfw === 'string' && img.nsfw !== 'None') return false;
+              if (typeof img.nsfwLevel === 'number' && img.nsfwLevel > 2) return false;
+            }
+            return true;
+          });
+          const thumb = candidateImgs[0]?.url;
+
+          const rawFiles = Array.isArray(v.files) ? v.files : [];
+          const validFiles = rawFiles.filter(
+            (f) => Boolean(f?.name) && f.type !== 'Training Data'
+          );
+          const effectiveFiles = validFiles.length > 0 ? validFiles : rawFiles;
+
+          const mappedFiles: CivitaiVersionFileItem[] = effectiveFiles
+            .filter((f) => Boolean(f?.name))
+            .map((f, idx) => {
+              const fName = (f.name || `civitai_${verId}.safetensors`).trim();
+              const sizeBytes = Math.max(0, Math.round((f.sizeKB || 0) * 1024));
+              const sizeMB = Math.max(1, Math.round(sizeBytes / (1024 * 1024)));
+              const sizeLabel = formatHubBytesLabel(sizeBytes);
+              const dlUrl =
+                f.downloadUrl ||
+                v.downloadUrl ||
+                `https://civitai.com/api/download/models/${verId}`;
+              const cls = classifyCivitaiTarget(
+                modelType,
+                verBase,
+                modelName,
+                fName,
+                f.type
+              );
+
+              const downloadItem: HubDownloadItem = {
+                id: `civitai-${modelId}-${verId}-${f.id || idx}`,
+                name: `${modelName} (${verName})`,
+                subtitle: `${verBase} · ${modelType}`,
+                source: 'civitai',
+                category: cls.category,
+                subdir: cls.sdCategory,
+                fileName: fName,
+                downloadUrl: dlUrl,
+                sizeLabel,
+                sizeMB,
+                baseArch: verBase as HubDownloadItem['baseArch'],
+                runtimeTag: cls.roleBadge,
+                targetRole: cls.targetRole,
+                targetVault: 'sd_vault',
+                sdCategory: cls.sdCategory,
+                civitaiModelId: modelId,
+                civitaiVersionId: verId,
+                civitaiType: modelType,
+                civitaiBaseModel: verBase,
+                thumbnailUrl: thumb,
+              };
+
+              return {
+                id: f.id || idx,
+                name: fName,
+                sizeBytes,
+                sizeLabel,
+                downloadUrl: dlUrl,
+                primary: Boolean(f.primary || idx === 0),
+                format: f.metadata?.format,
+                fp: f.metadata?.fp,
+                downloadItem,
+              };
+            });
+
+          return {
+            id: verId,
+            name: verName,
+            baseModel: verBase,
+            publishedAt: (v.publishedAt || '').slice(0, 10),
+            thumbnailUrl: thumb,
+            files: mappedFiles,
+          };
+        })
+        .filter((v) => v.files.length > 0);
+
+      const firstThumb = versions.find((v) => v.thumbnailUrl)?.thumbnailUrl;
+      const primaryBase = versions[0]?.baseModel || '';
+
+      return {
+        id: modelId,
+        name: modelName,
+        type: modelType,
+        nsfw: Boolean(m.nsfw),
+        creator: m.creator?.username || 'Civitai',
+        downloads: m.stats?.downloadCount || 0,
+        likes: m.stats?.thumbsUpCount || 0,
+        tags: (m.tags || []).slice(0, 6),
+        baseModel: primaryBase,
+        thumbnailUrl: firstThumb,
+        versions,
+      };
+    })
+    .filter((m) => m.versions.length > 0);
 }
 
 // ============================================================================

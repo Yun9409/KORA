@@ -11,6 +11,7 @@ export type AppTab =
   | 'rpgmaker'
   | 'locale'
   | 'models'
+  | 'model_hub'
   | 'aicore'
   | 'presets'
   | 'agents'

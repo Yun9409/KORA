@@ -38,6 +38,8 @@ export function getWorkspaceBadgeMeta(
       return { bg: '#4285F4', meta: '캐릭터 채팅' };
     case 'builtin_aicore':
       return { bg: '#0284C7', meta: '온디바이스 AI' };
+    case 'builtin_model_hub':
+      return { bg: '#EC4899', meta: 'HF · Civitai' };
     case 'builtin_presets':
       return { bg: '#0D9488', meta: '프롬프트 · 샘플링' };
     case 'builtin_agents':
@@ -75,6 +77,8 @@ export function isCartridgeTabActive(
       return activeTab === 'risu';
     case 'builtin_aicore':
       return activeTab === 'aicore';
+    case 'builtin_model_hub':
+      return activeTab === 'model_hub';
     case 'builtin_presets':
       return activeTab === 'presets';
     case 'builtin_agents':
