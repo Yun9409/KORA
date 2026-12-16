@@ -304,13 +304,13 @@ function buildInitialSessionsMap(
 }
 
 const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
-  home: 'KORA',
+  home: 'Rona AI',
   risu: 'RisuAI',
   chat: '채팅',
   group: '그룹',
   ltm: '기억',
   image: '갤러리',
-  sd_studio: '이미지 스튜디오',
+  sd_studio: 'Lana',
   webui: '웹 스튜디오',
   workshop: '공방',
   rpgmaker: '게임',
@@ -1210,6 +1210,10 @@ export default function App() {
     const applyTheme = () => {
       const effective = resolveEffectiveTheme(settings.theme);
       document.documentElement.classList.toggle('dark', effective === 'dark');
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', effective === 'dark' ? '#0F1117' : '#FFFFFF');
+      }
     };
     applyTheme();
     if (settings.theme !== 'system' || typeof window === 'undefined' || !window.matchMedia) {
@@ -2064,7 +2068,7 @@ export default function App() {
     group: t('app.group'),
     ltm: t('app.ltm'),
     image: t('app.image'),
-    sd_studio: '이미지 스튜디오',
+    sd_studio: 'Lana',
     webui: t('app.webui'),
     workshop: t('app.workshop'),
     rpgmaker: t('app.rpgmaker'),
@@ -2102,18 +2106,18 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion={settings.smoothMotionEnabled === false ? 'always' : 'user'}>
-    <div className="relative flex flex-col h-[100dvh] w-full overflow-hidden text-[#1F1F1F] dark:text-[#E3E3E3]">
+    <div className="relative flex flex-col h-[100dvh] w-full overflow-hidden text-[#1E293B] dark:text-[#F1F5F9]">
       <LiquidGlassDefs enabled={settings.liquidGlassEnabled !== false} />
       {/* Fixed Ambient Backdrop or Custom Wallpaper Layer */}
       {wallpaper.dataUrl ? (
-        <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#F8F9FA] dark:bg-[#0E1014]">
+        <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#FFFFFF] dark:bg-[#0F1117]">
           <img
             src={wallpaper.dataUrl}
             alt=""
             className="w-full h-full object-cover select-none"
           />
           <div
-            className="absolute inset-0 bg-black dark:bg-[#0E1014]"
+            className="absolute inset-0 bg-black dark:bg-[#0F1117]"
             style={{ opacity: Math.min(0.85, Math.max(0, wallpaper.dim / 100)) }}
           />
         </div>

@@ -379,7 +379,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       const lower = picked.name.toLowerCase();
       if (isExcludedImageModelPath(picked.path) || !isSupportedLocalLlmFile(lower)) {
         setError(
-          `지원하지 않는 파일입니다 (${picked.name}). 로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용이며, 이미지 모델은 SD 스튜디오 또는 ComfyUI/Forge에서 관리해 주세요.`
+          `지원하지 않는 파일입니다 (${picked.name}). 로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용이며, 이미지 모델은 Lana(이미지 생성) 또는 ComfyUI/Forge에서 관리해 주세요.`
         );
         return;
       }
@@ -406,7 +406,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     if (!file) return;
     if (!isSupportedLocalLlmFile(file.name)) {
       setError(
-        '로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용입니다. 이미지 모델은 SD 스튜디오 또는 ComfyUI/Forge에서 설정해 주세요.'
+        '로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용입니다. 이미지 모델은 Lana(이미지 생성) 또는 ComfyUI/Forge에서 설정해 주세요.'
       );
       return;
     }

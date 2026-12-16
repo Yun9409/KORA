@@ -757,8 +757,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                이미지 스튜디오
+                Lana
               </h1>
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hidden sm:inline shrink-0">
+                이미지 생성
+              </span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 max-w-[190px] truncate ${
                   selectedModel?.kind === 'api' && selectedModel.apiEndpoint

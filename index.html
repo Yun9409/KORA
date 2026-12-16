@@ -3,12 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>KORA — AI 창작 스튜디오</title>
+    <meta name="color-scheme" content="light dark" />
+    <title>Rona AI</title>
     <meta
       name="description"
       content="로컬 AI 모델과 캐릭터 채팅, 이미지 생성, 게임을 한곳에서 다루는 모듈형 스튜디오"
     />
-    <meta property="og:title" content="KORA" />
+    <meta property="og:title" content="Rona AI" />
     <meta
       property="og:description"
       content="로컬 AI 모델과 API를 연결해 쓰는 모듈형 창작 스튜디오"
@@ -19,7 +20,7 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="theme-color" content="#0E1014" />
+    <meta name="theme-color" content="#0F1117" />
     <style>
       #kora-boot-splash {
         position: fixed;
@@ -30,7 +31,7 @@
         align-items: center;
         justify-content: center;
         gap: 16px;
-        background-color: #0E1014;
+        background-color: #0F1117;
         transition:
           opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
           transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -48,8 +49,8 @@
         font-family: "One UI Sans APP VF", "SamsungOne", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         font-size: 15px;
         font-weight: 700;
-        letter-spacing: 0.14em;
-        color: #F3F5F8;
+        letter-spacing: 0.10em;
+        color: #F1F5F9;
       }
       #kora-boot-splash .kora-splash-track {
         width: 72px;
@@ -62,35 +63,23 @@
         width: 46%;
         height: 100%;
         border-radius: 9999px;
-        background: linear-gradient(90deg, transparent, #A8C7FA, #C2E7FF, transparent);
+        background: linear-gradient(90deg, transparent, #29B6F6, #F472B6, transparent);
         animation: koraSplashBar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
       }
     </style>
   </head>
-  <body class="bg-[#F8F9FA] text-[#1F1F1F] dark:bg-[#0E1014] dark:text-[#E3E3E3] antialiased selection:bg-[#A8C7FA]/25 selection:text-[#A8C7FA]">
+  <body class="bg-[#FFFFFF] text-[#1E293B] dark:bg-[#0F1117] dark:text-[#F1F5F9] antialiased selection:bg-[#29B6F6]/25 selection:text-[#0284C7] dark:selection:bg-[#F472B6]/25 dark:selection:text-[#F472B6]">
     <div id="kora-boot-splash" aria-hidden="true">
       <svg width="80" height="80" viewBox="0 0 108 108" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="ks-bg" x1="12" y1="8" x2="96" y2="100" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#121622" />
-            <stop offset="1" stop-color="#090B10" />
-          </linearGradient>
-          <linearGradient id="ks-upper" x1="46" y1="52" x2="80" y2="26" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#38BDF8" />
-            <stop offset="1" stop-color="#6366F1" />
-          </linearGradient>
-          <linearGradient id="ks-lower" x1="46" y1="56" x2="80" y2="82" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#6366F1" />
-            <stop offset="1" stop-color="#4338CA" />
-          </linearGradient>
-        </defs>
-        <rect x="4" y="4" width="100" height="100" rx="24" fill="url(#ks-bg)" />
-        <rect x="4.5" y="4.5" width="99" height="99" rx="23.5" stroke="rgba(255,255,255,0.10)" stroke-width="1" />
-        <path d="M31.5,26 H37.5 A3.5,3.5 0 0 1 41,29.5 V78.5 A3.5,3.5 0 0 1 37.5,82 H31.5 A3.5,3.5 0 0 1 28,78.5 V29.5 A3.5,3.5 0 0 1 31.5,26 Z" fill="#F8FAFC" />
-        <path d="M46.4,49.5 L66.5,27.2 A3.5,3.5 0 0 1 69.1,26 H77.2 C79.9,26 81.3,29.2 79.4,31.2 L59.4,51.2 A3.5,3.5 0 0 1 56.9,52.2 H48.2 C45.8,52.2 44.7,51.4 46.4,49.5 Z" fill="url(#ks-upper)" />
-        <path d="M46.4,58.5 L66.5,80.8 A3.5,3.5 0 0 0 69.1,82 H77.2 C79.9,82 81.3,78.8 79.4,76.8 L59.4,56.8 A3.5,3.5 0 0 0 56.9,55.8 H48.2 C45.8,55.8 44.7,56.6 46.4,58.5 Z" fill="url(#ks-lower)" />
+        <rect x="4" y="4" width="100" height="100" rx="24" fill="#28B4F1" />
+        <path d="M18.2,37.2 C27.8,41.3 42.2,48.2 49.6,60.6 L49.6,67.8 C39.2,69.0 28.5,64.5 23.5,54.4 C21.0,49.4 19.2,42.6 18.2,37.2 Z" fill="#FFFFFF" stroke="#378AD3" stroke-width="1.35" stroke-linejoin="round" />
+        <path d="M89.8,37.2 C80.2,41.3 65.8,48.2 58.4,60.6 L58.4,67.8 C68.8,69.0 79.5,64.5 84.5,54.4 C87.0,49.4 88.8,42.6 89.8,37.2 Z" fill="#FFFFFF" stroke="#378AD3" stroke-width="1.35" stroke-linejoin="round" />
+        <path d="M35.8,52.5 C40.4,54.5 45.4,59.4 49.2,64.5 C44.0,64.3 39.7,61.4 36.8,56.5 C35.9,55.0 35.5,53.5 35.8,52.5 Z" fill="#DCEFFD" />
+        <path d="M72.2,52.5 C67.6,54.5 62.6,59.4 58.8,64.5 C64.0,64.3 68.3,61.4 71.2,56.5 C72.1,55.0 72.5,53.5 72.2,52.5 Z" fill="#DCEFFD" />
+        <circle cx="80.6" cy="46.2" r="2.5" stroke="#28B4F1" stroke-width="1.45" fill="none" />
+        <path d="M50.8,59.4 C52.4,59.9 55.6,59.9 57.2,59.4 C58.3,59.1 59.0,60.5 59.0,64.5 C59.0,68.5 58.3,70.0 57.1,69.8 C55.5,69.4 52.5,69.4 50.9,69.8 C49.7,70.0 49.0,68.5 49.0,64.5 C49.0,60.5 49.7,59.1 50.8,59.4 Z" fill="#FFFFFF" stroke="#378AD3" stroke-width="1.35" stroke-linejoin="round" />
       </svg>
-      <div class="kora-splash-title">KORA</div>
+      <div class="kora-splash-title">Rona AI</div>
       <div class="kora-splash-track"><div class="kora-splash-bar"></div></div>
     </div>
     <div id="root"></div>

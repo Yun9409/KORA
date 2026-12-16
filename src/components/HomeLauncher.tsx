@@ -225,18 +225,27 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         {/* Hero Intro (Google AI Edge Gallery Style) */}
         <section className="px-0.5 space-y-2.5">
           <div className="flex items-baseline justify-between gap-2">
-            <h1 className="text-[26px] sm:text-[32px] font-semibold tracking-tight leading-tight text-slate-900 dark:text-[#E3E3E3]">
-              KORA{' '}
-              <span className="text-[#1A73E8] dark:text-[#A8C7FA]">Studio</span>
+            <h1 className="text-[26px] sm:text-[32px] font-semibold tracking-tight leading-tight text-[#1E293B] dark:text-[#F1F5F9]">
+              Rona{' '}
+              <span className="text-[#29B6F6] dark:text-[#F472B6]">AI</span>
             </h1>
           </div>
-          <p className="text-[13px] sm:text-sm text-slate-600 dark:text-[#C4C7C5] leading-relaxed max-w-xl">
+          <p className="text-[13px] sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
             온디바이스 AI 모델과 창작 도구를 한곳에서 바로 실행해 보세요.
           </p>
           <button
             type="button"
-            onClick={(e) => onOpenApp('models', getClickOrigin(e), '#A8C7FA')}
-            className="kora-glass-pill kora-press inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-full text-xs font-medium text-[#1A73E8] dark:text-[#A8C7FA]"
+            onClick={(e) =>
+              onOpenApp(
+                'models',
+                getClickOrigin(e),
+                typeof document !== 'undefined' &&
+                  document.documentElement.classList.contains('dark')
+                  ? '#F472B6'
+                  : '#29B6F6'
+              )
+            }
+            className="kora-glass-pill kora-press inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-full text-xs font-medium text-[var(--kora-accent-text)]"
           >
             <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0 opacity-85" />
             <span className="truncate">현재 모델: {currentModelLabel}</span>
@@ -368,7 +377,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                       type="button"
                       disabled={editMode}
                       onClick={(e) => onLaunchCartridge(pack, getClickOrigin(e))}
-                      className="flex-1 text-left p-4 sm:p-5 flex flex-col justify-between min-h-[152px] sm:min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#A8C7FA] disabled:cursor-default"
+                      className="flex-1 text-left p-4 sm:p-5 flex flex-col justify-between min-h-[152px] sm:min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--kora-accent)] disabled:cursor-default"
                     >
                       <div
                         className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center text-white shrink-0 overflow-hidden"

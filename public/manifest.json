@@ -1,11 +1,11 @@
 {
-  "name": "KORA",
-  "short_name": "KORA",
+  "name": "Rona AI",
+  "short_name": "Rona AI",
   "description": "모듈형 로컬 AI 스튜디오 & 창작 허브",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0E1014",
-  "theme_color": "#0E1014",
+  "background_color": "#0F1117",
+  "theme_color": "#0F1117",
   "icons": [
     {
       "src": "/icon-192.png",

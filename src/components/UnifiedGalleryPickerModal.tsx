@@ -224,7 +224,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {imageOnly.length === 0
-                  ? '이미지 스튜디오나 WebUI 브라우저에서 이미지를 생성하면 자동으로 표시됩니다.'
+                  ? 'Lana(이미지 생성)나 WebUI 브라우저에서 이미지를 생성하면 자동으로 표시됩니다.'
                   : '다른 검색어를 입력하거나 검색어를 지워보세요.'}
               </p>
             </div>

@@ -1146,7 +1146,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Top Control Row */}
         <div className="flex items-center justify-between gap-3 px-1">
           <div>
-            <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+            <p className="text-[11px] font-semibold tracking-wide text-[var(--kora-accent-text)]">
+              {t('brand')}
+            </p>
+            <h1 className="text-base sm:text-lg font-bold text-[#1E293B] dark:text-[#F1F5F9]">
               {t('settings.title')}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -1383,7 +1386,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   title="앱 버전"
                 >
                   <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    KORA Studio {installedVersionClean}
+                    Rona AI {installedVersionClean}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {showDiagnosticShas && diagnosticOverview
@@ -1632,11 +1635,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onClick={() => onUpdateSettings({ theme: 'system' })}
                       className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         settings.theme === 'system'
-                          ? 'kora-glass-pill border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          ? 'kora-glass-pill border border-[var(--kora-accent)]/55 bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
                           : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      <Monitor className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                      <Monitor className="w-3.5 h-3.5 text-[var(--kora-accent)] shrink-0" />
                       {t('theme.system')}
                     </button>
                     <button
@@ -1644,11 +1647,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onClick={() => onUpdateSettings({ theme: 'light' })}
                       className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         settings.theme === 'light'
-                          ? 'kora-glass-pill border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          ? 'kora-glass-pill border border-[var(--kora-accent)]/55 bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
                           : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <Sun className="w-3.5 h-3.5 text-[#29B6F6] shrink-0" />
                       {t('theme.light')}
                     </button>
                     <button
@@ -1656,11 +1659,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onClick={() => onUpdateSettings({ theme: 'dark' })}
                       className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         settings.theme === 'dark'
-                          ? 'kora-glass-pill border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          ? 'kora-glass-pill border border-[var(--kora-accent)]/55 bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
                           : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      <Moon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <Moon className="w-3.5 h-3.5 text-[#F472B6] shrink-0" />
                       {t('theme.dark')}
                     </button>
                   </div>
@@ -1974,7 +1977,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         onClick={() => onUpdateSettings({ uiGlassOpacity: mode.v })}
                         className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
                           active
-                            ? 'kora-glass-pill border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                            ? 'kora-glass-pill border border-[var(--kora-accent)]/55 bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
                             : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                         }`}
                       >
@@ -3296,7 +3299,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       className="kora-btn-primary h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1"
                     >
                       <Sparkles className="w-3 h-3" />
-                      이미지 스튜디오 열기
+                      Lana (이미지 생성) 열기
                     </button>
                   )}
                 </div>

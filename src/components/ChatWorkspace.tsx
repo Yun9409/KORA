@@ -4552,9 +4552,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={onOpenSdStudio}
-                            className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline"
+                            className="text-[11px] font-semibold text-[var(--kora-accent-text)] hover:underline"
                           >
-                            이미지 스튜디오
+                            Lana (이미지 생성)
                           </button>
                         )}
                       </div>

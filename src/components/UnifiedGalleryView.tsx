@@ -1146,10 +1146,10 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenSdStudio}
-                className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center justify-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-[var(--kora-accent-text)] flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                이미지 스튜디오
+                Lana
               </button>
             )}
             <button
@@ -1424,7 +1424,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 {items.length === 0 ? '저장된 이미지 · 영상이 없습니다' : '검색 결과가 없습니다'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                이미지 스튜디오 또는 WebUI 브라우저에서 이미지나 영상을 생성하면 이곳에 모입니다.
+                Lana(이미지 생성) 또는 WebUI 브라우저에서 이미지나 영상을 생성하면 이곳에 모입니다.
               </p>
             </div>
             <div className="grid grid-cols-2 sm:flex items-center justify-center gap-2 pt-1 w-full sm:w-auto max-w-xs sm:max-w-none">
@@ -1432,10 +1432,10 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenSdStudio}
-                  className="h-9 px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2a8ff0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  className="kora-btn-primary h-9 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  이미지 스튜디오 열기
+                  Lana 열기
                 </button>
               )}
               <button

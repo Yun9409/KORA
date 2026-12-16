@@ -42,7 +42,7 @@ export const CollapsibleBlock: React.FC<CollapsibleBlockProps> = ({
           type="button"
           onClick={toggle}
           aria-expanded={isOpen}
-          className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A8C7FA] rounded-xl"
+          className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--kora-accent)] rounded-xl"
         >
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-[#E3E3E3] truncate">
