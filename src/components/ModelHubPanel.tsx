@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Check,
@@ -22,19 +23,28 @@ import {
 import type { EngineSettings, LocalModel } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import {
+  CIVITAI_MODEL_TYPE_OPTIONS,
+  CIVITAI_PERIOD_OPTIONS,
+  CIVITAI_SORT_OPTIONS,
   CURATED_ONDEVICE_PACKAGES,
   fetchHuggingFaceRepoFiles,
   formatHubBytesLabel,
+  groupCivitaiBaseModels,
   isGatedAccessErrorMessage,
+  loadMergedCivitaiBaseModels,
   searchCivitaiModels,
   searchHuggingFaceModels,
+  syncCivitaiBaseModelsFromEnums,
   type CivitaiBaseModelFilter,
   type CivitaiModelSearchItem,
   type CivitaiModelTypeFilter,
+  type CivitaiPeriodOption,
+  type CivitaiSortOption,
   type HubDownloadItem,
   type HuggingFaceRepoFile,
   type HuggingFaceRepoSearchItem,
   type HuggingFaceSearchFilter,
+  type HuggingFaceSortOption,
   type ModelHubLaunchContext,
 } from '../utils/modelHubAndComfy';
 import {
@@ -98,6 +108,9 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const [hfFilter, setHfFilter] = useState<HuggingFaceSearchFilter>(
     initialContext?.hfFilter || 'all'
   );
+  const [hfSort, setHfSort] = useState<HuggingFaceSortOption>(
+    initialContext?.hfSort || 'downloads'
+  );
   const [hfSearching, setHfSearching] = useState(false);
   const [hfRepos, setHfRepos] = useState<HuggingFaceRepoSearchItem[]>([]);
   const [expandedRepo, setExpandedRepo] = useState<string | null>(null);
@@ -116,12 +129,126 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const [civitaiBase, setCivitaiBase] = useState<CivitaiBaseModelFilter>(
     initialContext?.civitaiBase || 'all'
   );
+  const [civitaiSort, setCivitaiSort] = useState<CivitaiSortOption>(
+    initialContext?.civitaiSort || 'Most Downloaded'
+  );
+  const [civitaiPeriod, setCivitaiPeriod] = useState<CivitaiPeriodOption>(
+    initialContext?.civitaiPeriod || 'AllTime'
+  );
+  const [civitaiBaseModels, setCivitaiBaseModels] = useState<string[]>(() =>
+    loadMergedCivitaiBaseModels()
+  );
+  const [baseComboOpen, setBaseComboOpen] = useState(false);
+  const [baseSearchText, setBaseSearchText] = useState('');
+  const [baseComboRect, setBaseComboRect] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+  const baseComboAnchorRef = useRef<HTMLDivElement | null>(null);
+  const baseComboMenuRef = useRef<HTMLDivElement | null>(null);
+  const baseComboInputRef = useRef<HTMLInputElement | null>(null);
   const [civitaiNsfw, setCivitaiNsfw] = useState(false);
   const [civitaiSearching, setCivitaiSearching] = useState(false);
   const [civitaiItems, setCivitaiItems] = useState<CivitaiModelSearchItem[]>([]);
   const [selectedVersionByModel, setSelectedVersionByModel] = useState<
     Record<number, number>
   >({});
+
+  const closeBaseCombo = useCallback(() => {
+    setBaseComboOpen(false);
+    setBaseSearchText('');
+  }, []);
+
+  useOverlayBackHandler(baseComboOpen, closeBaseCombo);
+
+  const updateBaseComboRect = useCallback(() => {
+    const el = baseComboAnchorRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(vw - 16, Math.max(rect.width, 240));
+    const left = Math.max(8, Math.min(rect.left, vw - width - 8));
+    const spaceBelow = vh - rect.bottom - 16;
+    const spaceAbove = rect.top - 16;
+    const openAbove = spaceBelow < 170 && spaceAbove > spaceBelow;
+    const available = openAbove ? spaceAbove : spaceBelow;
+    const maxHeight = Math.min(320, Math.max(150, available));
+    const top = openAbove
+      ? Math.max(8, rect.top - 6 - maxHeight)
+      : rect.bottom + 6;
+    setBaseComboRect({ top, left, width, maxHeight });
+  }, []);
+
+  useEffect(() => {
+    if (!baseComboOpen) return;
+    updateBaseComboRect();
+    const handleReposition = (e: Event) => {
+      if (
+        e.type === 'scroll' &&
+        baseComboMenuRef.current &&
+        e.target instanceof Node &&
+        baseComboMenuRef.current.contains(e.target)
+      ) {
+        return;
+      }
+      updateBaseComboRect();
+    };
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (
+        baseComboAnchorRef.current?.contains(target) ||
+        baseComboMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      closeBaseCombo();
+    };
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [baseComboOpen, closeBaseCombo, updateBaseComboRect]);
+
+  useEffect(() => {
+    if (primaryTab !== 'civitai') return;
+    let cancelled = false;
+    const effectiveKey = (settings.civitaiToken || '').trim();
+    void syncCivitaiBaseModelsFromEnums(effectiveKey).then((list) => {
+      if (!cancelled) setCivitaiBaseModels(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [primaryTab, settings.civitaiToken]);
+
+  const groupedBaseModels = useMemo(
+    () => groupCivitaiBaseModels(civitaiBaseModels),
+    [civitaiBaseModels]
+  );
+
+  const filteredBaseGroups = useMemo(() => {
+    const q = baseSearchText.trim().toLowerCase();
+    if (!q) return groupedBaseModels;
+    return groupedBaseModels
+      .map((g) => ({
+        group: g.group,
+        models: g.models.filter((m) => m.toLowerCase().includes(q)),
+      }))
+      .filter((g) => g.models.length > 0);
+  }, [baseSearchText, groupedBaseModels]);
+
+  const showAllBaseOption = useMemo(() => {
+    const q = baseSearchText.trim().toLowerCase();
+    return !q || 'all base models'.includes(q) || '전체'.includes(q);
+  }, [baseSearchText]);
 
   // Local feedback & folder scan state
   const [scanningLocal, setScanningLocal] = useState(false);
@@ -145,9 +272,14 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   }, []);
 
   const runHuggingFaceSearch = useCallback(
-    async (overrideFilter?: HuggingFaceSearchFilter, overrideQuery?: string) => {
+    async (
+      overrideFilter?: HuggingFaceSearchFilter,
+      overrideQuery?: string,
+      overrideSort?: HuggingFaceSortOption
+    ) => {
       const activeFilter = overrideFilter ?? hfFilter;
       const activeQuery = overrideQuery ?? hfQuery;
+      const activeSort = overrideSort ?? hfSort;
       setHfSearching(true);
       setLocalError(null);
       setLocalNotice(null);
@@ -158,7 +290,8 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           activeQuery,
           effectiveToken,
           20,
-          activeFilter
+          activeFilter,
+          activeSort
         );
         setHfRepos(res);
         setExpandedRepo(null);
@@ -181,18 +314,22 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
         setHfSearching(false);
       }
     },
-    [hfFilter, hfQuery, settings.hfToken]
+    [hfFilter, hfQuery, hfSort, settings.hfToken]
   );
 
   const runCivitaiSearch = useCallback(
     async (overrides?: {
       type?: CivitaiModelTypeFilter;
       baseModel?: CivitaiBaseModelFilter;
+      sort?: CivitaiSortOption;
+      period?: CivitaiPeriodOption;
       nsfw?: boolean;
       query?: string;
     }) => {
       const nextType = overrides?.type ?? civitaiType;
       const nextBase = overrides?.baseModel ?? civitaiBase;
+      const nextSort = overrides?.sort ?? civitaiSort;
+      const nextPeriod = overrides?.period ?? civitaiPeriod;
       const nextNsfw = overrides?.nsfw ?? civitaiNsfw;
       const nextQuery = overrides?.query ?? civitaiQuery;
       setCivitaiSearching(true);
@@ -205,11 +342,14 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           query: nextQuery,
           type: nextType,
           baseModel: nextBase,
+          sort: nextSort,
+          period: nextPeriod,
           nsfw: nextNsfw,
           civitaiToken: effectiveKey,
           limit: 20,
         });
         setCivitaiItems(res);
+        setCivitaiBaseModels(loadMergedCivitaiBaseModels());
         if (res.length === 0) {
           setLocalNotice(
             '조건에 일치하는 Civitai 모델이 없습니다. 타입·베이스 모델 필터를 변경해 보세요.'
@@ -229,7 +369,25 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
         setCivitaiSearching(false);
       }
     },
-    [civitaiBase, civitaiNsfw, civitaiQuery, civitaiType, settings.civitaiToken]
+    [
+      civitaiBase,
+      civitaiNsfw,
+      civitaiPeriod,
+      civitaiQuery,
+      civitaiSort,
+      civitaiType,
+      settings.civitaiToken,
+    ]
+  );
+
+  const selectCivitaiBaseModel = useCallback(
+    (nextBase: string) => {
+      setCivitaiBase(nextBase);
+      closeBaseCombo();
+      baseComboInputRef.current?.blur();
+      void runCivitaiSearch({ baseModel: nextBase });
+    },
+    [closeBaseCombo, runCivitaiSearch]
   );
 
   // Sync launch context whenever entering from SD Studio / LoRA / Local LLM / Home
@@ -242,15 +400,18 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       }
       return;
     }
-    const ctxKey = `${initialContext.nonce || 0}|${initialContext.tab}|${initialContext.hfFilter || ''}|${initialContext.civitaiType || ''}|${initialContext.civitaiBase || ''}|${initialContext.query || ''}`;
+    const ctxKey = `${initialContext.nonce || 0}|${initialContext.tab}|${initialContext.hfFilter || ''}|${initialContext.hfSort || ''}|${initialContext.civitaiType || ''}|${initialContext.civitaiBase || ''}|${initialContext.civitaiSort || ''}|${initialContext.civitaiPeriod || ''}|${initialContext.query || ''}`;
     if (appliedNonceRef.current === ctxKey) return;
     appliedNonceRef.current = ctxKey;
 
     const nextTab = initialContext.tab || 'huggingface';
     setPrimaryTab(nextTab);
     if (initialContext.hfFilter) setHfFilter(initialContext.hfFilter);
+    if (initialContext.hfSort) setHfSort(initialContext.hfSort);
     if (initialContext.civitaiType) setCivitaiType(initialContext.civitaiType);
     if (initialContext.civitaiBase) setCivitaiBase(initialContext.civitaiBase);
+    if (initialContext.civitaiSort) setCivitaiSort(initialContext.civitaiSort);
+    if (initialContext.civitaiPeriod) setCivitaiPeriod(initialContext.civitaiPeriod);
 
     if (nextTab === 'civitai') {
       const q = initialContext.query ?? '';
@@ -258,13 +419,16 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       void runCivitaiSearch({
         type: initialContext.civitaiType || 'Checkpoint',
         baseModel: initialContext.civitaiBase || 'all',
+        sort: initialContext.civitaiSort || 'Most Downloaded',
+        period: initialContext.civitaiPeriod || 'AllTime',
         query: q,
       });
     } else {
       const q = initialContext.query ?? '';
       const f = initialContext.hfFilter || 'all';
+      const s = initialContext.hfSort || 'downloads';
       setHfQuery(q);
-      void runHuggingFaceSearch(f, q);
+      void runHuggingFaceSearch(f, q, s);
     }
   }, [initialContext, fullScreen, runCivitaiSearch, runHuggingFaceSearch]);
 
@@ -807,33 +971,66 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               </button>
             </div>
 
-            {/* Format Filter Chips */}
+            {/* Category/Format Horizontal Scroll Chips */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {(
+                [
+                  { id: 'all', label: '전체' },
+                  { id: 'gguf', label: 'LLM (GGUF)' },
+                  { id: 'litert', label: 'LiteRT' },
+                  { id: 'sd_dit', label: '이미지 본체 (SD/DiT)' },
+                  { id: 'lora', label: 'LoRA' },
+                  { id: 'vae', label: 'VAE' },
+                  { id: 'encoder', label: '텍스트 인코더' },
+                ] as const
+              ).map((chip) => {
+                const active = hfFilter === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => {
+                      setHfFilter(chip.id);
+                      void runHuggingFaceSearch(chip.id);
+                    }}
+                    className={`min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold whitespace-nowrap shrink-0 transition ${
+                      active
+                        ? 'bg-[#0284C7] text-white shadow-sm'
+                        : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Sort Segmented Bar & Utility Actions */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="kora-glass-tile p-0.5 rounded-xl inline-flex items-center gap-0.5">
                 {(
                   [
-                    { id: 'all', label: '전체' },
-                    { id: 'gguf', label: 'GGUF (LLM)' },
-                    { id: 'litert', label: 'LiteRT (.litertlm/.task)' },
-                    { id: 'sd_dit', label: 'SD/DiT (.safetensors/.gguf)' },
+                    { id: 'downloads', label: '다운로드순' },
+                    { id: 'likes', label: '좋아요순' },
+                    { id: 'lastModified', label: '최신순' },
                   ] as const
-                ).map((chip) => {
-                  const active = hfFilter === chip.id;
+                ).map((opt) => {
+                  const active = hfSort === opt.id;
                   return (
                     <button
-                      key={chip.id}
+                      key={opt.id}
                       type="button"
                       onClick={() => {
-                        setHfFilter(chip.id);
-                        void runHuggingFaceSearch(chip.id);
+                        setHfSort(opt.id);
+                        void runHuggingFaceSearch(undefined, undefined, opt.id);
                       }}
-                      className={`min-h-[32px] px-3 rounded-xl text-[11px] font-semibold transition ${
+                      className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap transition ${
                         active
-                          ? 'bg-[#0284C7] text-white shadow-sm'
-                          : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          ? 'bg-[#3B9EFF] text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
-                      {chip.label}
+                      {opt.label}
                     </button>
                   );
                 })}
@@ -895,7 +1092,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           </div>
 
           {/* Optional Curated On-Device Quick Packages */}
-          {showCurated && hfFilter !== 'sd_dit' && (
+          {showCurated && !['sd_dit', 'lora', 'vae', 'encoder'].includes(hfFilter) && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {CURATED_ONDEVICE_PACKAGES.map((item) => {
                 const installed = isFileInstalled(item.fileName, 'llm_vault', 'llm');
@@ -1154,76 +1351,257 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               </button>
             </div>
 
-            {/* Type Filter Chips */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
-                타입:
-              </span>
-              {(
-                [
-                  { id: 'Checkpoint', label: 'Checkpoint' },
-                  { id: 'LORA', label: 'LoRA' },
-                  { id: 'VAE', label: 'VAE' },
-                  { id: 'TextualInversion', label: 'TextualInversion' },
-                ] as const
-              ).map((t) => {
-                const active = civitaiType === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      setCivitaiType(t.id);
-                      void runCivitaiSearch({ type: t.id });
-                    }}
-                    className={`min-h-[30px] px-3 rounded-xl text-[11px] font-semibold transition ${
-                      active
-                        ? 'bg-[#3B9EFF] text-white shadow-sm'
-                        : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                );
-              })}
-            </div>
+            {/* Compact 2x2 Filter Dropdown Grid */}
+            <div className="grid grid-cols-2 gap-2">
+              {/* 1. Type Dropdown */}
+              <div className="space-y-1 min-w-0">
+                <label
+                  htmlFor="civitai-type-select"
+                  className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 px-0.5"
+                >
+                  타입
+                </label>
+                <select
+                  id="civitai-type-select"
+                  value={civitaiType}
+                  onChange={(e) => {
+                    const nextType = e.target.value as CivitaiModelTypeFilter;
+                    setCivitaiType(nextType);
+                    void runCivitaiSearch({ type: nextType });
+                  }}
+                  className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none"
+                >
+                  {CIVITAI_MODEL_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            {/* Base Model Filter Chips */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
-                베이스:
-              </span>
-              {(
-                [
-                  { id: 'all', label: '전체' },
-                  { id: 'SDXL', label: 'SDXL' },
-                  { id: 'Illustrious', label: 'Illustrious' },
-                  { id: 'Pony', label: 'Pony' },
-                  { id: 'Flux', label: 'Flux' },
-                  { id: 'SD 1.5', label: 'SD 1.5' },
-                ] as const
-              ).map((b) => {
-                const active = civitaiBase === b.id;
-                return (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => {
-                      setCivitaiBase(b.id);
-                      void runCivitaiSearch({ baseModel: b.id });
+              {/* 2. Searchable Base Model Combobox */}
+              <div className="space-y-1 min-w-0">
+                <label
+                  htmlFor="civitai-base-combobox"
+                  className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 px-0.5"
+                >
+                  베이스 모델
+                </label>
+                <div ref={baseComboAnchorRef} className="relative">
+                  <input
+                    id="civitai-base-combobox"
+                    ref={baseComboInputRef}
+                    type="text"
+                    role="combobox"
+                    aria-expanded={baseComboOpen}
+                    aria-autocomplete="list"
+                    aria-label="베이스 모델 검색"
+                    value={
+                      baseComboOpen
+                        ? baseSearchText
+                        : civitaiBase === 'all'
+                          ? ''
+                          : civitaiBase
+                    }
+                    placeholder={
+                      baseComboOpen && civitaiBase !== 'all'
+                        ? civitaiBase
+                        : 'All Base Models'
+                    }
+                    onFocus={() => {
+                      setBaseSearchText('');
+                      setBaseComboOpen(true);
                     }}
-                    className={`min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold transition ${
-                      active
-                        ? 'bg-violet-600 text-white shadow-sm'
-                        : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {b.label}
-                  </button>
-                );
-              })}
+                    onChange={(e) => {
+                      if (!baseComboOpen) setBaseComboOpen(true);
+                      setBaseSearchText(e.target.value);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        closeBaseCombo();
+                        baseComboInputRef.current?.blur();
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const firstMatch = filteredBaseGroups[0]?.models[0];
+                        if (baseSearchText.trim() && firstMatch) {
+                          selectCivitaiBaseModel(firstMatch);
+                        } else if (!baseSearchText.trim() && showAllBaseOption) {
+                          selectCivitaiBaseModel('all');
+                        }
+                      }
+                    }}
+                    className="kora-input w-full h-9 pl-2.5 pr-12 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none truncate"
+                  />
+                  <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                    {(civitaiBase !== 'all' || baseSearchText.length > 0) && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setBaseSearchText('');
+                          setBaseComboOpen(false);
+                          if (civitaiBase !== 'all') {
+                            setCivitaiBase('all');
+                            void runCivitaiSearch({ baseModel: 'all' });
+                          }
+                        }}
+                        aria-label="베이스 모델 전체로 초기화"
+                        className="h-6 w-6 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        if (baseComboOpen) {
+                          closeBaseCombo();
+                        } else {
+                          setBaseSearchText('');
+                          setBaseComboOpen(true);
+                          baseComboInputRef.current?.focus();
+                        }
+                      }}
+                      aria-label="베이스 모델 목록 열기"
+                      className="h-6 w-6 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                    >
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform ${
+                          baseComboOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Sort Dropdown */}
+              <div className="space-y-1 min-w-0">
+                <label
+                  htmlFor="civitai-sort-select"
+                  className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 px-0.5"
+                >
+                  정렬
+                </label>
+                <select
+                  id="civitai-sort-select"
+                  value={civitaiSort}
+                  onChange={(e) => {
+                    const nextSort = e.target.value as CivitaiSortOption;
+                    setCivitaiSort(nextSort);
+                    void runCivitaiSearch({ sort: nextSort });
+                  }}
+                  className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none"
+                >
+                  {CIVITAI_SORT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* 4. Period Dropdown */}
+              <div className="space-y-1 min-w-0">
+                <label
+                  htmlFor="civitai-period-select"
+                  className="block text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 px-0.5"
+                >
+                  기간
+                </label>
+                <select
+                  id="civitai-period-select"
+                  value={civitaiPeriod}
+                  onChange={(e) => {
+                    const nextPeriod = e.target.value as CivitaiPeriodOption;
+                    setCivitaiPeriod(nextPeriod);
+                    void runCivitaiSearch({ period: nextPeriod });
+                  }}
+                  className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none"
+                >
+                  {CIVITAI_PERIOD_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
+
+          {baseComboOpen &&
+            baseComboRect &&
+            typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={baseComboMenuRef}
+                role="listbox"
+                aria-label="Civitai 베이스 모델 목록"
+                style={{
+                  position: 'fixed',
+                  top: `${baseComboRect.top}px`,
+                  left: `${baseComboRect.left}px`,
+                  width: `${baseComboRect.width}px`,
+                  maxHeight: `${baseComboRect.maxHeight}px`,
+                }}
+                className="z-[80] rounded-xl border border-slate-200 dark:border-white/[0.14] bg-white dark:bg-[#161A24] shadow-2xl overflow-y-auto overscroll-contain py-1"
+              >
+                {showAllBaseOption && (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={civitaiBase === 'all'}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => selectCivitaiBaseModel('all')}
+                    className={`w-full px-3 py-2 text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
+                      civitaiBase === 'all'
+                        ? 'bg-[#3B9EFF]/14 text-[#0284C7] dark:text-[#7CC4FF]'
+                        : 'text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span>All Base Models (전체)</span>
+                    {civitaiBase === 'all' && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                )}
+
+                {filteredBaseGroups.length === 0 && !showAllBaseOption ? (
+                  <p className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                    일치하는 베이스 모델이 없습니다.
+                  </p>
+                ) : (
+                  filteredBaseGroups.map((grp) => (
+                    <div key={grp.group} className="mt-0.5 first:mt-0">
+                      <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 bg-slate-100/95 dark:bg-[#1D2230] sticky top-0 z-10">
+                        {grp.group}
+                      </div>
+                      {grp.models.map((bm) => {
+                        const isSelected = civitaiBase === bm;
+                        return (
+                          <button
+                            key={bm}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => selectCivitaiBaseModel(bm)}
+                            className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                              isSelected
+                                ? 'bg-[#3B9EFF]/16 text-[#0284C7] dark:text-[#7CC4FF] font-semibold'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            <span className="truncate">{bm}</span>
+                            {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))
+                )}
+              </div>,
+              document.body
+            )}
 
           {/* Civitai Model Cards Grid */}
           {civitaiSearching && civitaiItems.length === 0 ? (

@@ -80,16 +80,88 @@ export interface HubDownloadItem {
   thumbnailUrl?: string;
 }
 
-export type HuggingFaceSearchFilter = 'all' | 'gguf' | 'litert' | 'sd_dit' | 'onnx_tflite';
-export type CivitaiModelTypeFilter = 'Checkpoint' | 'LORA' | 'VAE' | 'TextualInversion';
-export type CivitaiBaseModelFilter = 'all' | 'SDXL' | 'Illustrious' | 'Pony' | 'Flux' | 'SD 1.5';
+export type HuggingFaceSearchFilter =
+  | 'all'
+  | 'gguf'
+  | 'litert'
+  | 'sd_dit'
+  | 'lora'
+  | 'vae'
+  | 'encoder'
+  | 'onnx_tflite';
+export type HuggingFaceSortOption = 'downloads' | 'likes' | 'lastModified';
+export type CivitaiModelTypeFilter =
+  | 'all'
+  | 'Checkpoint'
+  | 'LORA'
+  | 'LoCon'
+  | 'DoRA'
+  | 'VAE'
+  | 'TextualInversion'
+  | 'Controlnet'
+  | 'Upscaler'
+  | 'Hypernetwork'
+  | 'AestheticGradient'
+  | 'Poses'
+  | 'Wildcards'
+  | 'Workflows'
+  | 'MotionModule'
+  | 'Other';
+export type CivitaiBaseModelFilter = string;
+export type CivitaiSortOption = 'Most Downloaded' | 'Newest' | 'Highest Rated';
+export type CivitaiPeriodOption = 'AllTime' | 'Day' | 'Week' | 'Month' | 'Year';
+
+export const CIVITAI_MODEL_TYPE_OPTIONS: ReadonlyArray<{
+  value: CivitaiModelTypeFilter;
+  label: string;
+}> = [
+  { value: 'all', label: '전체' },
+  { value: 'Checkpoint', label: 'Checkpoint' },
+  { value: 'LORA', label: 'LORA' },
+  { value: 'LoCon', label: 'LoCon' },
+  { value: 'DoRA', label: 'DoRA' },
+  { value: 'VAE', label: 'VAE' },
+  { value: 'TextualInversion', label: 'TextualInversion' },
+  { value: 'Controlnet', label: 'Controlnet' },
+  { value: 'Upscaler', label: 'Upscaler' },
+  { value: 'Hypernetwork', label: 'Hypernetwork' },
+  { value: 'AestheticGradient', label: 'AestheticGradient' },
+  { value: 'Poses', label: 'Poses' },
+  { value: 'Wildcards', label: 'Wildcards' },
+  { value: 'Workflows', label: 'Workflows' },
+  { value: 'MotionModule', label: 'MotionModule' },
+  { value: 'Other', label: 'Other' },
+];
+
+export const CIVITAI_SORT_OPTIONS: ReadonlyArray<{
+  value: CivitaiSortOption;
+  label: string;
+}> = [
+  { value: 'Most Downloaded', label: '다운로드순 (Most Downloaded)' },
+  { value: 'Newest', label: '최신순 (Newest)' },
+  { value: 'Highest Rated', label: '평점순 (Highest Rated)' },
+];
+
+export const CIVITAI_PERIOD_OPTIONS: ReadonlyArray<{
+  value: CivitaiPeriodOption;
+  label: string;
+}> = [
+  { value: 'AllTime', label: '전체 (AllTime)' },
+  { value: 'Day', label: '오늘 (Day)' },
+  { value: 'Week', label: '이번 주 (Week)' },
+  { value: 'Month', label: '이번 달 (Month)' },
+  { value: 'Year', label: '올해 (Year)' },
+];
 
 export interface ModelHubLaunchContext {
   tab: 'huggingface' | 'civitai';
   mode?: 'all' | 'llm' | 'image' | 'lora' | 'vae' | 'encoder';
   hfFilter?: HuggingFaceSearchFilter;
+  hfSort?: HuggingFaceSortOption;
   civitaiType?: CivitaiModelTypeFilter;
   civitaiBase?: CivitaiBaseModelFilter;
+  civitaiSort?: CivitaiSortOption;
+  civitaiPeriod?: CivitaiPeriodOption;
   query?: string;
   nonce?: number;
 }
@@ -431,6 +503,9 @@ export function classifyHuggingFaceFile(
 
   const repoIsDiffusion =
     activeFilter === 'sd_dit' ||
+    activeFilter === 'lora' ||
+    activeFilter === 'vae' ||
+    activeFilter === 'encoder' ||
     normTags.some((t) => IMAGE_DIFFUSION_TAG_SET.has(t)) ||
     isImageDiffusionText(lowerRepo);
 
@@ -456,6 +531,7 @@ export function classifyHuggingFaceFile(
 
   // Image / Diffusion classification (saved strictly into rona_vault/sd_models/*)
   if (
+    activeFilter === 'encoder' ||
     baseName === 'tokenizer.json' ||
     /(^|[/_-])(text_encoders?|encoders?|clip_l|clip-l|clip_g|clip-g|t5xxl|t5-v1_1-xxl|umt5|clip_vision)([/_.-]|$)/i.test(
       lowerPath
@@ -471,6 +547,7 @@ export function classifyHuggingFaceFile(
   }
 
   if (
+    activeFilter === 'vae' ||
     normTags.includes('vae') ||
     /(^|[/_-])(vae|taesd|ae\.safetensors|flux2?-vae|sdxl_vae|qwen_image_vae)([/_.-]|$)/i.test(
       lowerPath
@@ -485,6 +562,7 @@ export function classifyHuggingFaceFile(
   }
 
   if (
+    activeFilter === 'lora' ||
     normTags.includes('lora') ||
     /(^|[/_-])(loras?|lycoris|locon|dora)([/_.-]|$)/i.test(lowerPath)
   ) {
@@ -522,7 +600,8 @@ export async function searchHuggingFaceModels(
   query: string,
   hfToken?: string,
   limit = 20,
-  filter: HuggingFaceSearchFilter = 'all'
+  filter: HuggingFaceSearchFilter = 'all',
+  sort: HuggingFaceSortOption = 'downloads'
 ): Promise<HuggingFaceRepoSearchItem[]> {
   const rawQuery = query.trim();
   let effectiveQuery = rawQuery;
@@ -536,6 +615,16 @@ export async function searchHuggingFaceModels(
       : 'litert-community';
   } else if (filter === 'sd_dit') {
     effectiveQuery = rawQuery || 'flux gguf';
+  } else if (filter === 'lora') {
+    effectiveQuery = rawQuery ? (/lora/i.test(rawQuery) ? rawQuery : `${rawQuery} lora`) : 'lora';
+  } else if (filter === 'vae') {
+    effectiveQuery = rawQuery ? (/vae/i.test(rawQuery) ? rawQuery : `${rawQuery} vae`) : 'sdxl vae';
+  } else if (filter === 'encoder') {
+    effectiveQuery = rawQuery
+      ? /clip|t5|umt5|encoder/i.test(rawQuery)
+        ? rawQuery
+        : `${rawQuery} text encoder`
+      : 'flux text encoder';
   } else if (filter === 'onnx_tflite') {
     effectiveQuery = rawQuery
       ? /onnx|tflite/i.test(rawQuery)
@@ -549,7 +638,7 @@ export async function searchHuggingFaceModels(
   const fetchLimit = Math.min(48, Math.max(limit * 2, 24));
   const params = new URLSearchParams({
     search: effectiveQuery,
-    sort: 'downloads',
+    sort,
     direction: '-1',
     limit: String(fetchLimit),
   });
@@ -557,6 +646,8 @@ export async function searchHuggingFaceModels(
     params.set('filter', 'gguf');
   } else if (filter === 'sd_dit' && !rawQuery) {
     params.set('filter', 'text-to-image');
+  } else if (filter === 'lora') {
+    params.set('filter', 'lora');
   }
   const url = `https://huggingface.co/api/models?${params.toString()}`;
   const res = await resolveRemoteOrJsonCall({
@@ -596,6 +687,29 @@ export async function searchHuggingFaceModels(
           !isDiff &&
           !tags.includes('safetensors') &&
           !tags.includes('gguf') &&
+          pipe === 'text-generation'
+        ) {
+          return false;
+        }
+      } else if (filter === 'lora') {
+        if (
+          !tags.includes('lora') &&
+          !/(lora|lycoris|locon|dora)/i.test(repoId) &&
+          pipe === 'text-generation'
+        ) {
+          return false;
+        }
+      } else if (filter === 'vae') {
+        if (
+          !tags.includes('vae') &&
+          !/(vae|taesd|\bae\b)/i.test(repoId) &&
+          pipe === 'text-generation'
+        ) {
+          return false;
+        }
+      } else if (filter === 'encoder') {
+        if (
+          !/(clip|t5|umt5|encoder|mmproj|tokenizer)/i.test(`${repoId} ${tags.join(' ')}`) &&
           pipe === 'text-generation'
         ) {
           return false;
@@ -690,6 +804,12 @@ export async function fetchHuggingFaceRepoFiles(
         if (!(/\.(safetensors|sft|gguf|ckpt)$/i.test(lower) || base === 'tokenizer.json')) {
           return false;
         }
+      } else if (filter === 'lora' || filter === 'vae') {
+        if (!/\.(safetensors|sft|ckpt)$/i.test(lower)) return false;
+      } else if (filter === 'encoder') {
+        if (!(/\.(safetensors|sft|gguf|ckpt)$/i.test(lower) || base === 'tokenizer.json')) {
+          return false;
+        }
       } else if (filter === 'onnx_tflite') {
         if (!/\.(onnx|tflite)$/i.test(lower)) return false;
       } else {
@@ -726,6 +846,327 @@ export async function fetchHuggingFaceRepoFiles(
 // ============================================================================
 // 1B. Civitai REST API v1 Search & Model Versions Mapper
 // ============================================================================
+
+export interface CivitaiBaseModelGroup {
+  group: string;
+  models: string[];
+}
+
+export const CIVITAI_DEFAULT_BASE_MODEL_GROUPS: ReadonlyArray<CivitaiBaseModelGroup> = [
+  {
+    group: 'SDXL / 애니',
+    models: [
+      'Illustrious',
+      'NoobAI',
+      'Pony',
+      'Pony V7',
+      'SDXL 1.0',
+      'SDXL 0.9',
+      'SDXL 1.0 LCM',
+      'SDXL Distilled',
+      'SDXL Turbo',
+      'SDXL Lightning',
+      'SDXL Hyper',
+      'Animagine',
+    ],
+  },
+  {
+    group: 'Black Forest Labs',
+    models: [
+      'Flux.1 D',
+      'Flux.1 S',
+      'Flux.1 Kontext',
+      'Flux.1 Krea',
+      'Flux.2 D',
+      'Flux.2 Klein 9B',
+      'Flux.2 Klein 9B-base',
+      'Flux.2 Klein 4B',
+      'Flux.2 Klein 4B-base',
+      'Flux.3',
+      'Flux.3 Klein',
+      'Flux.3 Klein-base',
+      'Flux 3 Video',
+    ],
+  },
+  {
+    group: 'Krea AI',
+    models: ['Krea 2', 'Krea 2 Turbo', 'Krea 3'],
+  },
+  {
+    group: 'Anima',
+    models: ['Anima'],
+  },
+  {
+    group: 'AuraFlow',
+    models: ['AuraFlow'],
+  },
+  {
+    group: 'Chroma',
+    models: ['Chroma'],
+  },
+  {
+    group: 'Qwen / 차세대 DiT',
+    models: [
+      'Qwen',
+      'Qwen 2',
+      'Qwen 2.1',
+      'Qwen 3',
+      'HiDream',
+      'HiDream-O1',
+      'Kolors',
+      'Lumina',
+      'ZImageTurbo',
+      'ZImageBase',
+      'MOSS Image',
+      'PixArt a',
+      'PixArt E',
+      'Playground v2',
+      'Hunyuan 1',
+      'Stable Cascade',
+    ],
+  },
+  {
+    group: 'SD',
+    models: [
+      'SD 1.5',
+      'SD 1.5 LCM',
+      'SD 1.5 Hyper',
+      'SD 1.4',
+      'SD 2.0',
+      'SD 2.0 768',
+      'SD 2.1',
+      'SD 2.1 768',
+      'SD 2.1 Unclip',
+      'SD 3',
+      'SD 3.5',
+      'SD 3.5 Large',
+      'SD 3.5 Large Turbo',
+      'SD 3.5 Medium',
+    ],
+  },
+  {
+    group: 'Video',
+    models: [
+      'Wan Video',
+      'Wan Video 1.3B t2v',
+      'Wan Video 14B t2v',
+      'Wan Video 14B i2v 480p',
+      'Wan Video 14B i2v 720p',
+      'Wan Video 2.2 TI2V-5B',
+      'Wan Video 2.2 I2V-A14B',
+      'Wan Video 2.2 T2V-A14B',
+      'Wan Video 2.5 T2V',
+      'Wan Video 2.5 I2V',
+      'Wan Image 2.7',
+      'Wan Video 2.7',
+      'Wan Video 3.0',
+      'Hunyuan Video',
+      'LTXV',
+      'LTXV2',
+      'LTXV 2.3',
+      'LTXV 2.5',
+      'CogVideoX',
+      'Mochi',
+      'SVD',
+      'SVD XT',
+    ],
+  },
+  {
+    group: '기타 (Other)',
+    models: ['Upscaler', 'Other'],
+  },
+];
+
+const CIVITAI_BASE_MODELS_STORAGE_KEY = 'kora_civitai_base_models_v1';
+const CIVITAI_BASE_MODELS_SYNCED_AT_KEY = 'kora_civitai_base_models_synced_at_v1';
+const CIVITAI_ENUMS_SYNC_TTL_MS = 12 * 60 * 60 * 1000;
+
+const CIVITAI_DEFAULT_BASE_MODEL_LIST: string[] = CIVITAI_DEFAULT_BASE_MODEL_GROUPS.flatMap(
+  (g) => g.models
+);
+
+const CIVITAI_DEFAULT_GROUP_BY_LOWER: Map<string, string> = (() => {
+  const map = new Map<string, string>();
+  for (const g of CIVITAI_DEFAULT_BASE_MODEL_GROUPS) {
+    for (const m of g.models) {
+      map.set(m.toLowerCase(), g.group);
+    }
+  }
+  return map;
+})();
+
+function classifyCivitaiBaseModelGroup(name: string): string {
+  const clean = name.trim();
+  const known = CIVITAI_DEFAULT_GROUP_BY_LOWER.get(clean.toLowerCase());
+  if (known) return known;
+  if (/^flux/i.test(clean)) return 'Black Forest Labs';
+  if (/^krea/i.test(clean)) return 'Krea AI';
+  if (/^(sdxl|illustrious|noobai|pony|animagine)/i.test(clean)) return 'SDXL / 애니';
+  if (/^anima\b/i.test(clean)) return 'Anima';
+  if (/^auraflow/i.test(clean)) return 'AuraFlow';
+  if (/^chroma/i.test(clean)) return 'Chroma';
+  if (/^sd\s*[123]|^stable\s*diffusion/i.test(clean)) return 'SD';
+  if (/^(wan\b|hunyuan\s*video|ltxv|cogvideo|mochi|svd|sora|veo|vidu|kling|seedance)/i.test(clean)) {
+    return 'Video';
+  }
+  if (
+    /^(qwen|hidream|kolors|lumina|zimage|moss|pixart|playground|hunyuan|stable\s*cascade|fibo|ideogram|imagen|seedream|reve|muse|ming|ernie)/i.test(
+      clean
+    )
+  ) {
+    return 'Qwen / 차세대 DiT';
+  }
+  return '기타 (Other)';
+}
+
+function readCachedCivitaiBaseModels(): string[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(CIVITAI_BASE_MODELS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function loadMergedCivitaiBaseModels(): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const raw of [...CIVITAI_DEFAULT_BASE_MODEL_LIST, ...readCachedCivitaiBaseModels()]) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(clean);
+  }
+  return merged;
+}
+
+export function mergeAndCacheCivitaiBaseModels(discovered: string[]): string[] {
+  const defaultLower = new Set(CIVITAI_DEFAULT_BASE_MODEL_LIST.map((m) => m.toLowerCase()));
+  const existingCustom = readCachedCivitaiBaseModels();
+  const seenCustom = new Set(existingCustom.map((m) => m.trim().toLowerCase()));
+  const nextCustom = [...existingCustom];
+  let changed = false;
+
+  for (const raw of discovered) {
+    const clean = (raw || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (defaultLower.has(key) || seenCustom.has(key)) continue;
+    seenCustom.add(key);
+    nextCustom.push(clean);
+    changed = true;
+  }
+
+  if (changed) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(CIVITAI_BASE_MODELS_STORAGE_KEY, JSON.stringify(nextCustom));
+      }
+    } catch {
+      // Ignore storage quota/availability issues
+    }
+  }
+
+  return loadMergedCivitaiBaseModels();
+}
+
+export function groupCivitaiBaseModels(allModels: string[]): CivitaiBaseModelGroup[] {
+  const buckets = new Map<string, string[]>();
+  for (const g of CIVITAI_DEFAULT_BASE_MODEL_GROUPS) {
+    buckets.set(g.group, []);
+  }
+
+  const seen = new Set<string>();
+  for (const raw of allModels) {
+    const clean = (raw || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const groupName = classifyCivitaiBaseModelGroup(clean);
+    const list = buckets.get(groupName) || [];
+    list.push(clean);
+    buckets.set(groupName, list);
+  }
+
+  const otherList = buckets.get('기타 (Other)');
+  if (otherList && otherList.length > 1) {
+    const withoutOther = otherList.filter((m) => m.toLowerCase() !== 'other');
+    if (withoutOther.length !== otherList.length) {
+      withoutOther.push('Other');
+      buckets.set('기타 (Other)', withoutOther);
+    }
+  }
+
+  const result: CivitaiBaseModelGroup[] = [];
+  for (const g of CIVITAI_DEFAULT_BASE_MODEL_GROUPS) {
+    const models = buckets.get(g.group) || [];
+    if (models.length > 0) {
+      result.push({ group: g.group, models });
+    }
+  }
+  return result;
+}
+
+export async function syncCivitaiBaseModelsFromEnums(
+  civitaiToken?: string,
+  force = false
+): Promise<string[]> {
+  if (!force) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const lastSynced = Number(localStorage.getItem(CIVITAI_BASE_MODELS_SYNCED_AT_KEY) || '0');
+        if (lastSynced > 0 && Date.now() - lastSynced < CIVITAI_ENUMS_SYNC_TTL_MS) {
+          return loadMergedCivitaiBaseModels();
+        }
+      }
+    } catch {
+      // Ignore storage read failure
+    }
+  }
+
+  try {
+    const res = await resolveRemoteOrJsonCall({
+      targetUrl: 'https://civitai.com/api/v1/enums',
+      method: 'GET',
+      token: civitaiToken,
+      timeoutMs: 10000,
+    });
+    const data = (res.data || {}) as {
+      BaseModel?: unknown;
+      ActiveBaseModel?: unknown;
+    };
+    const discovered: string[] = [];
+    for (const arr of [data.ActiveBaseModel, data.BaseModel]) {
+      if (Array.isArray(arr)) {
+        for (const item of arr) {
+          if (typeof item === 'string' && item.trim()) {
+            discovered.push(item.trim());
+          }
+        }
+      }
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(CIVITAI_BASE_MODELS_SYNCED_AT_KEY, String(Date.now()));
+      }
+    } catch {
+      // Ignore storage write failure
+    }
+    return discovered.length > 0
+      ? mergeAndCacheCivitaiBaseModels(discovered)
+      : loadMergedCivitaiBaseModels();
+  } catch {
+    return loadMergedCivitaiBaseModels();
+  }
+}
 
 export interface CivitaiVersionFileItem {
   id: number;
@@ -825,6 +1266,8 @@ export async function searchCivitaiModels(options: {
   query?: string;
   type?: CivitaiModelTypeFilter;
   baseModel?: CivitaiBaseModelFilter;
+  sort?: CivitaiSortOption;
+  period?: CivitaiPeriodOption;
   nsfw?: boolean;
   civitaiToken?: string;
   limit?: number;
@@ -833,6 +1276,8 @@ export async function searchCivitaiModels(options: {
     query = '',
     type = 'Checkpoint',
     baseModel = 'all',
+    sort = 'Most Downloaded',
+    period = 'AllTime',
     nsfw = false,
     civitaiToken,
     limit = 20,
@@ -840,9 +1285,10 @@ export async function searchCivitaiModels(options: {
 
   const params = new URLSearchParams();
   params.set('limit', String(Math.min(40, Math.max(1, limit))));
-  params.set('sort', 'Most Downloaded');
+  params.set('sort', sort);
+  params.set('period', period);
   params.set('nsfw', nsfw ? 'true' : 'false');
-  if (type) {
+  if (type && type !== 'all') {
     params.set('types', type);
   }
   const cleanQuery = query.trim();
@@ -850,17 +1296,16 @@ export async function searchCivitaiModels(options: {
     // Note: Civitai v1 forbids combining `query` with `page` (returns HTTP 400).
     params.set('query', cleanQuery);
   }
-  if (baseModel === 'SDXL') {
-    params.append('baseModels', 'SDXL 1.0');
-  } else if (baseModel === 'Illustrious') {
-    params.append('baseModels', 'Illustrious');
-  } else if (baseModel === 'Pony') {
-    params.append('baseModels', 'Pony');
-  } else if (baseModel === 'Flux') {
-    params.append('baseModels', 'Flux.1 D');
-    params.append('baseModels', 'Flux.1 S');
-  } else if (baseModel === 'SD 1.5') {
-    params.append('baseModels', 'SD 1.5');
+  const cleanBase = (baseModel || '').trim();
+  if (cleanBase && cleanBase !== 'all') {
+    if (cleanBase === 'SDXL') {
+      params.append('baseModels', 'SDXL 1.0');
+    } else if (cleanBase === 'Flux') {
+      params.append('baseModels', 'Flux.1 D');
+      params.append('baseModels', 'Flux.1 S');
+    } else {
+      params.append('baseModels', cleanBase);
+    }
   }
 
   const url = `https://civitai.com/api/v1/models?${params.toString()}`;
@@ -906,12 +1351,23 @@ export async function searchCivitaiModels(options: {
   };
 
   const rawItems = Array.isArray(payload.items) ? payload.items : [];
+  const discoveredBaseModels: string[] = [];
+  for (const m of rawItems) {
+    for (const v of m?.modelVersions || []) {
+      const bm = (v?.baseModel || '').trim();
+      if (bm) discoveredBaseModels.push(bm);
+    }
+  }
+  if (discoveredBaseModels.length > 0) {
+    mergeAndCacheCivitaiBaseModels(discoveredBaseModels);
+  }
+
   return rawItems
     .filter((m) => Boolean(m?.id && m?.name) && (nsfw || !m.nsfw))
     .map((m) => {
       const modelId = m.id!;
       const modelName = (m.name || '').trim();
-      const modelType = m.type || type;
+      const modelType = m.type || (type && type !== 'all' ? type : 'Other');
       const versions: CivitaiModelVersionItem[] = (m.modelVersions || [])
         .filter((v) => Boolean(v?.id))
         .slice(0, 8)
