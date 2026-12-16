@@ -215,6 +215,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String llamaLoadedModel = "";
     private volatile String llamaLoadedPath = "";
     private volatile String llamaLoadedMmprojPath = "";
+    private volatile String llamaLoadedDraftPath = "";
     private volatile String llamaActiveBackend = "";
     private volatile String llamaBackendKind = "";
     private volatile String llamaFallbackReason = "";
@@ -225,6 +226,10 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile int llamaEffectiveThreadsBatch = 0;
     private volatile int llamaEffectiveBatchSize = 0;
     private volatile int llamaEffectiveUbatchSize = 0;
+    private volatile boolean llamaSpecNgramActive = false;
+    private volatile String llamaActiveSpecNgramType = "";
+    private volatile boolean llamaExtraArgsFallback = false;
+    private volatile boolean llamaDraftFallback = false;
     private final Deque<String> llamaLogRing = new ArrayDeque<>();
     // Cached runtime capability probe for bundled libllama_server.so
     private volatile boolean llamaCapsProbed = false;
@@ -240,6 +245,12 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile int llamaActiveReasoningBudget = -1;
     private volatile boolean llamaSupportsCacheReuseFlag = false;
     private volatile boolean llamaSupportsApiKeyFlag = false;
+    private volatile boolean llamaSupportsSpecTypeFlag = false;
+    private volatile String llamaBestNgramSpecType = "";
+    private volatile boolean llamaSupportsSpecNgramSizeNFlag = false;
+    private volatile boolean llamaSupportsDraftMaxFlag = false;
+    private volatile boolean llamaSupportsDraftMinFlag = false;
+    private volatile boolean llamaSupportsDraftModelFlag = false;
     private volatile String localLlmApiToken = "";
 
     // Embedded stable-diffusion.cpp (sd-server) process state
@@ -1532,7 +1543,11 @@ public class KoraOnDevicePlugin extends Plugin {
                     File llamaBin = getNativeBinary("libllama_server.so");
                     File sdBin = getNativeBinary("libsd_server.so");
                     File sdCliBin = getNativeBinary("libsd_cli.so");
-                    ret.put("hasLlamaBinary", llamaBin.exists() && llamaBin.canExecute());
+                    boolean hasLlamaBin = llamaBin.exists() && llamaBin.canExecute();
+                    if (hasLlamaBin && !llamaCapsProbed) {
+                        probeLlamaCapabilities(llamaBin);
+                    }
+                    ret.put("hasLlamaBinary", hasLlamaBin);
                     ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
                     ret.put("hasSdBinary", sdBin.exists() && sdBin.canExecute());
                     ret.put("sdBinaryPath", sdBin.getAbsolutePath());
@@ -1573,7 +1588,13 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("llamaLoadedModel", llamaAlive ? llamaLoadedModel : "");
                 ret.put("llamaLoadedPath", llamaAlive ? llamaLoadedPath : "");
                 ret.put("llamaLoadedMmprojPath", llamaAlive ? llamaLoadedMmprojPath : "");
+                ret.put("llamaLoadedDraftPath", llamaAlive ? llamaLoadedDraftPath : "");
                 ret.put("llamaHasVision", llamaAlive && !llamaLoadedMmprojPath.isEmpty());
+                ret.put("llamaSpecNgramSupported", llamaCapsProbed && !llamaBestNgramSpecType.isEmpty());
+                ret.put("llamaSpecNgramType", llamaAlive && llamaSpecNgramActive ? llamaActiveSpecNgramType : llamaBestNgramSpecType);
+                ret.put("llamaSpecNgramActive", llamaAlive && llamaSpecNgramActive);
+                ret.put("llamaExtraArgsFallback", llamaAlive && llamaExtraArgsFallback);
+                ret.put("llamaDraftFallback", llamaAlive && llamaDraftFallback);
                 ret.put("llamaActiveBackend", llamaAlive ? llamaActiveBackend : "");
                 ret.put("llamaBackendKind", llamaAlive ? llamaBackendKind : "");
                 ret.put("llamaFallbackReason", llamaAlive ? llamaFallbackReason : "");
@@ -2461,9 +2482,24 @@ public class KoraOnDevicePlugin extends Plugin {
                 long displaySize = queryDisplaySize(getContext(), uri);
                 String lowerDisplay = displayName != null ? displayName.toLowerCase(Locale.ROOT) : "";
                 final boolean strictModelExt = safeBool(call, "strictModelExt", false);
+                final boolean ggufOnly = safeBool(call, "ggufOnly", false);
                 if (lowerDisplay.endsWith(".safetensors") || lowerDisplay.endsWith(".ckpt")) {
                     call.reject("로컬 모델 관리는 온디바이스 모델(.gguf, .litertlm, .task, .tflite, .onnx) 전용입니다. 이미지 디퓨전 모델은 SD 스튜디오 또는 ComfyUI에서 관리해 주세요.");
                     return;
+                }
+                if (ggufOnly) {
+                    if (!lowerDisplay.endsWith(".gguf")) {
+                        call.reject("드래프트 모델은 .gguf 파일만 등록할 수 있습니다.");
+                        return;
+                    }
+                    if (isMmprojFileName(lowerDisplay)) {
+                        call.reject("비전 프로젝터(mmproj) 파일은 드래프트 모델로 등록할 수 없습니다.");
+                        return;
+                    }
+                    if (isImageDiffusionGgufName(lowerDisplay)) {
+                        call.reject("이미지 생성/인코더용 GGUF 파일은 드래프트 모델로 등록할 수 없습니다.");
+                        return;
+                    }
                 }
                 if (strictModelExt) {
                     boolean validSlotExt =
@@ -2640,6 +2676,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     // Unload active engine first if deleting the currently loaded model file
                     if ((!resolvedPath.isEmpty() && (resolvedPath.equals(llamaLoadedPath)
                             || resolvedPath.equals(llamaLoadedMmprojPath)
+                            || resolvedPath.equals(llamaLoadedDraftPath)
                             || resolvedPath.equals(liteRtLoadedPath)))
                         || (!effectiveName.isEmpty() && (effectiveName.equalsIgnoreCase(llamaLoadedModel)
                             || effectiveName.equalsIgnoreCase(liteRtLoadedModel)))) {
@@ -2906,6 +2943,165 @@ public class KoraOnDevicePlugin extends Plugin {
         return availCores < 4 ? availCores : Math.max(2, Math.min(6, availCores / 2));
     }
 
+    private static boolean isMmprojFileName(String lowerName) {
+        if (lowerName == null) return false;
+        String lower = lowerName.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(".gguf")) return false;
+        return lower.contains("mmproj")
+            || lower.contains("vision-proj")
+            || lower.contains("vision_proj")
+            || lower.contains("visual-proj")
+            || lower.contains("visual_proj")
+            || lower.contains("projector");
+    }
+
+    private static boolean isImageDiffusionGgufName(String lowerName) {
+        if (lowerName == null) return false;
+        String lower = lowerName.toLowerCase(Locale.ROOT);
+        return lower.contains("moss-image")
+            || lower.contains("moss_image")
+            || lower.contains("flux")
+            || lower.contains("sdxl")
+            || lower.contains("sd3")
+            || lower.contains("illustrious")
+            || lower.contains("noobai")
+            || lower.contains("pony")
+            || lower.contains("animagine")
+            || lower.contains("chroma")
+            || lower.contains("z-image")
+            || lower.contains("z_image")
+            || lower.contains("qwen-image")
+            || lower.contains("qwen_image")
+            || lower.contains("stable-diffusion")
+            || lower.contains("t5xxl")
+            || lower.contains("clip_l")
+            || lower.contains("clip_g")
+            || lower.contains("vae");
+    }
+
+    private static List<String> tokenizeExtraArgs(String raw) {
+        List<String> tokens = new ArrayList<>();
+        if (raw == null || raw.trim().isEmpty()) return tokens;
+        StringBuilder cur = new StringBuilder();
+        boolean inSingle = false;
+        boolean inDouble = false;
+        boolean hasToken = false;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\0' || c == '\r' || c == '\n') {
+                continue;
+            }
+            if (inSingle) {
+                if (c == '\'') {
+                    inSingle = false;
+                } else {
+                    cur.append(c);
+                }
+                hasToken = true;
+                continue;
+            }
+            if (inDouble) {
+                if (c == '"') {
+                    inDouble = false;
+                } else if (c == '\\' && i + 1 < raw.length()) {
+                    char next = raw.charAt(i + 1);
+                    if (next == '"' || next == '\\' || next == '$') {
+                        cur.append(next);
+                        i++;
+                    } else {
+                        cur.append(c);
+                    }
+                } else {
+                    cur.append(c);
+                }
+                hasToken = true;
+                continue;
+            }
+            if (Character.isWhitespace(c)) {
+                if (hasToken) {
+                    tokens.add(cur.toString());
+                    cur.setLength(0);
+                    hasToken = false;
+                }
+            } else if (c == '\'') {
+                inSingle = true;
+                hasToken = true;
+            } else if (c == '"') {
+                inDouble = true;
+                hasToken = true;
+            } else if (c == '\\' && i + 1 < raw.length()) {
+                char next = raw.charAt(i + 1);
+                if (next != '\0' && next != '\r' && next != '\n') {
+                    cur.append(next);
+                    hasToken = true;
+                }
+                i++;
+            } else {
+                cur.append(c);
+                hasToken = true;
+            }
+        }
+        if (hasToken) {
+            tokens.add(cur.toString());
+        }
+        return tokens;
+    }
+
+    private static List<String> sanitizeLlamaExtraArgs(List<String> rawTokens, List<String> skippedFlagsOut) {
+        List<String> out = new ArrayList<>();
+        if (rawTokens == null || rawTokens.isEmpty()) return out;
+        final String[] protectedFlags = new String[] {
+            "--port", "--host", "-m", "--model", "--api-key", "--cors-origins"
+        };
+        for (int i = 0; i < rawTokens.size(); i++) {
+            String tok = rawTokens.get(i);
+            if (tok == null || tok.isEmpty()) continue;
+            String lower = tok.toLowerCase(Locale.ROOT);
+            boolean isProtected = false;
+            boolean hasInlineEquals = false;
+            for (String pf : protectedFlags) {
+                if (lower.equals(pf)) {
+                    isProtected = true;
+                    break;
+                }
+                if (lower.startsWith(pf + "=")) {
+                    isProtected = true;
+                    hasInlineEquals = true;
+                    break;
+                }
+            }
+            if (isProtected) {
+                if (skippedFlagsOut != null) {
+                    skippedFlagsOut.add(tok);
+                }
+                if (!hasInlineEquals && i + 1 < rawTokens.size()) {
+                    String nextTok = rawTokens.get(i + 1);
+                    if (nextTok != null && !nextTok.startsWith("-")) {
+                        i++;
+                    }
+                }
+                continue;
+            }
+            out.add(tok);
+        }
+        return out;
+    }
+
+    private static boolean hasCliFlag(List<String> tokens, String... flags) {
+        if (tokens == null || tokens.isEmpty() || flags == null) return false;
+        for (String tok : tokens) {
+            if (tok == null) continue;
+            String lower = tok.toLowerCase(Locale.ROOT);
+            for (String f : flags) {
+                String lf = f.toLowerCase(Locale.ROOT);
+                if (lower.equals(lf) || lower.startsWith(lf + "=")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @PluginMethod
     public void startLlamaServer(PluginCall call) {
         String modelPath = call.getString("modelPath", "");
@@ -2913,16 +3109,15 @@ public class KoraOnDevicePlugin extends Plugin {
         int port = safeInt(call, "port", 8080);
         int contextSize = safeInt(call, "contextSize", 4096);
         int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
-        int threads = safeInt(call, "threads", 4);
-        int threadsBatch = safeInt(call, "threadsBatch", 6);
+        final int threads = safeInt(call, "threads", 0);
+        final int threadsBatch = safeInt(call, "threadsBatch", 0);
         int batchSize = safeInt(call, "batchSize", 512);
         int ubatchSize = safeInt(call, "ubatchSize", 256);
         int nGpuLayers = safeInt(call, "nGpuLayers", -1);
-        final boolean usingLegacyThreadDefaults = (threads == 4 && threadsBatch == 4 && availCores >= 6);
-        final int effThreads = Math.max(1, Math.min(availCores, (threads <= 0 || usingLegacyThreadDefaults)
+        final int effThreads = Math.max(1, Math.min(availCores, threads <= 0
             ? detectPerformanceCoreCount()
             : threads));
-        final int effThreadsBatch = Math.max(effThreads, Math.min(availCores, (threadsBatch <= 0 || usingLegacyThreadDefaults)
+        final int effThreadsBatch = Math.max(1, Math.min(availCores, threadsBatch <= 0
             ? Math.max(effThreads, Math.min(8, availCores))
             : threadsBatch));
 
@@ -2943,6 +3138,9 @@ public class KoraOnDevicePlugin extends Plugin {
         String reasoningFormat = call.getString("reasoningFormat", "deepseek");
         final boolean enableThinking = safeBool(call, "enableThinking", true);
         boolean vulkanSafeMode = safeBool(call, "vulkanSafeMode", true);
+        final boolean specNgramEnabled = safeBool(call, "specNgramEnabled", false);
+        final String rawDraftModelPath = call.getString("draftModelPath", "");
+        final String rawExtraArgs = call.getString("extraArgs", "");
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("실행할 GGUF 모델 파일 경로를 먼저 선택해 주세요.");
@@ -2970,6 +3168,35 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             mmprojFile = candidateMmproj;
         }
+        File draftCandidateFile = null;
+        boolean draftInvalidFlag = false;
+        if (rawDraftModelPath != null && !rawDraftModelPath.trim().isEmpty()) {
+            String resolvedDraftPath = rawDraftModelPath.trim();
+            if (resolvedDraftPath.startsWith("content://")) {
+                Uri draftUri = Uri.parse(resolvedDraftPath);
+                String directDraft = resolveRealPathFromUri(getContext(), draftUri, queryDisplayName(getContext(), draftUri));
+                if (directDraft != null) {
+                    resolvedDraftPath = directDraft;
+                }
+            }
+            File df = new File(resolvedDraftPath);
+            String lowerDfName = df.getName().toLowerCase(Locale.ROOT);
+            boolean sameAsMain = false;
+            try {
+                sameAsMain = df.getCanonicalPath().equals(modelFile.getCanonicalPath());
+            } catch (Exception ignored) {
+                sameAsMain = df.getAbsolutePath().equals(modelFile.getAbsolutePath());
+            }
+            if (df.exists() && df.canRead()
+                    && lowerDfName.endsWith(".gguf")
+                    && !isMmprojFileName(lowerDfName)
+                    && !isImageDiffusionGgufName(lowerDfName)
+                    && !sameAsMain) {
+                draftCandidateFile = df;
+            } else {
+                draftInvalidFlag = true;
+            }
+        }
         File llamaBin = getNativeBinary("libllama_server.so");
         if (!llamaBin.exists() || !llamaBin.canExecute()) {
             call.reject("내장 llama.cpp 바이너리(libllama_server.so)가 APK에 포함되어 있지 않습니다.");
@@ -2977,6 +3204,13 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         final File resolvedMmproj = mmprojFile;
+        final File resolvedDraftFile = draftCandidateFile;
+        final boolean draftPathInvalid = draftInvalidFlag;
+        final List<String> skippedProtectedFlags = new ArrayList<>();
+        final List<String> sanitizedExtraArgs = sanitizeLlamaExtraArgs(
+            tokenizeExtraArgs(rawExtraArgs),
+            skippedProtectedFlags
+        );
 
         IO_EXECUTOR.execute(() -> {
             synchronized (engineSwitchLock) {
@@ -3071,6 +3305,28 @@ public class KoraOnDevicePlugin extends Plugin {
                     probeLlamaCapabilities(llamaBin);
                     llamaActiveReasoningBudget = enableThinking ? -1 : 0;
 
+                    File activeDraftFile = resolvedDraftFile;
+                    if (draftPathInvalid) {
+                        fallbackNotes.add("드래프트 모델 파일이 유효하지 않아 제외됨");
+                    }
+                    if (activeDraftFile != null && !llamaSupportsDraftModelFlag) {
+                        activeDraftFile = null;
+                        fallbackNotes.add("현재 llama-server 바이너리가 드래프트(-md)를 미지원하여 비활성화됨");
+                    }
+                    boolean activeSpecNgram = specNgramEnabled && activeDraftFile == null;
+                    if (specNgramEnabled && activeDraftFile != null) {
+                        fallbackNotes.add("드래프트 모델(-md) 우선 적용 (N-gram 생략)");
+                    } else if (activeSpecNgram && llamaBestNgramSpecType.isEmpty()) {
+                        activeSpecNgram = false;
+                        fallbackNotes.add("현재 llama-server 바이너리가 N-gram 추측 디코딩을 미지원하여 비활성화됨");
+                    }
+                    List<String> activeExtraArgs = sanitizedExtraArgs;
+                    boolean extraArgsFallbackUsed = false;
+                    boolean draftFallbackUsed = false;
+                    if (!skippedProtectedFlags.isEmpty()) {
+                        fallbackNotes.add("보호된 내부 인자 무시됨: " + String.join(", ", skippedProtectedFlags));
+                    }
+
                     long bootTimeoutMs = totalWeightBytes > 5L * 1024L * 1024L * 1024L ? 180_000L : 90_000L;
                     // Conservative HTP session count: 1 session by default (2 only when >2.5x free RAM headroom)
                     int initialHtpDevices = 1;
@@ -3095,23 +3351,89 @@ public class KoraOnDevicePlugin extends Plugin {
 
                     // Stage 1: Requested accelerator (auto -> isolated Hexagon if present, else Vulkan)
                     String firstErr = launchLlamaAttempt(
-                        llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
+                        llamaBin, modelFile, resolvedMmproj, activeDraftFile, port, effCtx, effThreads, effThreadsBatch,
                         effBatch, effUbatch, nglArg, stage1K, stage1V, stage1Fa, effMmap, effMlock,
                         contextShift, useJinja, chatTemplateMode, customChatTemplate,
                         ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload,
-                        bootTimeoutMs, initialHtpDevices, parallelSlots, reasoningFormat, stage1RunsCheck, false
+                        bootTimeoutMs, initialHtpDevices, parallelSlots, reasoningFormat, stage1RunsCheck, false,
+                        activeSpecNgram, activeExtraArgs
                     );
 
                     // If multi-session HTP fails, retry cleanly with 1 HTP session
                     if (firstErr != null && initialHtpDevices > 1 && !looksLikeLlamaOomError(firstErr)) {
                         stopLlamaInternal();
                         firstErr = launchLlamaAttempt(
-                            llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
+                            llamaBin, modelFile, resolvedMmproj, activeDraftFile, port, effCtx, effThreads, effThreadsBatch,
                             effBatch, effUbatch, nglArg, stage1K, stage1V, stage1Fa, effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload,
-                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false,
+                            activeSpecNgram, activeExtraArgs
                         );
+                    }
+
+                    // Extra Args safety fallback: retry once without custom extraArgs before backend fallback
+                    if (firstErr != null && !activeExtraArgs.isEmpty()) {
+                        stopLlamaInternal();
+                        activeExtraArgs = Collections.emptyList();
+                        extraArgsFallbackUsed = true;
+                        String extraRetryErr = launchLlamaAttempt(
+                            llamaBin, modelFile, resolvedMmproj, activeDraftFile, port, effCtx, effThreads, effThreadsBatch,
+                            effBatch, effUbatch, nglArg, stage1K, stage1V, stage1Fa, effMmap, effMlock,
+                            contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                            ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload,
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false,
+                            activeSpecNgram, activeExtraArgs
+                        );
+                        if (extraRetryErr == null) {
+                            firstErr = null;
+                            fallbackNotes.add("커스텀 인자 오류로 안전 모드 폴백됨");
+                        } else {
+                            firstErr = extraRetryErr;
+                        }
+                    }
+
+                    // Draft model (-md) safety fallback: drop draft model and retry with main model only
+                    if (firstErr != null && activeDraftFile != null) {
+                        stopLlamaInternal();
+                        System.gc();
+                        activeDraftFile = null;
+                        draftFallbackUsed = true;
+                        activeSpecNgram = specNgramEnabled && !llamaBestNgramSpecType.isEmpty();
+                        String draftRetryErr = launchLlamaAttempt(
+                            llamaBin, modelFile, resolvedMmproj, null, port, effCtx, effThreads, effThreadsBatch,
+                            effBatch, effUbatch, nglArg, stage1K, stage1V, stage1Fa, effMmap, effMlock,
+                            contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                            ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload,
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false,
+                            activeSpecNgram, activeExtraArgs
+                        );
+                        if (draftRetryErr == null) {
+                            firstErr = null;
+                            fallbackNotes.add("드래프트 모델(-md) 호환/메모리 오류로 메인 모델 단독 실행 폴백됨");
+                        } else {
+                            firstErr = draftRetryErr;
+                        }
+                    }
+
+                    // N-gram speculative safety fallback if binary advertised --spec-type but failed at runtime
+                    if (firstErr != null && activeSpecNgram) {
+                        stopLlamaInternal();
+                        activeSpecNgram = false;
+                        String ngramRetryErr = launchLlamaAttempt(
+                            llamaBin, modelFile, resolvedMmproj, null, port, effCtx, effThreads, effThreadsBatch,
+                            effBatch, effUbatch, nglArg, stage1K, stage1V, stage1Fa, effMmap, effMlock,
+                            contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                            ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload,
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false,
+                            false, activeExtraArgs
+                        );
+                        if (ngramRetryErr == null) {
+                            firstErr = null;
+                            fallbackNotes.add("N-gram 추측 디코딩 오류로 기본 디코딩 폴백됨");
+                        } else {
+                            firstErr = ngramRetryErr;
+                        }
                     }
 
                     // Stage 2A: If Hexagon backend exists and auto/hexagon failed boot or coherence,
@@ -3130,11 +3452,12 @@ public class KoraOnDevicePlugin extends Plugin {
                         String vk2V = vulkanSafeMode ? "f16" : stage1V;
                         String vk2Fa = vulkanSafeMode ? "off" : stage1Fa;
                         String vkErr = launchLlamaAttempt(
-                            llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
+                            llamaBin, modelFile, resolvedMmproj, activeDraftFile, port, effCtx, effThreads, effThreadsBatch,
                             effBatch, effUbatch, vkNgl, vk2K, vk2V, vk2Fa, effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload,
-                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false,
+                            activeSpecNgram, activeExtraArgs
                         );
                         if (vkErr == null) {
                             firstErr = null;
@@ -3157,11 +3480,12 @@ public class KoraOnDevicePlugin extends Plugin {
                         stopLlamaInternal();
                         String vkSafeNgl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
                         String vkRetryErr = launchLlamaAttempt(
-                            llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
+                            llamaBin, modelFile, resolvedMmproj, activeDraftFile, port, effCtx, effThreads, effThreadsBatch,
                             effBatch, effUbatch, vkSafeNgl, "f16", "f16", "off", effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload,
-                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false,
+                            activeSpecNgram, activeExtraArgs
                         );
                         if (vkRetryErr == null) {
                             firstErr = null;
@@ -3184,11 +3508,12 @@ public class KoraOnDevicePlugin extends Plugin {
                         stopLlamaInternal();
                         String vkFp32Ngl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
                         String vkFp32Err = launchLlamaAttempt(
-                            llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
+                            llamaBin, modelFile, resolvedMmproj, activeDraftFile, port, effCtx, effThreads, effThreadsBatch,
                             effBatch, effUbatch, vkFp32Ngl, "f16", "f16", "off", effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload,
-                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, true
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, true,
+                            activeSpecNgram, activeExtraArgs
                         );
                         if (vkFp32Err == null) {
                             firstErr = null;
@@ -3211,11 +3536,12 @@ public class KoraOnDevicePlugin extends Plugin {
                         stopLlamaInternal();
                         String oclNgl = nGpuLayers < 0 ? "99" : String.valueOf(nGpuLayers);
                         String oclErr = launchLlamaAttempt(
-                            llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
+                            llamaBin, modelFile, resolvedMmproj, activeDraftFile, port, effCtx, effThreads, effThreadsBatch,
                             effBatch, effUbatch, oclNgl, "f16", "f16", "off", effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "opencl", maxMemoryMode, noMmprojOffload,
-                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false,
+                            activeSpecNgram, activeExtraArgs
                         );
                         if (oclErr == null) {
                             firstErr = null;
@@ -3234,11 +3560,12 @@ public class KoraOnDevicePlugin extends Plugin {
                         stopLlamaInternal();
                         String vkOclNgl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
                         String vkOclErr = launchLlamaAttempt(
-                            llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
+                            llamaBin, modelFile, resolvedMmproj, activeDraftFile, port, effCtx, effThreads, effThreadsBatch,
                             effBatch, effUbatch, vkOclNgl, "f16", "f16", "off", effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload,
-                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false,
+                            activeSpecNgram, activeExtraArgs
                         );
                         if (vkOclErr == null) {
                             firstErr = null;
@@ -3265,16 +3592,21 @@ public class KoraOnDevicePlugin extends Plugin {
                         int rescueBatch = 512;
                         int rescueUbatch = 256;
                         String rescueErr = launchLlamaAttempt(
-                            llamaBin, modelFile, resolvedMmproj, port, rescueCtx, effThreads, effThreadsBatch,
+                            llamaBin, modelFile, resolvedMmproj, null, port, rescueCtx, effThreads, effThreadsBatch,
                             rescueBatch, rescueUbatch, "0", "f16", "f16", "off", true, false,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "cpu", true, resolvedMmproj != null,
-                            Math.max(bootTimeoutMs, 150_000L), 1, parallelSlots, reasoningFormat, false, false
+                            Math.max(bootTimeoutMs, 150_000L), 1, parallelSlots, reasoningFormat, false, false,
+                            false, Collections.emptyList()
                         );
                         if (rescueErr == null) {
                             firstErr = null;
                             winningAcc = "cpu";
                             memoryRescueUsed = true;
+                            if (activeDraftFile != null) {
+                                draftFallbackUsed = true;
+                                activeDraftFile = null;
+                            }
                             if (stageUsedGpuOrNpu) {
                                 fallbackNotes.add("가속기 검증/로딩 실패 → CPU 안전모드(F16 KV)");
                             } else {
@@ -3288,6 +3620,13 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (firstErr != null) {
                         call.reject(firstErr);
                         return;
+                    }
+
+                    if (extraArgsFallbackUsed && !fallbackNotes.contains("커스텀 인자 오류로 안전 모드 폴백됨")) {
+                        fallbackNotes.add("커스텀 인자 오류로 안전 모드 폴백됨");
+                    }
+                    if (draftFallbackUsed && !fallbackNotes.contains("드래프트 모델(-md) 호환/메모리 오류로 메인 모델 단독 실행 폴백됨")) {
+                        fallbackNotes.add("드래프트 모델(-md) 호환/메모리 오류로 메인 모델 단독 실행 폴백됨");
                     }
 
                     String detected = llamaActiveBackend;
@@ -3337,6 +3676,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     llamaActiveBackend = detected;
                     llamaBackendKind = backendKind;
                     llamaFallbackReason = fallbackReasonJoined;
+                    llamaExtraArgsFallback = extraArgsFallbackUsed;
+                    llamaDraftFallback = draftFallbackUsed;
 
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
@@ -3345,6 +3686,12 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("modelPath", modelFile.getAbsolutePath());
                     ret.put("mmprojPath", resolvedMmproj != null ? resolvedMmproj.getAbsolutePath() : "");
                     ret.put("hasVision", resolvedMmproj != null);
+                    ret.put("draftModelPath", llamaLoadedDraftPath);
+                    ret.put("specNgramActive", llamaSpecNgramActive);
+                    ret.put("specNgramType", llamaSpecNgramActive ? llamaActiveSpecNgramType : llamaBestNgramSpecType);
+                    ret.put("specNgramSupported", llamaCapsProbed && !llamaBestNgramSpecType.isEmpty());
+                    ret.put("extraArgsFallback", extraArgsFallbackUsed);
+                    ret.put("draftFallback", draftFallbackUsed);
                     ret.put("port", port);
                     ret.put("localApiToken", getOrCreateLocalLlmApiToken());
                     ret.put("backend", detected);
@@ -3384,6 +3731,26 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaSupportsReasoningBudgetFlag = helpOut.contains("--reasoning-budget");
                 llamaSupportsCacheReuseFlag = helpOut.contains("--cache-reuse");
                 llamaSupportsApiKeyFlag = helpOut.contains("--api-key");
+                llamaSupportsSpecTypeFlag = helpOut.contains("--spec-type");
+                if (llamaSupportsSpecTypeFlag) {
+                    if (helpOut.contains("ngram-mod")) {
+                        llamaBestNgramSpecType = "ngram-mod";
+                    } else if (helpOut.contains("ngram-simple")) {
+                        llamaBestNgramSpecType = "ngram-simple";
+                    } else if (helpOut.contains("ngram-cache")) {
+                        llamaBestNgramSpecType = "ngram-cache";
+                    } else {
+                        llamaBestNgramSpecType = "";
+                    }
+                } else {
+                    llamaBestNgramSpecType = "";
+                }
+                llamaSupportsSpecNgramSizeNFlag = helpOut.contains("--spec-ngram-size-n");
+                llamaSupportsDraftMaxFlag = helpOut.contains("--draft-max");
+                llamaSupportsDraftMinFlag = helpOut.contains("--draft-min");
+                llamaSupportsDraftModelFlag = helpOut.contains("--model-draft")
+                    || helpOut.contains("-md ")
+                    || helpOut.contains("-md,");
                 llamaCapsProbed = true;
             }
         } catch (Exception ignored) {
@@ -3422,6 +3789,7 @@ public class KoraOnDevicePlugin extends Plugin {
         File llamaBin,
         File modelFile,
         File mmprojFile,
+        File draftFile,
         int port,
         int contextSize,
         int threads,
@@ -3448,7 +3816,9 @@ public class KoraOnDevicePlugin extends Plugin {
         int parallelSlots,
         String reasoningFormat,
         boolean runInferenceSmokeTest,
-        boolean vulkanDisableF16
+        boolean vulkanDisableF16,
+        boolean specNgramActive,
+        List<String> extraArgs
     ) throws Exception {
         int effContextSize = Math.max(512, contextSize);
         int effThreadsVal = Math.max(1, threads);
@@ -3459,6 +3829,11 @@ public class KoraOnDevicePlugin extends Plugin {
         llamaLoadedModel = modelFile.getName();
         llamaLoadedPath = modelFile.getAbsolutePath();
         llamaLoadedMmprojPath = mmprojFile != null ? mmprojFile.getAbsolutePath() : "";
+        llamaLoadedDraftPath = draftFile != null ? draftFile.getAbsolutePath() : "";
+        llamaSpecNgramActive = specNgramActive && draftFile == null && !llamaBestNgramSpecType.isEmpty();
+        llamaActiveSpecNgramType = llamaSpecNgramActive ? llamaBestNgramSpecType : "";
+        llamaExtraArgsFallback = false;
+        llamaDraftFallback = false;
         llamaActiveBackend = "";
         llamaBackendKind = "";
         llamaFallbackReason = "";
@@ -3492,10 +3867,14 @@ public class KoraOnDevicePlugin extends Plugin {
         cmd.add(String.valueOf(Math.max(1, threads)));
         cmd.add("-tb");
         cmd.add(String.valueOf(Math.max(1, threadsBatch)));
-        cmd.add("-b");
-        cmd.add(String.valueOf(Math.max(64, batchSize)));
-        cmd.add("-ub");
-        cmd.add(String.valueOf(Math.max(32, Math.min(batchSize, ubatchSize))));
+        if (!hasCliFlag(extraArgs, "-b", "--batch-size")) {
+            cmd.add("-b");
+            cmd.add(String.valueOf(Math.max(64, batchSize)));
+        }
+        if (!hasCliFlag(extraArgs, "-ub", "--ubatch-size")) {
+            cmd.add("-ub");
+            cmd.add(String.valueOf(Math.max(32, Math.min(batchSize, ubatchSize))));
+        }
         cmd.add("--parallel");
         cmd.add(String.valueOf(Math.max(1, Math.min(4, parallelSlots))));
 
@@ -3604,6 +3983,36 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add(String.valueOf(ropeFreqScale));
         }
 
+        if (draftFile != null) {
+            cmd.add("-md");
+            cmd.add(draftFile.getAbsolutePath());
+            if (llamaSupportsDraftMaxFlag && !hasCliFlag(extraArgs, "--draft-max", "--draft")) {
+                cmd.add("--draft-max");
+                cmd.add("6");
+            }
+        } else if (llamaSpecNgramActive) {
+            if (!hasCliFlag(extraArgs, "--spec-type")) {
+                cmd.add("--spec-type");
+                cmd.add(llamaBestNgramSpecType);
+            }
+            if (llamaSupportsDraftMaxFlag && !hasCliFlag(extraArgs, "--draft-max", "--draft")) {
+                cmd.add("--draft-max");
+                cmd.add("6");
+            }
+            if (llamaSupportsDraftMinFlag && !hasCliFlag(extraArgs, "--draft-min")) {
+                cmd.add("--draft-min");
+                cmd.add("1");
+            }
+            if (llamaSupportsSpecNgramSizeNFlag && !hasCliFlag(extraArgs, "--spec-ngram-size-n")) {
+                cmd.add("--spec-ngram-size-n");
+                cmd.add("4");
+            }
+        }
+
+        if (extraArgs != null && !extraArgs.isEmpty()) {
+            cmd.addAll(extraArgs);
+        }
+
         ProcessBuilder pb = new ProcessBuilder(cmd);
         configureNativeAcceleratorEnv(pb, accelerator, hexagonDevices, vulkanDisableF16);
         pb.redirectErrorStream(true);
@@ -3639,6 +4048,11 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaLoadedModel = "";
                 llamaLoadedPath = "";
                 llamaLoadedMmprojPath = "";
+                llamaLoadedDraftPath = "";
+                llamaSpecNgramActive = false;
+                llamaActiveSpecNgramType = "";
+                llamaExtraArgsFallback = false;
+                llamaDraftFallback = false;
                 llamaActiveBackend = "";
                 llamaBackendKind = "";
                 llamaFallbackReason = "";
@@ -6011,6 +6425,11 @@ public class KoraOnDevicePlugin extends Plugin {
         llamaLoadedModel = "";
         llamaLoadedPath = "";
         llamaLoadedMmprojPath = "";
+        llamaLoadedDraftPath = "";
+        llamaSpecNgramActive = false;
+        llamaActiveSpecNgramType = "";
+        llamaExtraArgsFallback = false;
+        llamaDraftFallback = false;
         llamaActiveBackend = "";
         llamaBackendKind = "";
         llamaFallbackReason = "";

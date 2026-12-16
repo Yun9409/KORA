@@ -185,6 +185,11 @@ export interface ActiveLlamaRuntimeInfo {
   ubatchSize: number;
   contextReduced: boolean;
   memoryRescueMode: boolean;
+  draftModelPath: string;
+  specNgramActive: boolean;
+  specNgramType: string;
+  extraArgsFallback: boolean;
+  draftFallback: boolean;
 }
 
 let activeLlamaRuntimeInfo: ActiveLlamaRuntimeInfo | null = null;
@@ -224,7 +229,12 @@ function setActiveLlamaRuntimeInfo(next: ActiveLlamaRuntimeInfo | null): void {
     prev?.batchSize === next?.batchSize &&
     prev?.ubatchSize === next?.ubatchSize &&
     prev?.contextReduced === next?.contextReduced &&
-    prev?.memoryRescueMode === next?.memoryRescueMode
+    prev?.memoryRescueMode === next?.memoryRescueMode &&
+    prev?.draftModelPath === next?.draftModelPath &&
+    prev?.specNgramActive === next?.specNgramActive &&
+    prev?.specNgramType === next?.specNgramType &&
+    prev?.extraArgsFallback === next?.extraArgsFallback &&
+    prev?.draftFallback === next?.draftFallback
   ) {
     return;
   }
@@ -280,6 +290,11 @@ export function syncActiveLlamaRuntimeFromStatus(
       effectiveContextSize > 0 &&
       effectiveContextSize < requestedContextSize,
     memoryRescueMode: backend.includes('대용량 메모리 최적화'),
+    draftModelPath: status.llamaLoadedDraftPath || '',
+    specNgramActive: Boolean(status.llamaSpecNgramActive),
+    specNgramType: status.llamaSpecNgramType || '',
+    extraArgsFallback: Boolean(status.llamaExtraArgsFallback),
+    draftFallback: Boolean(status.llamaDraftFallback),
   });
 }
 
@@ -312,6 +327,11 @@ function updateLlamaRuntimeInfoFromStartResult(
       effectiveContextSize > 0 &&
       effectiveContextSize < requestedContextSize,
     memoryRescueMode: Boolean(res.memoryRescueMode),
+    draftModelPath: res.draftModelPath || '',
+    specNgramActive: Boolean(res.specNgramActive),
+    specNgramType: res.specNgramType || '',
+    extraArgsFallback: Boolean(res.extraArgsFallback),
+    draftFallback: Boolean(res.draftFallback),
   });
 }
 
@@ -637,6 +657,51 @@ export function isMmprojModelFile(fileName: string): boolean {
   );
 }
 
+export function isImageDiffusionGgufFile(fileName: string): boolean {
+  const lower = (fileName || '').toLowerCase();
+  return (
+    lower.includes('moss-image') ||
+    lower.includes('moss_image') ||
+    lower.includes('flux') ||
+    lower.includes('sdxl') ||
+    lower.includes('sd3') ||
+    lower.includes('illustrious') ||
+    lower.includes('noobai') ||
+    lower.includes('pony') ||
+    lower.includes('animagine') ||
+    lower.includes('chroma') ||
+    lower.includes('z-image') ||
+    lower.includes('z_image') ||
+    lower.includes('qwen-image') ||
+    lower.includes('qwen_image') ||
+    lower.includes('stable-diffusion') ||
+    lower.includes('t5xxl') ||
+    lower.includes('clip_l') ||
+    lower.includes('clip_g') ||
+    lower.includes('vae')
+  );
+}
+
+export function isDraftEligibleGgufModel(
+  model: LocalModel,
+  activeMainFilePath?: string,
+  activeMainId?: string
+): boolean {
+  if (!model.filePath || model.category !== 'llm') return false;
+  const lowerName = (model.fileName || '').toLowerCase();
+  if (!lowerName.endsWith('.gguf')) return false;
+  if (isExcludedImageModelPath(model.filePath)) return false;
+  if (isMmprojModelFile(model.fileName) || isImageDiffusionGgufFile(model.fileName)) return false;
+  if (activeMainId && model.id === activeMainId) return false;
+  if (
+    activeMainFilePath &&
+    model.filePath.trim().toLowerCase() === activeMainFilePath.trim().toLowerCase()
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function getInstalledMmprojModels(models: LocalModel[]): LocalModel[] {
   return models.filter(
     (m) =>
@@ -811,6 +876,12 @@ function buildLocalLlmLoadSignature(
     llamaReasoningFormat: settings.llamaReasoningFormat ?? 'deepseek',
     enableThinking: settings.enableThinking !== false,
     llamaVulkanSafeMode: settings.llamaVulkanSafeMode !== false,
+    llamaThreads: typeof settings.llamaThreads === 'number' ? settings.llamaThreads : 0,
+    llamaThreadsBatch:
+      typeof settings.llamaThreadsBatch === 'number' ? settings.llamaThreadsBatch : 0,
+    llamaSpecNgramEnabled: Boolean(settings.llamaSpecNgramEnabled),
+    llamaDraftModelPath: (settings.llamaDraftModelPath || '').trim(),
+    llamaExtraArgs: (settings.llamaExtraArgs || '').trim(),
   });
 }
 
@@ -1155,10 +1226,16 @@ export async function ensureLocalLlmLoaded(
       lastLoadedSignature = desiredSignature;
       return;
     }
+    const rawDraftPath = (settings.llamaDraftModelPath || '').trim();
+    const expectedDraftPath =
+      rawDraftPath && rawDraftPath.toLowerCase() !== target.filePath.trim().toLowerCase()
+        ? rawDraftPath
+        : '';
     if (
       !isLiteRt &&
       status.llamaRunning &&
       status.llamaLoadedPath === target.filePath &&
+      (status.llamaLoadedDraftPath || '').trim() === expectedDraftPath &&
       (!lastLoadedSignature || lastLoadedSignature === desiredSignature)
     ) {
       const loadedMmproj = status.llamaLoadedMmprojPath || '';

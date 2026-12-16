@@ -57,7 +57,7 @@ import {
   useHubDownloadManager,
 } from '../utils/modelHubDownloader';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
-import { isMmprojModelFile } from '../utils/onDeviceLifecycle';
+import { isImageDiffusionGgufFile, isMmprojModelFile } from '../utils/onDeviceLifecycle';
 import {
   isExcludedImageModelPath,
   resolveSdStudioSettings,
@@ -93,6 +93,9 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
 
   const [primaryTab, setPrimaryTab] = useState<PrimaryHubTab>(
     initialContext?.tab || 'huggingface'
+  );
+  const [draftModeActive, setDraftModeActive] = useState<boolean>(
+    initialContext?.mode === 'draft'
   );
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
   const [queueDrawerOpen, setQueueDrawerOpen] = useState(false);
@@ -400,12 +403,13 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       }
       return;
     }
-    const ctxKey = `${initialContext.nonce || 0}|${initialContext.tab}|${initialContext.hfFilter || ''}|${initialContext.hfSort || ''}|${initialContext.civitaiType || ''}|${initialContext.civitaiBase || ''}|${initialContext.civitaiSort || ''}|${initialContext.civitaiPeriod || ''}|${initialContext.query || ''}`;
+    const ctxKey = `${initialContext.nonce || 0}|${initialContext.tab}|${initialContext.mode || ''}|${initialContext.hfFilter || ''}|${initialContext.hfSort || ''}|${initialContext.civitaiType || ''}|${initialContext.civitaiBase || ''}|${initialContext.civitaiSort || ''}|${initialContext.civitaiPeriod || ''}|${initialContext.query || ''}`;
     if (appliedNonceRef.current === ctxKey) return;
     appliedNonceRef.current = ctxKey;
 
     const nextTab = initialContext.tab || 'huggingface';
     setPrimaryTab(nextTab);
+    setDraftModeActive(initialContext.mode === 'draft');
     if (initialContext.hfFilter) setHfFilter(initialContext.hfFilter);
     if (initialContext.hfSort) setHfSort(initialContext.hfSort);
     if (initialContext.civitaiType) setCivitaiType(initialContext.civitaiType);
@@ -578,6 +582,32 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     }
   };
 
+  const activeMainModelPath = useMemo(() => {
+    const activeMain = models.find((m) => m.id === settings.activeLocalModelId);
+    return (activeMain?.filePath || '').trim().toLowerCase();
+  }, [models, settings.activeLocalModelId]);
+
+  const maybeAutoLinkDraftModel = useCallback(
+    (fileName: string, filePath: string): boolean => {
+      if (!draftModeActive) return false;
+      const lowerName = (fileName || '').toLowerCase();
+      if (!lowerName.endsWith('.gguf')) return false;
+      if (
+        isMmprojModelFile(fileName) ||
+        isImageDiffusionGgufFile(fileName) ||
+        isExcludedImageModelPath(filePath)
+      ) {
+        return false;
+      }
+      if (activeMainModelPath && filePath.trim().toLowerCase() === activeMainModelPath) {
+        return false;
+      }
+      onUpdateSettings({ llamaDraftModelPath: filePath });
+      return true;
+    },
+    [activeMainModelPath, draftModeActive, onUpdateSettings]
+  );
+
   const handlePickLocalModelFile = async () => {
     setLocalError(null);
     setLocalNotice(null);
@@ -586,7 +616,9 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       return;
     }
     try {
-      const picked = await KoraOnDevice.pickModelFile();
+      const picked = await KoraOnDevice.pickModelFile(
+        draftModeActive ? { strictModelExt: true, ggufOnly: true } : undefined
+      );
       if (!picked?.name) return;
       const lower = picked.name.toLowerCase();
       if (
@@ -600,10 +632,13 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
         return;
       }
       const added = registerLocalLlmDirect(picked.name, picked.path, picked.sizeBytes);
+      const linkedDraft = maybeAutoLinkDraftModel(picked.name, picked.path);
       setLocalNotice(
-        added
-          ? `로컬 모델 등록 완료: ${picked.name}`
-          : `${picked.name} 파일은 이미 등록되어 있습니다.`
+        linkedDraft
+          ? `RONA 드래프트 모델(-md) 연결 완료: ${picked.name} (비공개 보관함 rona_vault/llm_models/ 격리)`
+          : added
+            ? `로컬 모델 등록 완료: ${picked.name}`
+            : `${picked.name} 파일은 이미 등록되어 있습니다.`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : '로컬 파일 가져오기 실패';
@@ -625,8 +660,14 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       });
       return;
     }
-    registerLocalLlmDirect(file.name, `rona_vault/llm_models/${file.name}`, file.size);
-    setLocalNotice(`모델 파일 등록 완료: ${file.name}`);
+    const vaultPath = `rona_vault/llm_models/${file.name}`;
+    registerLocalLlmDirect(file.name, vaultPath, file.size);
+    const linkedDraft = maybeAutoLinkDraftModel(file.name, vaultPath);
+    setLocalNotice(
+      linkedDraft
+        ? `RONA 드래프트 모델(-md) 연결 완료: ${file.name}`
+        : `모델 파일 등록 완료: ${file.name}`
+    );
   };
 
   const isFileInstalled = useCallback(
@@ -1089,6 +1130,30 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                 rona_vault/sd_models/
               </span>
             </p>
+
+            {draftModeActive && (
+              <div className="rounded-xl bg-[#3B9EFF]/10 border border-[#3B9EFF]/35 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-xs font-bold text-[#1A7FE8] dark:text-[#7CC4FF]">
+                    RONA 드래프트 모델(-md) 선택 모드
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                    GGUF 다운로드 시 비공개 보관함(rona_vault/llm_models/)에 격리 저장 후 활성 메인 모델
+                    {initialContext?.draftForMainModel
+                      ? ` (${initialContext.draftForMainModel})`
+                      : ''}
+                    을 덮어쓰지 않고 드래프트 슬롯(-md)에 자동 연결합니다.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDraftModeActive(false)}
+                  className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
+                >
+                  드래프트 모드 해제
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Optional Curated On-Device Quick Packages */}
@@ -1217,6 +1282,31 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                     ? 'encoder'
                                     : 'llm';
 
+                          const isDraftCandidateFile =
+                            draftModeActive &&
+                            f.targetVault !== 'sd_vault' &&
+                            f.targetRole !== 'mmproj' &&
+                            baseName.toLowerCase().endsWith('.gguf') &&
+                            !isImageDiffusionGgufFile(baseName);
+                          const matchedInstalledModel = installed
+                            ? models.find(
+                                (m) =>
+                                  m.fileName.toLowerCase() === baseName.toLowerCase() &&
+                                  Boolean(m.filePath)
+                              )
+                            : undefined;
+                          const matchedPathNorm = (matchedInstalledModel?.filePath || '')
+                            .trim()
+                            .toLowerCase();
+                          const isSameAsMainModel =
+                            Boolean(matchedPathNorm) &&
+                            Boolean(activeMainModelPath) &&
+                            matchedPathNorm === activeMainModelPath;
+                          const isAlreadyLinkedDraft =
+                            Boolean(matchedPathNorm) &&
+                            matchedPathNorm ===
+                              (settings.llamaDraftModelPath || '').trim().toLowerCase();
+
                           return (
                             <div
                               key={f.path}
@@ -1245,52 +1335,82 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                   </span>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void enqueueOrStartHubDownload({
-                                    id: `hf-${repo.repoId}-${f.path}`,
-                                    name:
-                                      f.targetVault === 'sd_vault'
-                                        ? `${repo.repoId.split('/').pop() || baseName} · ${stripModelFileExtension(baseName)}`
-                                        : baseName,
-                                    subtitle: repo.repoId,
-                                    source: 'huggingface',
-                                    category: cat,
-                                    subdir:
-                                      f.targetVault === 'sd_vault'
-                                        ? f.sdCategory || 'checkpoints'
-                                        : 'llm_models',
-                                    fileName: baseName,
-                                    downloadUrl: f.downloadUrl,
-                                    sizeLabel,
-                                    sizeMB,
-                                    baseArch: f.targetVault === 'sd_vault' ? 'SDXL' : 'LLM',
-                                    autoSlot: f.targetRole === 'mmproj' ? 'mmproj' : 'llm',
-                                    repoId: repo.repoId,
-                                    targetRole: f.targetRole,
-                                    targetVault: f.targetVault,
-                                    sdCategory: f.sdCategory,
-                                  })
-                                }
-                                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                                  installed
-                                    ? 'border border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                                    : 'kora-btn-primary'
-                                }`}
-                              >
-                                {installed ? (
-                                  <>
-                                    <Check className="w-3.5 h-3.5" />
-                                    보유 중
-                                  </>
-                                ) : (
-                                  <>
-                                    <Download className="w-3.5 h-3.5" />
-                                    {activeDownloading ? '큐 추가' : '받기'}
-                                  </>
-                                )}
-                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {isDraftCandidateFile &&
+                                  matchedInstalledModel?.filePath &&
+                                  !isSameAsMainModel && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onUpdateSettings({
+                                          llamaDraftModelPath: matchedInstalledModel.filePath,
+                                        });
+                                        setLocalNotice(
+                                          `RONA 드래프트 모델(-md) 연결됨: ${matchedInstalledModel.fileName}`
+                                        );
+                                      }}
+                                      className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold whitespace-nowrap ${
+                                        isAlreadyLinkedDraft
+                                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                                          : 'kora-btn-primary'
+                                      }`}
+                                    >
+                                      {isAlreadyLinkedDraft ? '드래프트 연결됨' : '드래프트 연결'}
+                                    </button>
+                                  )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void enqueueOrStartHubDownload({
+                                      id: `hf-${repo.repoId}-${f.path}`,
+                                      name:
+                                        f.targetVault === 'sd_vault'
+                                          ? `${repo.repoId.split('/').pop() || baseName} · ${stripModelFileExtension(baseName)}`
+                                          : baseName,
+                                      subtitle: repo.repoId,
+                                      source: 'huggingface',
+                                      category: cat,
+                                      subdir:
+                                        f.targetVault === 'sd_vault'
+                                          ? f.sdCategory || 'checkpoints'
+                                          : 'llm_models',
+                                      fileName: baseName,
+                                      downloadUrl: f.downloadUrl,
+                                      sizeLabel,
+                                      sizeMB,
+                                      baseArch: f.targetVault === 'sd_vault' ? 'SDXL' : 'LLM',
+                                      autoSlot:
+                                        f.targetRole === 'mmproj'
+                                          ? 'mmproj'
+                                          : isDraftCandidateFile
+                                            ? 'draft'
+                                            : 'llm',
+                                      repoId: repo.repoId,
+                                      targetRole: f.targetRole,
+                                      targetVault:
+                                        isDraftCandidateFile ? 'llm_vault' : f.targetVault,
+                                      sdCategory: f.sdCategory,
+                                    })
+                                  }
+                                  className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                                    installed
+                                      ? 'border border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                      : 'kora-btn-primary'
+                                  }`}
+                                >
+                                  {installed ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" />
+                                      보유 중
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Download className="w-3.5 h-3.5" />
+                                      {activeDownloading ? '큐 추가' : '받기'}
+                                    </>
+                                  )}
+                                </button>
+                              </div>
                             </div>
                           );
                         })

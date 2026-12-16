@@ -61,7 +61,13 @@ export interface OnDeviceEngineStatus {
   llamaLoadedModel: string;
   llamaLoadedPath: string;
   llamaLoadedMmprojPath?: string;
+  llamaLoadedDraftPath?: string;
   llamaHasVision?: boolean;
+  llamaSpecNgramSupported?: boolean;
+  llamaSpecNgramType?: string;
+  llamaSpecNgramActive?: boolean;
+  llamaExtraArgsFallback?: boolean;
+  llamaDraftFallback?: boolean;
   llamaActiveBackend?: string;
   llamaBackendKind?: string;
   llamaFallbackReason?: string;
@@ -188,6 +194,9 @@ export interface StartLlamaParams {
   reasoningFormat?: string;
   enableThinking?: boolean;
   vulkanSafeMode?: boolean;
+  specNgramEnabled?: boolean;
+  draftModelPath?: string;
+  extraArgs?: string;
 }
 
 export interface StartLlamaResult {
@@ -209,6 +218,12 @@ export interface StartLlamaResult {
   threadsBatch?: number;
   batchSize?: number;
   ubatchSize?: number;
+  draftModelPath?: string;
+  specNgramActive?: boolean;
+  specNgramType?: string;
+  specNgramSupported?: boolean;
+  extraArgsFallback?: boolean;
+  draftFallback?: boolean;
 }
 
 export interface NativeDownloadStatus {
@@ -672,7 +687,7 @@ export interface KoraOnDevicePlugin {
     scannedRoots: string[];
     hasAllFilesAccess: boolean;
   }>;
-  pickModelFile(options?: { strictModelExt?: boolean }): Promise<PickedLocalFile>;
+  pickModelFile(options?: { strictModelExt?: boolean; ggufOnly?: boolean }): Promise<PickedLocalFile>;
   pickSdModelFile(options?: {
     category?: SdVaultCategory;
     multiple?: boolean;
@@ -1115,12 +1130,23 @@ export function buildStartLlamaParams(
   options?: { mmprojPath?: string }
 ): StartLlamaParams {
   const maxMem = settings.llamaMaxMemoryMode !== false;
+  const effLlamaThreads =
+    typeof settings.llamaThreads === 'number' && Number.isFinite(settings.llamaThreads)
+      ? Math.max(0, Math.round(settings.llamaThreads))
+      : 0;
+  const effLlamaThreadsBatch =
+    typeof settings.llamaThreadsBatch === 'number' && Number.isFinite(settings.llamaThreadsBatch)
+      ? Math.max(0, Math.round(settings.llamaThreadsBatch))
+      : 0;
+  const rawDraft = (settings.llamaDraftModelPath || '').trim();
+  const safeDraft =
+    rawDraft && rawDraft.toLowerCase() !== modelPath.trim().toLowerCase() ? rawDraft : undefined;
   return {
     modelPath,
     port: 8080,
     contextSize: settings.contextSize,
-    threads: settings.nThreads,
-    threadsBatch: settings.nThreadsBatch,
+    threads: effLlamaThreads,
+    threadsBatch: effLlamaThreadsBatch,
     batchSize: settings.batchSize,
     ubatchSize: settings.ubatchSize,
     nGpuLayers: settings.nGpuLayers,
@@ -1142,5 +1168,8 @@ export function buildStartLlamaParams(
     reasoningFormat: settings.llamaReasoningFormat ?? 'deepseek',
     enableThinking: settings.enableThinking !== false,
     vulkanSafeMode: settings.llamaVulkanSafeMode !== false,
+    specNgramEnabled: Boolean(settings.llamaSpecNgramEnabled),
+    draftModelPath: safeDraft,
+    extraArgs: (settings.llamaExtraArgs || '').trim() || undefined,
   };
 }

@@ -260,6 +260,11 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   llmIdleUnloadSec: 60,
   llamaMmprojModelId: '',
   llamaMaxMemoryMode: true,
+  llamaSpecNgramEnabled: false,
+  llamaDraftModelPath: '',
+  llamaThreads: 0,
+  llamaThreadsBatch: 0,
+  llamaExtraArgs: '',
 
   // Chat Template & Reasoning
   useJinja: true,

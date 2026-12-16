@@ -20,11 +20,12 @@ import {
   type NativeDownloadStatus,
   type SdVaultCategory,
 } from './nativeBridge';
-import { isMmprojModelFile } from './onDeviceLifecycle';
+import { isImageDiffusionGgufFile, isMmprojModelFile } from './onDeviceLifecycle';
 import {
   autoPairFamilyEncodersAndVae,
   createSdModelConfig,
   isDitModelCandidate,
+  isExcludedImageModelPath,
   isSdVaultModelPath,
   normalizeModelMatchKey,
   resolveSdStudioSettings,
@@ -44,6 +45,7 @@ export interface HubRegistrationEvent {
   fileName: string;
   filePath: string;
   badge: string;
+  autoSlot?: 'llm' | 'mmproj' | 'draft';
   localModelId?: string;
   sdModelId?: string;
   loraId?: string;
@@ -612,6 +614,19 @@ async function registerCompletedDownloadToStores(
   const normPath = filePath.toLowerCase();
   const lowerName = fileName.toLowerCase();
   const isMmproj = target.targetRole === 'mmproj' || isMmprojModelFile(fileName);
+  const isDraftSlot =
+    item.autoSlot === 'draft' &&
+    !isMmproj &&
+    lowerName.endsWith('.gguf') &&
+    !isImageDiffusionGgufFile(fileName) &&
+    !isExcludedImageModelPath(filePath);
+  const activeMainPath = (
+    existingModels.find((m) => m.id === settings.activeLocalModelId)?.filePath || ''
+  )
+    .trim()
+    .toLowerCase();
+  const canAutoLinkDraft =
+    isDraftSlot && (!activeMainPath || activeMainPath !== normPath);
 
   const already = existingModels.find((m) => {
     const mPath = (m.filePath || '').trim().toLowerCase();
@@ -622,14 +637,21 @@ async function registerCompletedDownloadToStores(
   if (already) {
     if (isMmproj && !settings.llamaMmprojModelId) {
       storeBindings.onUpdateSettings({ llamaMmprojModelId: already.id });
+    } else if (canAutoLinkDraft) {
+      storeBindings.onUpdateSettings({ llamaDraftModelPath: already.filePath || filePath });
     }
     return {
       id: `reg-${Date.now()}`,
       role: isMmproj ? 'mmproj' : 'llm',
+      autoSlot: canAutoLinkDraft ? 'draft' : isMmproj ? 'mmproj' : 'llm',
       displayName: already.name || already.fileName,
       fileName,
       filePath,
-      badge: isMmproj ? '비전 mmproj' : already.format,
+      badge: canAutoLinkDraft
+        ? '드래프트(-md) 연결됨'
+        : isMmproj
+          ? '비전 mmproj'
+          : already.format,
       localModelId: already.id,
       createdAt: Date.now(),
     };
@@ -670,15 +692,18 @@ async function registerCompletedDownloadToStores(
   storeBindings.onAddLocalModel(newModel);
   if (isMmproj) {
     storeBindings.onUpdateSettings({ llamaMmprojModelId: newId });
+  } else if (canAutoLinkDraft) {
+    storeBindings.onUpdateSettings({ llamaDraftModelPath: filePath });
   }
 
   return {
     id: `reg-${Date.now()}`,
     role: isMmproj ? 'mmproj' : 'llm',
+    autoSlot: canAutoLinkDraft ? 'draft' : isMmproj ? 'mmproj' : 'llm',
     displayName: newModel.name,
     fileName,
     filePath,
-    badge: isMmproj ? '비전 mmproj' : format,
+    badge: canAutoLinkDraft ? '드래프트(-md) 연결됨' : isMmproj ? '비전 mmproj' : format,
     localModelId: newId,
     createdAt: Date.now(),
   };

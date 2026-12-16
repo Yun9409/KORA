@@ -1587,6 +1587,12 @@ export default function App() {
         window.clearTimeout(hubToastTimerRef.current);
         hubToastTimerRef.current = null;
       }
+      if (ev.autoSlot === 'draft' && ev.filePath) {
+        updateSettings({ llamaDraftModelPath: ev.filePath });
+        setSettingsInitialSection('ai_engine');
+        navigateToTab('settings');
+        return;
+      }
       if (ev.role === 'llm' && ev.localModelId) {
         const isLiteRt = /\.(litertlm|task)$/i.test(ev.fileName);
         updateSettings({
@@ -2980,7 +2986,9 @@ export default function App() {
                     모델 등록 완료 · {hubRegisteredToast.displayName}
                   </p>
                   <p className="text-[10.5px] text-slate-300 truncate">
-                    {hubRegisteredToast.badge} 자동 분류 완료
+                    {hubRegisteredToast.autoSlot === 'draft'
+                      ? 'RONA 비공개 보관함 격리 · 드래프트(-md) 자동 연결됨'
+                      : `${hubRegisteredToast.badge} 자동 분류 완료`}
                   </p>
                 </div>
               </div>
@@ -2990,7 +2998,7 @@ export default function App() {
                   onClick={() => handleUseRegisteredHubModel(hubRegisteredToast)}
                   className="h-8 px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2589F5] text-white text-[11px] font-bold whitespace-nowrap"
                 >
-                  바로 사용하기
+                  {hubRegisteredToast.autoSlot === 'draft' ? '드래프트 설정 보기' : '바로 사용하기'}
                 </button>
                 <button
                   type="button"

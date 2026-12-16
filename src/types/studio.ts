@@ -1016,6 +1016,16 @@ export interface EngineSettings {
   llamaMmprojModelId: string;
   /** Automatically optimize llama-server flags & OOM mmap rescue so the largest possible GGUF fits in Android RAM */
   llamaMaxMemoryMode: boolean;
+  /** Enable N-gram speculative decoding (--spec-type) on llama-server when supported */
+  llamaSpecNgramEnabled?: boolean;
+  /** Private vault GGUF path for speculative draft model (-md) */
+  llamaDraftModelPath?: string;
+  /** Manual decode threads (-t) for llama-server (0 = auto) */
+  llamaThreads?: number;
+  /** Manual prefill/batch threads (-tb) for llama-server (0 = auto) */
+  llamaThreadsBatch?: number;
+  /** Extra custom CLI arguments passed safely to llama-server */
+  llamaExtraArgs?: string;
 
   // Chat Template & Reasoning / Thinking Controls (Unsloth / LM Studio)
   useJinja: boolean;

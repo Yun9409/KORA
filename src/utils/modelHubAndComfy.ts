@@ -67,7 +67,7 @@ export interface HubDownloadItem {
   sizeLabel: string;
   sizeMB?: number;
   baseArch: string;
-  autoSlot?: 'llm' | 'mmproj';
+  autoSlot?: 'llm' | 'mmproj' | 'draft';
   runtimeTag?: string;
   repoId?: string;
   targetRole?: HubTargetRole;
@@ -155,7 +155,8 @@ export const CIVITAI_PERIOD_OPTIONS: ReadonlyArray<{
 
 export interface ModelHubLaunchContext {
   tab: 'huggingface' | 'civitai';
-  mode?: 'all' | 'llm' | 'image' | 'lora' | 'vae' | 'encoder';
+  mode?: 'all' | 'llm' | 'image' | 'lora' | 'vae' | 'encoder' | 'draft';
+  draftForMainModel?: string;
   hfFilter?: HuggingFaceSearchFilter;
   hfSort?: HuggingFaceSortOption;
   civitaiType?: CivitaiModelTypeFilter;

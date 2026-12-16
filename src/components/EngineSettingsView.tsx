@@ -4,6 +4,8 @@ import {
   BookmarkPlus,
   Brain,
   Check,
+  ChevronDown,
+  ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
   CloudDownload,
@@ -114,6 +116,8 @@ import {
   getActiveLiteRtRuntimeInfo,
   getInstalledMmprojModels,
   getRequestedLiteRtContextSize,
+  isDraftEligibleGgufModel,
+  isImageDiffusionGgufFile,
   isMmprojModelFile,
   reloadLocalLlmWithLifecycle,
   subscribeLlamaRuntimeInfo,
@@ -362,6 +366,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     Record<string, string[]>
   >({});
   const [reloadingLocal, setReloadingLocal] = useState(false);
+  const [pickingDraft, setPickingDraft] = useState(false);
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [extraArgsOpen, setExtraArgsOpen] = useState<boolean>(() =>
+    Boolean((settings.llamaExtraArgs || '').trim())
+  );
+  const draftWebInputRef = useRef<HTMLInputElement | null>(null);
   const [apiNotice, setApiNotice] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [loaderNotice, setLoaderNotice] = useState<string | null>(null);
@@ -624,6 +635,24 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       ),
     [models]
   );
+
+  const draftCandidateModels = useMemo(
+    () =>
+      models.filter((m) =>
+        isDraftEligibleGgufModel(m, activeLocalModel?.filePath, activeLocalModel?.id)
+      ),
+    [models, activeLocalModel?.filePath, activeLocalModel?.id]
+  );
+
+  const activeDraftPath = (settings.llamaDraftModelPath || '').trim();
+  const activeDraftSameAsMain = Boolean(
+    activeDraftPath &&
+      activeLocalModel?.filePath &&
+      activeDraftPath.toLowerCase() === activeLocalModel.filePath.trim().toLowerCase()
+  );
+  const activeDraftFileName = activeDraftPath
+    ? activeDraftPath.split(/[\\/]/).pop() || activeDraftPath
+    : '';
 
   const sdStudio = useMemo(
     () => resolveSdStudioSettings(settings.sdStudio),
@@ -900,10 +929,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         const res = result.res;
         const backendNote = res.backend ? ` · 가속: ${res.backend}` : '';
         const visionNote = res.hasVision ? ' · Vision(mmproj) 활성' : '';
+        const draftNote = res.draftModelPath
+          ? ` · 드래프트(-md): ${res.draftModelPath.split(/[\\/]/).pop()}`
+          : '';
+        const ngramNote =
+          res.specNgramActive && res.specNgramType
+            ? ` · N-gram(${res.specNgramType})`
+            : '';
         const rescueNote = res.memoryRescueMode ? ' · 대용량 RAM 복구(CPU mmap)' : '';
         const fallbackNote = res.fallbackReason ? ` · 폴백: ${res.fallbackReason}` : '';
         setLoaderNotice(
-          `llama.cpp 재시작 완료: ${res.modelName}${backendNote}${visionNote}${rescueNote}${fallbackNote} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${res.contextSize || settings.contextSize})`
+          `RONA llama.cpp 재시작 완료: ${res.modelName}${backendNote}${visionNote}${draftNote}${ngramNote}${rescueNote}${fallbackNote} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${res.contextSize || settings.contextSize})`
         );
       }
       void KoraOnDevice.getEngineStatus()
@@ -920,6 +956,118 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     } finally {
       setReloadingLocal(false);
     }
+  };
+
+  const suggestDraftHubQuery = (mainFileName?: string): string => {
+    const lower = (mainFileName || '').toLowerCase();
+    if (lower.includes('qwen3') || lower.includes('qwen-3')) return 'qwen3 0.6b gguf';
+    if (lower.includes('qwen2.5') || lower.includes('qwen-2.5')) return 'qwen2.5 0.5b gguf';
+    if (lower.includes('gemma-3') || lower.includes('gemma3')) return 'gemma 3 1b gguf';
+    if (lower.includes('gemma-2') || lower.includes('gemma2')) return 'gemma 2 2b gguf';
+    if (lower.includes('llama-3') || lower.includes('llama3')) return 'llama 3.2 1b gguf';
+    return '';
+  };
+
+  const registerAndConnectDraftFile = (
+    fileName: string,
+    filePath: string,
+    sizeBytes: number
+  ) => {
+    const lower = fileName.toLowerCase();
+    if (!lower.endsWith('.gguf')) {
+      setDraftError('RONA 드래프트 모델은 .gguf 파일만 등록할 수 있습니다.');
+      return;
+    }
+    if (isMmprojModelFile(fileName)) {
+      setDraftError('비전 프로젝터(mmproj) 파일은 드래프트 모델로 등록할 수 없습니다.');
+      return;
+    }
+    if (isImageDiffusionGgufFile(fileName) || isExcludedImageModelPath(filePath)) {
+      setDraftError('이미지 생성·인코더 GGUF 파일은 드래프트 모델로 등록할 수 없습니다.');
+      return;
+    }
+    if (
+      activeLocalModel?.filePath &&
+      filePath.trim().toLowerCase() === activeLocalModel.filePath.trim().toLowerCase()
+    ) {
+      setDraftError('현재 활성 메인 모델과 동일한 파일은 드래프트 모델로 연결할 수 없습니다.');
+      return;
+    }
+
+    const normPath = filePath.trim().toLowerCase();
+    const alreadyExists = models.some(
+      (m) => (m.filePath || '').trim().toLowerCase() === normPath
+    );
+    if (!alreadyExists) {
+      const upper = fileName.toUpperCase();
+      const quant = upper.includes('Q4_K')
+        ? 'Q4_K_M'
+        : upper.includes('Q5_K')
+          ? 'Q5_K_M'
+          : upper.includes('Q4_0')
+            ? 'Q4_0'
+            : upper.includes('IQ4')
+              ? 'IQ4_XS'
+              : upper.includes('Q8')
+                ? 'Q8_0'
+                : 'Q4_K_M';
+      onAddModel({
+        id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: fileName.replace(/\.gguf$/i, ''),
+        fileName,
+        filePath,
+        category: 'llm',
+        format: 'GGUF',
+        engine: 'llama.cpp',
+        baseArch: 'LLM',
+        quantization: quant,
+        sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024))),
+        addedAt: new Date().toISOString().slice(0, 10),
+        source: 'local',
+      });
+    }
+
+    onUpdateSettings({ llamaDraftModelPath: filePath });
+    setDraftError(null);
+    setDraftNotice(
+      `RONA 드래프트 모델(-md) 연결됨: ${fileName} (비공개 보관함 rona_vault/llm_models/ 격리)`
+    );
+  };
+
+  const handlePickDraftModelFile = async () => {
+    setDraftError(null);
+    setDraftNotice(null);
+    if (!isNative) {
+      draftWebInputRef.current?.click();
+      return;
+    }
+    setPickingDraft(true);
+    try {
+      const picked = await KoraOnDevice.pickModelFile({
+        strictModelExt: true,
+        ggufOnly: true,
+      });
+      if (!picked?.name || !picked?.path) return;
+      registerAndConnectDraftFile(picked.name, picked.path, picked.sizeBytes || 0);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '드래프트 모델 선택 실패';
+      if (!msg.includes('취소')) {
+        setDraftError(msg);
+      }
+    } finally {
+      setPickingDraft(false);
+    }
+  };
+
+  const handleDraftWebFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    registerAndConnectDraftFile(
+      file.name,
+      `rona_vault/llm_models/${file.name}`,
+      file.size
+    );
   };
 
   const handleResetSamplingDefaults = () => {
@@ -4870,7 +5018,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                 ? `${llamaInfo.requestedContextSize}→${llamaInfo.effectiveContextSize}`
                                 : llamaInfo.effectiveContextSize}{' '}
                               · t {llamaInfo.threads}/{llamaInfo.threadsBatch} · b {llamaInfo.batchSize}/{llamaInfo.ubatchSize}
+                              {llamaInfo.draftModelPath
+                                ? ` · -md ${llamaInfo.draftModelPath.split(/[\\/]/).pop()}`
+                                : llamaInfo.specNgramActive
+                                  ? ` · ${llamaInfo.specNgramType || 'ngram'}`
+                                  : ''}
                               {llamaInfo.contextReduced ? ' (RAM 보호 조정)' : ''}
+                            </span>
+                          )}
+                          {(llamaInfo?.extraArgsFallback || engineStatus?.llamaExtraArgsFallback) && (
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                              커스텀 인자 오류로 안전 모드 폴백됨
                             </span>
                           )}
                           {activeFallback && (
@@ -5315,36 +5473,143 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Threads, Batch, uBatch, GPU Layers */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  생성 스레드 (-t)
-                </label>
-                <NumericInput
-                  value={settings.nThreads}
-                  min={1}
-                  max={16}
-                  fallbackOnEmpty={4}
-                  onChange={(v) => onUpdateSettings({ nThreads: v })}
-                  className={numInputClass}
-                />
-              </div>
+            {/* Decode / Prefill Threads (Auto or Manual) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {(() => {
+                const decodeThreads =
+                  typeof settings.llamaThreads === 'number' && Number.isFinite(settings.llamaThreads)
+                    ? Math.max(0, Math.round(settings.llamaThreads))
+                    : 0;
+                const prefillThreads =
+                  typeof settings.llamaThreadsBatch === 'number' &&
+                  Number.isFinite(settings.llamaThreadsBatch)
+                    ? Math.max(0, Math.round(settings.llamaThreadsBatch))
+                    : 0;
+                const autoDecodeHint = Math.max(
+                  2,
+                  Math.min(6, Math.floor((engineStatus?.cpuCores || 8) / 2))
+                );
+                const autoPrefillHint = Math.max(
+                  autoDecodeHint,
+                  Math.min(8, engineStatus?.cpuCores || 8)
+                );
+                return (
+                  <>
+                    <div className="kora-glass-tile p-3 rounded-xl space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          디코드 스레드 (-t)
+                        </label>
+                        <div className="inline-flex items-center rounded-lg p-0.5 bg-black/5 dark:bg-white/[0.06]">
+                          <button
+                            type="button"
+                            onClick={() => onUpdateSettings({ llamaThreads: 0 })}
+                            className={`h-6 px-2 rounded-md text-[11px] font-semibold transition-colors ${
+                              decodeThreads === 0
+                                ? 'bg-[#3B9EFF] text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            자동
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({
+                                llamaThreads: decodeThreads > 0 ? decodeThreads : autoDecodeHint,
+                              })
+                            }
+                            className={`h-6 px-2 rounded-md text-[11px] font-semibold transition-colors ${
+                              decodeThreads > 0
+                                ? 'bg-[#3B9EFF] text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            수동
+                          </button>
+                        </div>
+                      </div>
+                      {decodeThreads === 0 ? (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          자동 (성능 코어 우선 · 권장 {autoDecodeHint}스레드)
+                        </p>
+                      ) : (
+                        <NumericInput
+                          value={decodeThreads}
+                          min={1}
+                          max={16}
+                          fallbackOnEmpty={autoDecodeHint}
+                          onChange={(v) =>
+                            onUpdateSettings({
+                              llamaThreads: Math.max(1, Math.min(16, Math.round(v))),
+                            })
+                          }
+                          className={numInputClass}
+                        />
+                      )}
+                    </div>
 
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  배치 스레드 (-tb)
-                </label>
-                <NumericInput
-                  value={settings.nThreadsBatch}
-                  min={1}
-                  max={16}
-                  fallbackOnEmpty={6}
-                  onChange={(v) => onUpdateSettings({ nThreadsBatch: v })}
-                  className={numInputClass}
-                />
-              </div>
+                    <div className="kora-glass-tile p-3 rounded-xl space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          프리필 스레드 (-tb)
+                        </label>
+                        <div className="inline-flex items-center rounded-lg p-0.5 bg-black/5 dark:bg-white/[0.06]">
+                          <button
+                            type="button"
+                            onClick={() => onUpdateSettings({ llamaThreadsBatch: 0 })}
+                            className={`h-6 px-2 rounded-md text-[11px] font-semibold transition-colors ${
+                              prefillThreads === 0
+                                ? 'bg-[#3B9EFF] text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            자동
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({
+                                llamaThreadsBatch:
+                                  prefillThreads > 0 ? prefillThreads : autoPrefillHint,
+                              })
+                            }
+                            className={`h-6 px-2 rounded-md text-[11px] font-semibold transition-colors ${
+                              prefillThreads > 0
+                                ? 'bg-[#3B9EFF] text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            수동
+                          </button>
+                        </div>
+                      </div>
+                      {prefillThreads === 0 ? (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          자동 (프롬프트 배치 가속 · 권장 {autoPrefillHint}스레드)
+                        </p>
+                      ) : (
+                        <NumericInput
+                          value={prefillThreads}
+                          min={1}
+                          max={16}
+                          fallbackOnEmpty={autoPrefillHint}
+                          onChange={(v) =>
+                            onUpdateSettings({
+                              llamaThreadsBatch: Math.max(1, Math.min(16, Math.round(v))),
+                            })
+                          }
+                          className={numInputClass}
+                        />
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
 
+            {/* Batch, uBatch, GPU Layers, RoPE */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                   GPU 레이어 (-ngl, -1=자동)
@@ -5401,6 +5666,235 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   onChange={(v) => onUpdateSettings({ ropeFreqScale: v })}
                   className={numInputClass}
                 />
+              </div>
+            </div>
+
+            {/* RONA Speculative Acceleration (N-gram & Draft Model -md) */}
+            <div className="space-y-3 pt-1">
+              <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      RONA N-gram 추측 디코딩 (--spec-type)
+                    </p>
+                    {isNative && engineStatus && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                          engineStatus.llamaSpecNgramSupported
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {engineStatus.llamaSpecNgramSupported
+                          ? engineStatus.llamaSpecNgramType || 'ngram'
+                          : '바이너리 미지원'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {activeDraftPath && !activeDraftSameAsMain
+                      ? '드래프트 모델(-md)이 연결되어 있어 N-gram 대신 드래프트 추측 디코딩이 우선 적용됩니다.'
+                      : isNative && engineStatus && !engineStatus.llamaSpecNgramSupported
+                        ? '현재 내장 llama-server 바이너리가 N-gram 플래그를 지원하지 않아 활성화해도 크래시 없이 무시됩니다.'
+                        : '모바일 안전 기본값(--draft-max 6 · --draft-min 1 · --spec-ngram-size-n 4)으로 반복·정형 문구 생성 가속'}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.llamaSpecNgramEnabled)}
+                  onChange={(e) =>
+                    onUpdateSettings({ llamaSpecNgramEnabled: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                />
+              </label>
+
+              {/* Dedicated Draft Model (-md) Card */}
+              <div className="kora-glass-tile p-3.5 rounded-xl space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      RONA 드래프트 모델 (-md)
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      비공개 보관함(rona_vault/llm_models/) GGUF 연결 · 기본 --draft-max 6
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap shrink-0 ${
+                      activeDraftPath && !activeDraftSameAsMain
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {activeDraftPath && !activeDraftSameAsMain ? '연결됨' : '미연결'}
+                  </span>
+                </div>
+
+                <select
+                  value={activeDraftSameAsMain ? '' : activeDraftPath}
+                  onChange={(e) => {
+                    setDraftError(null);
+                    setDraftNotice(null);
+                    onUpdateSettings({ llamaDraftModelPath: e.target.value });
+                  }}
+                  aria-label="RONA 드래프트 모델 선택"
+                  className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
+                >
+                  <option value="">[사용 안 함]</option>
+                  {draftCandidateModels.map((m) => (
+                    <option key={m.id} value={m.filePath}>
+                      {m.fileName} ({m.sizeMB >= 1024 ? `${(m.sizeMB / 1024).toFixed(1)}GB` : `${m.sizeMB}MB`})
+                    </option>
+                  ))}
+                  {activeDraftPath &&
+                    !activeDraftSameAsMain &&
+                    !draftCandidateModels.some(
+                      (m) =>
+                        (m.filePath || '').trim().toLowerCase() ===
+                        activeDraftPath.toLowerCase()
+                    ) && (
+                      <option value={activeDraftPath}>
+                        {activeDraftFileName} (비공개 보관함/직접 경로)
+                      </option>
+                    )}
+                </select>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={!onOpenModelHub}
+                    title="모델 허브에서 찾기"
+                    aria-label="모델 허브에서 찾기"
+                    onClick={() =>
+                      onOpenModelHub?.({
+                        tab: 'huggingface',
+                        mode: 'draft',
+                        hfFilter: 'gguf',
+                        hfSort: 'downloads',
+                        query: suggestDraftHubQuery(activeLocalModel?.fileName),
+                        draftForMainModel: activeLocalModel?.fileName || '',
+                      })
+                    }
+                    className="kora-btn-glass h-9 px-2 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
+                  >
+                    <CloudDownload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                    <span>모델 허브</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={pickingDraft}
+                    title="모델 직접 등록 (rona_vault/llm_models/ 비공개 격리)"
+                    aria-label="모델 직접 등록"
+                    onClick={() => void handlePickDraftModelFile()}
+                    className="kora-btn-glass h-9 px-2 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                    <span>{pickingDraft ? '격리 중…' : '모델 등록'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!activeDraftPath}
+                    onClick={() => {
+                      setDraftError(null);
+                      onUpdateSettings({ llamaDraftModelPath: '' });
+                      setDraftNotice('드래프트 모델(-md) 연결을 해제했습니다.');
+                    }}
+                    className="kora-btn-glass h-9 px-2 rounded-xl text-[11px] font-semibold text-rose-600 dark:text-rose-300 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40"
+                  >
+                    <X className="w-3.5 h-3.5 shrink-0" />
+                    <span>해제</span>
+                  </button>
+                </div>
+
+                <input
+                  ref={draftWebInputRef}
+                  type="file"
+                  accept=".gguf"
+                  onChange={handleDraftWebFileSelected}
+                  className="hidden"
+                />
+
+                {activeDraftSameAsMain && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                    현재 활성 메인 모델과 동일 파일이 지정되어 드래프트(-md) 적용이 자동 차단됩니다. 다른 경량 GGUF를 선택해 주세요.
+                  </p>
+                )}
+                {(llamaInfo?.draftFallback || engineStatus?.llamaDraftFallback) && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                    드래프트 모델(-md) 토크나이저 불일치 또는 메모리 부족으로 메인 모델 단독 실행으로 자동 폴백되었습니다.
+                  </p>
+                )}
+                {draftNotice && (
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                    {draftNotice}
+                  </p>
+                )}
+                {draftError && (
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {draftError}
+                  </p>
+                )}
+              </div>
+
+              {/* Collapsible Extra Args Input + Safe Fallback */}
+              <div className="kora-glass-tile rounded-xl overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setExtraArgsOpen((v) => !v)}
+                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      고급 실행 인자 (Extra Args)
+                    </span>
+                    {(settings.llamaExtraArgs || '').trim() && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF] text-[10px] font-mono truncate max-w-[140px]">
+                        {(settings.llamaExtraArgs || '').trim()}
+                      </span>
+                    )}
+                  </div>
+                  {extraArgsOpen ? (
+                    <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                  )}
+                </button>
+                {extraArgsOpen && (
+                  <div className="px-3 pb-3 pt-1 space-y-2 border-t border-slate-200/50 dark:border-white/[0.06]">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={settings.llamaExtraArgs || ''}
+                        onChange={(e) =>
+                          onUpdateSettings({ llamaExtraArgs: e.target.value })
+                        }
+                        placeholder="--draft-max 8 -ub 512"
+                        aria-label="고급 실행 인자 (Extra Args)"
+                        className="kora-input flex-1 min-w-0 h-9 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
+                      />
+                      {(settings.llamaExtraArgs || '').trim() && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ llamaExtraArgs: '' })}
+                          className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0"
+                        >
+                          초기화
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      셸(sh -c) 없이 따옴표 안전 파서로 전달되며, --port · --host · -m · --model 인자는 자동 보호됩니다. 기동 실패 시 커스텀 인자를 제외하고 1회 안전 모드로 자동 재시도합니다.
+                    </p>
+                    {(llamaInfo?.extraArgsFallback || engineStatus?.llamaExtraArgsFallback) && (
+                      <p className="text-[11px] font-medium text-amber-600 dark:text-amber-300">
+                        커스텀 인자 오류로 안전 모드 폴백됨
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -6360,7 +6854,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                      llama.cpp 실시간 상태 · 출력 로그
+                      RONA llama.cpp 실시간 상태 · 출력 로그
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {engineStatus?.llamaRunning
@@ -6368,9 +6862,20 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             engineStatus.llamaContextSize
                               ? ` · ctx ${engineStatus.llamaContextSize}`
                               : ''
+                          }${
+                            engineStatus.llamaLoadedDraftPath
+                              ? ` · -md ${engineStatus.llamaLoadedDraftPath.split(/[\\/]/).pop()}`
+                              : engineStatus.llamaSpecNgramActive
+                                ? ` · ${engineStatus.llamaSpecNgramType || 'ngram'}`
+                                : ''
                           }) · ${engineStatus.llamaLoadedModel || 'GGUF'}`
                         : '현재 실행 중인 llama-server 없음'}
                     </p>
+                    {engineStatus?.llamaRunning && engineStatus.llamaExtraArgsFallback && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-300 truncate">
+                        커스텀 인자 오류로 안전 모드 폴백됨
+                      </p>
+                    )}
                     {engineStatus?.llamaRunning && engineStatus.llamaFallbackReason && (
                       <p className="text-[11px] text-amber-600 dark:text-amber-300 truncate">
                         폴백: {engineStatus.llamaFallbackReason}

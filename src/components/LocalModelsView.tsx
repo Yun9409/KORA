@@ -494,6 +494,13 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         if (settings.llamaMmprojModelId === model.id) {
           patch.llamaMmprojModelId = '';
         }
+        if (
+          model.filePath &&
+          (settings.llamaDraftModelPath || '').trim().toLowerCase() ===
+            model.filePath.trim().toLowerCase()
+        ) {
+          patch.llamaDraftModelPath = '';
+        }
         if (settings.activeLocalModelId === model.id) {
           patch.activeLocalModelId = '';
           if (
