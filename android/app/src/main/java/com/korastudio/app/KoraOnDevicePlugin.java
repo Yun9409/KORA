@@ -5547,6 +5547,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 if (lower.contains("unsupported gpu") || lower.contains("cl_invalid_work_group_size")
                         || lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure")
+                        || lower.contains("cl_build_program_failure") || lower.contains("clbuildprogram")
+                        || lower.contains("kernel compile error") || lower.contains("opencl error creating program")
+                        || lower.contains("[kora-ocl-err]")
                         || lower.contains("platform ids not available") || lower.contains("could find any opencl devices")
                         || lower.contains("backend 'gpuopencl' was not found") || lower.contains("[kora-crash]")
                         || lower.contains("[error]") || lower.contains("error:")) {
@@ -5564,7 +5567,7 @@ public class KoraOnDevicePlugin extends Plugin {
         if (lower.contains("cannot link executable")) {
             return "Android linker64 동적 링크 실패 (CANNOT LINK EXECUTABLE)";
         }
-        if (lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("ggml_opencl: error") || lower.contains("opencl error")) {
+        if (lower.contains("[kora-ocl-err]") || lower.contains("kernel compile error") || lower.contains("cl_build_program_failure") || lower.contains("clbuildprogram") || lower.contains("opencl error creating program") || lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("ggml_opencl: error") || lower.contains("opencl error")) {
             return "OpenCL GPU 실행 오류(메모리 부족 또는 커널 비호환)";
         }
         if (lower.contains("backend 'gpuopencl' was not found") || lower.contains("unknown backend 'gpuopencl'")) {
@@ -5660,6 +5663,7 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("availRamMb", sdAvailRamMb);
         ret.put("totalRamMb", sdTotalRamMb);
         ret.put("lastLog", sdLastLogLine != null ? sdLastLogLine : "");
+        ret.put("recentLogs", getSdRecentLogs(6));
         ret.put("logTail", getSdLogTail());
         call.resolve(ret);
     }
@@ -6377,15 +6381,8 @@ public class KoraOnDevicePlugin extends Plugin {
             // Set GPUOpenCL as the default runtime device so diffusion and any unlisted module stay
             // on GPUOpenCL and never resolve to Vulkan0 in multi-backend static builds.
             backendOverrides.add("GPUOpenCL");
-            final boolean isVideo3dVaeModel = !highNoisePath.isEmpty()
-                || modelHintLower.contains("wan2")
-                || modelHintLower.contains("wan_2")
-                || modelHintLower.contains("wan-2");
             final boolean offloadTeToCpuOpenCl = !"off".equalsIgnoreCase(keepClipOnCpu);
-            final boolean offloadVaeToCpuOpenCl = forceVaeOnCpu
-                || "on".equalsIgnoreCase(keepVaeOnCpu)
-                || (!"off".equalsIgnoreCase(keepVaeOnCpu)
-                    && (isVideo3dVaeModel || !flagshipAdreno || !vaeFitsResident || (availGiB > 0.0 && availGiB < 4.2)));
+            final boolean offloadVaeToCpuOpenCl = forceVaeOnCpu || !"off".equalsIgnoreCase(keepVaeOnCpu);
             if (offloadTeToCpuOpenCl) {
                 backendOverrides.add("te=CPU");
                 suffixParts.add("TE:CPU");
@@ -6546,7 +6543,8 @@ public class KoraOnDevicePlugin extends Plugin {
             "GGML_OPENCL_Q5K_DENSE_DP4A",
             "GGML_OPENCL_Q6K_DENSE_DP4A",
             "GGML_OPENCL_Q8_DENSE_DP4A",
-            "GGML_OPENCL_XMEM_SDPA"
+            "GGML_OPENCL_XMEM_SDPA",
+            "GGML_OPENCL_FUSED_QKV"
         }) {
             sdEnv.remove(oclKey);
         }
@@ -6574,10 +6572,10 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             sdEnv.put("GGML_OPENCL_KERNEL_CACHE_DIR", oclCacheDir.getAbsolutePath());
 
-            String yieldSliceUs = ultraFlagshipAdreno ? "32000" : (flagshipAdreno ? "20000" : "12000");
-            String yieldUs = ultraFlagshipAdreno ? "150" : (flagshipAdreno ? "250" : "350");
-            String faSplitHeads = ultraFlagshipAdreno ? "16" : (flagshipAdreno ? "8" : "4");
-            // Time-sliced screen yield: keeps 60/120Hz Android UI smooth while maximizing SM8850 GPU throughput
+            String yieldSliceUs = ultraFlagshipAdreno ? "12000" : "10000";
+            String yieldUs = "350";
+            String faSplitHeads = ultraFlagshipAdreno ? "8" : "4";
+            // Time-sliced screen yield: keeps 60/120Hz Android UI smooth without 3,000x per-node clFinish stalls
             sdEnv.put("GGML_OPENCL_YIELD_EVERY", "1");
             sdEnv.put("GGML_OPENCL_YIELD_SLICE_US", yieldSliceUs);
             sdEnv.put("GGML_OPENCL_YIELD_US", yieldUs);
@@ -6595,16 +6593,17 @@ public class KoraOnDevicePlugin extends Plugin {
                 || modelHintLower.contains("z_image")
                 || modelHintLower.contains("zimage")
                 || modelHintLower.contains("nitrofusion");
-            String mmMaxGflop = ultraFlagshipAdreno ? "64" : (flagshipAdreno ? "24" : "12");
-            String faSplitQ = ultraFlagshipAdreno ? "4096" : (flagshipAdreno ? "2048" : "512");
+            String mmMaxGflop = ultraFlagshipAdreno ? "24" : (flagshipAdreno ? "16" : "12");
+            String faSplitQ = flagshipAdreno ? "1024" : "512";
             String xmemSdpa = (!isZImage && isAdrenoXmemSdpaSafeSoc()) ? "1" : "0";
             sdEnv.put("GGML_OPENCL_MM_MAX_GFLOP", mmMaxGflop);
             sdEnv.put("GGML_OPENCL_FA_SPLIT_Q", faSplitQ);
             sdEnv.put("GGML_OPENCL_XMEM_SDPA", xmemSdpa);
+            sdEnv.put("GGML_OPENCL_FUSED_QKV", "0");
             String tierTag = ultraFlagshipAdreno ? "ultra" : (flagshipAdreno ? "flagship" : "std");
             oclTuningDiag = " | ocl(" + tierTag + ",mm=" + mmMaxGflop + "G,faQ=" + faSplitQ
                 + ",faH=" + faSplitHeads + ",yield=" + yieldSliceUs + "/" + yieldUs
-                + "us,dp4a=1,xmem=" + xmemSdpa + ",qkvFuse=1)";
+                + "us,dp4a=1,xmem=" + xmemSdpa + ",qkvFuse=0)";
         } else {
             sdEnv.put("KORA_OPENCL_DISABLE", "1");
             if (!useCpuOnly) {
@@ -6730,6 +6729,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (!proc.isAlive() || proc.waitFor(2000L, TimeUnit.MILLISECONDS)) {
                         int exit = proc.exitValue();
                         if (sdProcess == proc) {
+                            String exitDesc = formatSdRawExitCode(exit, false);
+                            pushSdLog("[KORA-SD-EXIT] sd-server 프로세스 종료 (exit=" + exitDesc + ")");
                             sdLastExitCode = exit;
                             sdCurrentStage = "error";
                             sdLastCrashReason = diagnoseSdCrashFromExitAndLogs(exit, getSdLogTail());
@@ -6867,7 +6868,8 @@ public class KoraOnDevicePlugin extends Plugin {
             int vkIdx = lower.indexOf("vulkan0:");
             int oclIdx = lower.indexOf("gpuopencl:");
             boolean isErrorOrFailureLine = lower.contains("error") || lower.contains("failed")
-                || lower.contains("device lost") || lower.contains("execution") || lower.contains("[e]");
+                || lower.contains("device lost") || lower.contains("execution") || lower.contains("[e]")
+                || lower.contains("[kora-ocl-err]");
             if ("opencl".equals(sdBackendKind) && !isErrorOrFailureLine) {
                 if (oclIdx >= 0) {
                     String rest = line.substring(oclIdx + 10).trim();
@@ -6974,6 +6976,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 sdCurrentStage = "error";
                 sdOpenClRuntimeFailed = true;
                 sdLastCrashReason = "OpenCL GPU 실행 오류(메모리 부족 또는 커널 비호환)";
+            } else if (lower.contains("[kora-ocl-err]") || lower.contains("kernel compile error") || lower.contains("cl_build_program_failure") || lower.contains("clbuildprogram") || lower.contains("opencl error creating program") || lower.contains("cl_invalid_kernel") || lower.contains("cl_invalid_program")) {
+                sdCurrentStage = "error";
+                sdOpenClRuntimeFailed = true;
+                sdLastCrashReason = "OpenCL 커널 빌드/실행 오류: " + (line.length() > 160 ? line.substring(0, 160) : line);
             } else if (lower.contains("errordevicelost") || lower.contains("vk_error_device_lost") || lower.contains("devicelosterror") || lower.contains("device lost on vulkan")) {
                 sdCurrentStage = "error";
                 sdLastCrashReason = "Vulkan GPU 장치 손실(ErrorDeviceLost / 드라이버 타임아웃)";
@@ -7046,7 +7052,11 @@ public class KoraOnDevicePlugin extends Plugin {
                     || lower.contains("error")
                     || lower.contains("failed")
                     || lower.contains("device lost")
-                    || lower.contains("[kora-crash]");
+                    || lower.contains("[kora-crash]")
+                    || lower.contains("[kora-ocl-err]")
+                    || lower.contains("kernel compile")
+                    || lower.contains("cl_build_program")
+                    || lower.contains("[kora-sd-exit]");
                 if (isErr) {
                     followContextLines = 6;
                     if (errSb.length() > 0) errSb.append(" | ");
@@ -7075,6 +7085,41 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             return tailStr;
         }
+    }
+
+    private String getSdRecentLogs(int maxLines) {
+        List<String> allRaw = new ArrayList<>();
+        synchronized (sdProcessRawLines) {
+            for (String s : sdProcessRawLines) {
+                if (s != null && !s.trim().isEmpty()) {
+                    allRaw.add(s.trim());
+                }
+            }
+        }
+        if (allRaw.isEmpty()) {
+            return "";
+        }
+        int cap = Math.max(1, Math.min(12, maxLines));
+        int tailStart = Math.max(0, allRaw.size() - cap);
+        List<String> picked = new ArrayList<>();
+        for (int i = 0; i < tailStart && picked.size() < 2; i++) {
+            String cand = allRaw.get(i);
+            String lower = cand.toLowerCase(Locale.ROOT);
+            if (lower.contains("[kora-ocl-err]") || lower.contains("[kora-crash]") || lower.contains("[kora-sd-exit]")
+                    || lower.contains("kernel compile") || lower.contains("cl_build_program")
+                    || lower.contains("[error]") || lower.contains("error:") || lower.contains("failed")) {
+                picked.add(cand);
+            }
+        }
+        int remainingSlots = Math.max(1, cap - picked.size());
+        int finalStart = Math.max(0, allRaw.size() - remainingSlots);
+        for (int i = finalStart; i < allRaw.size(); i++) {
+            String cand = allRaw.get(i);
+            if (!picked.contains(cand)) {
+                picked.add(cand);
+            }
+        }
+        return String.join("\n", picked);
     }
 
     private boolean checkLocalSdHttpOk(String urlStr) {

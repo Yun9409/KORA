@@ -1192,9 +1192,18 @@ jobs:
           fused_cl = sd_root / "ggml/src/ggml-opencl/kernels/fused_qknorm_rope.cl"
           fused_cl.write_text(
               "#pragma OPENCL EXTENSION cl_khr_fp16 : enable\n"
+              "#ifdef cl_intel_subgroups\n"
+              "#pragma OPENCL EXTENSION cl_intel_subgroups : enable\n"
+              "#elif defined(cl_khr_subgroups)\n"
               "#pragma OPENCL EXTENSION cl_khr_subgroups : enable\n"
-              "#pragma OPENCL EXTENSION cl_qcom_reqd_sub_group_size : enable\n\n"
-              "__attribute__((qcom_reqd_sub_group_size(\"half\")))\n"
+              "#endif\n"
+              "#ifdef cl_qcom_reqd_sub_group_size\n"
+              "#pragma OPENCL EXTENSION cl_qcom_reqd_sub_group_size : enable\n"
+              "#define KORA_REQD_SG_64 __attribute__((qcom_reqd_sub_group_size(\"half\")))\n"
+              "#else\n"
+              "#define KORA_REQD_SG_64\n"
+              "#endif\n\n"
+              "KORA_REQD_SG_64\n"
               "__attribute__((reqd_work_group_size(64, 1, 1)))\n"
               "kernel void kernel_fused_qknorm_rope_f32(\n"
               "        global const char * src,\n"
@@ -1374,7 +1383,7 @@ jobs:
                   qkv_compile_anchor,
                   qkv_compile_anchor + "\n\n"
                   "#ifdef GGML_OPENCL_USE_ADRENO_KERNELS\n"
-                  "    if (backend_ctx->gpu_family == GPU_FAMILY::ADRENO) {\n"
+                  "    if (backend_ctx->gpu_family == GPU_FAMILY::ADRENO && kora_ocl_fused_qkv_enabled()) {\n"
                   "#ifdef GGML_OPENCL_EMBED_KERNELS\n"
                   "        const std::string kernel_src {\n"
                   "            #include \"fused_qknorm_rope.cl.h\"\n"
@@ -1382,10 +1391,34 @@ jobs:
                   "#else\n"
                   "        const std::string kernel_src = read_file(\"fused_qknorm_rope.cl\");\n"
                   "#endif\n"
-                  "        cl_program program = build_program_from_source(backend_ctx, kernel_src.c_str(), compile_opts);\n"
-                  "        CL_CHECK((backend_ctx->kernel_fused_qknorm_rope_f32 =\n"
-                  "            clCreateKernel(program, \"kernel_fused_qknorm_rope_f32\", &err), err));\n"
-                  "        CL_CHECK(clReleaseProgram(program));\n"
+                  "        cl_program program = cl_program_cache_try_load(\n"
+                  "            backend_ctx->program_cache, backend_ctx->context, backend_ctx->device,\n"
+                  "            kernel_src.c_str(), compile_opts);\n"
+                  "        if (program == nullptr) {\n"
+                  "            program = build_program_from_source_ex(\n"
+                  "                backend_ctx->context, backend_ctx->device,\n"
+                  "                kernel_src.c_str(), compile_opts, /*fatal=*/false, \"fused_qknorm_rope\");\n"
+                  "            if (program != nullptr) {\n"
+                  "                cl_program_cache_try_save(\n"
+                  "                    backend_ctx->program_cache, program, backend_ctx->device,\n"
+                  "                    kernel_src.c_str(), compile_opts);\n"
+                  "            }\n"
+                  "        }\n"
+                  "        if (program != nullptr) {\n"
+                  "            cl_kernel k = clCreateKernel(program, \"kernel_fused_qknorm_rope_f32\", &err);\n"
+                  "            if (err == CL_SUCCESS && k != nullptr) {\n"
+                  "                backend_ctx->kernel_fused_qknorm_rope_f32 = k;\n"
+                  "            } else {\n"
+                  "                fprintf(stderr, \"[KORA-OCL-WARN] fused_qknorm_rope clCreateKernel failed (err=%d); disabling QKV fusion\\n\", (int) err);\n"
+                  "                fflush(stderr);\n"
+                  "                backend_ctx->kernel_fused_qknorm_rope_f32 = nullptr;\n"
+                  "            }\n"
+                  "            clReleaseProgram(program);\n"
+                  "        } else {\n"
+                  "            fprintf(stderr, \"[KORA-OCL-WARN] fused_qknorm_rope kernel build failed; continuing without QKV fusion\\n\");\n"
+                  "            fflush(stderr);\n"
+                  "            backend_ctx->kernel_fused_qknorm_rope_f32 = nullptr;\n"
+                  "        }\n"
                   "        GGML_LOG_CONT(\".\");\n"
                   "    }\n"
                   "#endif // GGML_OPENCL_USE_ADRENO_KERNELS",
@@ -1649,7 +1682,7 @@ jobs:
                   "            since_yield = 0;\n"
                   "        }\n"
                   "        since_yield++;\n\n"
-                  "        if (!backend_ctx->disable_fusion && backend_ctx->kernel_fused_qknorm_rope_f32 &&\n"
+                  "        if (kora_ocl_fused_qkv_enabled() && !backend_ctx->disable_fusion && backend_ctx->kernel_fused_qknorm_rope_f32 &&\n"
                   "            node->op == GGML_OP_RMS_NORM && node->src[0]->op == GGML_OP_VIEW) {\n"
                   "            ggml_opencl_qkv_preprocess qkv;\n"
                   "            if (ggml_opencl_can_fuse_qkv(backend_ctx, cgraph, i, qkv)) {\n"
@@ -1791,6 +1824,93 @@ jobs:
                   "    }"
               )
               osrc = osrc.replace(mm_sig, mm_split_code, 1)
+
+          # Immediate unbuffered stderr visibility for OpenCL kernel compile errors, CL_CHECK failures, and load progress
+          cl_check_old = (
+              "        if (err_ != CL_SUCCESS) {                                   \\\n"
+              "            GGML_LOG_ERROR(\"ggml_opencl: %s error %d at %s:%d\\n\",  \\\n"
+              "                #err, err_, __FILE__, __LINE__);                    \\\n"
+              "            GGML_ASSERT(0);                                         \\\n"
+              "        }"
+          )
+          cl_check_new = (
+              "        if (err_ != CL_SUCCESS) {                                   \\\n"
+              "            fprintf(stderr, \"[KORA-OCL-ERR] %s failed (err=%d) at %s:%d\\n\", #err, (int) err_, __FILE__, __LINE__); \\\n"
+              "            fflush(stderr);                                         \\\n"
+              "            GGML_LOG_ERROR(\"ggml_opencl: %s error %d at %s:%d\\n\",  \\\n"
+              "                #err, err_, __FILE__, __LINE__);                    \\\n"
+              "            GGML_ASSERT(0);                                         \\\n"
+              "        }"
+          )
+          if "[KORA-OCL-ERR]" not in osrc and cl_check_old in osrc:
+              osrc = osrc.replace(cl_check_old, cl_check_new, 1)
+
+          create_prog_err_old = (
+              "        if(err < 0) {\n"
+              "            GGML_LOG_ERROR(\"OpenCL error creating program\");\n"
+              "            if (fatal) exit(1);\n"
+              "            return NULL;\n"
+              "        }"
+          )
+          create_prog_err_new = (
+              "        if(err < 0) {\n"
+              "            fprintf(stderr, \"[KORA-OCL-ERR] clCreateProgramWithSource failed (err=%d)%s%s\\n\", err, tag ? \" building \" : \"\", tag ? tag : \"\");\n"
+              "            fflush(stderr);\n"
+              "            GGML_LOG_ERROR(\"OpenCL error creating program\");\n"
+              "            if (fatal) exit(1);\n"
+              "            return NULL;\n"
+              "        }"
+          )
+          if "clCreateProgramWithSource failed" not in osrc and create_prog_err_old in osrc:
+              osrc = osrc.replace(create_prog_err_old, create_prog_err_new, 1)
+
+          compile_err_old = (
+              "        GGML_LOG_ERROR(\"ggml_opencl: kernel compile error (err=%d)%s%s:\\n\\n%s\\n\", err, tag ? \" building \" : \"\", tag ? tag : \"\", program_log);"
+          )
+          compile_err_new = (
+              "        fprintf(stderr, \"[KORA-OCL-ERR] kernel compile error (err=%d)%s%s:\\n%s\\n\", err, tag ? \" building \" : \"\", tag ? tag : \"\", program_log ? program_log : \"(empty build log)\");\n"
+              "        fflush(stderr);\n"
+              "        GGML_LOG_ERROR(\"ggml_opencl: kernel compile error (err=%d)%s%s:\\n\\n%s\\n\", err, tag ? \" building \" : \"\", tag ? tag : \"\", program_log);"
+          )
+          if "[KORA-OCL-ERR] kernel compile error" not in osrc and compile_err_old in osrc:
+              osrc = osrc.replace(compile_err_old, compile_err_new, 1)
+
+          load_fn_anchor = "static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {"
+          if "kora_ocl_fused_qkv_enabled" not in osrc:
+              if load_fn_anchor not in osrc:
+                  raise RuntimeError("Missing load_cl_kernels anchor in ggml-opencl.cpp")
+              osrc = osrc.replace(
+                  load_fn_anchor,
+                  "static bool kora_ocl_fused_qkv_enabled() {\n"
+                  "    static const bool enabled = [] {\n"
+                  "        const char * e = getenv(\"GGML_OPENCL_FUSED_QKV\");\n"
+                  "        return e != nullptr && atoi(e) == 1;\n"
+                  "    }();\n"
+                  "    return enabled;\n"
+                  "}\n\n"
+                  + load_fn_anchor,
+                  1,
+              )
+
+          load_start_anchor = '    GGML_LOG_INFO("ggml_opencl: loading OpenCL kernels");'
+          if "[KORA-OCL] loading OpenCL kernels" not in osrc and load_start_anchor in osrc:
+              osrc = osrc.replace(
+                  load_start_anchor,
+                  load_start_anchor + "\n"
+                  "    fprintf(stderr, \"[KORA-OCL] loading OpenCL kernels (cache=%s, qkvFuse=%d)...\\n\", getenv(\"GGML_OPENCL_KERNEL_CACHE_DIR\") ? \"on\" : \"off\", kora_ocl_fused_qkv_enabled() ? 1 : 0);\n"
+                  "    fflush(stderr);",
+                  1,
+              )
+
+          load_end_anchor = "    backend_ctx->kernels_loaded = true;\n}"
+          if "[KORA-OCL] OpenCL kernels loaded successfully" not in osrc and load_end_anchor in osrc:
+              osrc = osrc.replace(
+                  load_end_anchor,
+                  "    fprintf(stderr, \"[KORA-OCL] OpenCL kernels loaded successfully\\n\");\n"
+                  "    fflush(stderr);\n"
+                  + load_end_anchor,
+                  1,
+              )
 
           ocl_cpp.write_text(osrc, encoding="utf-8")
           print(f"Patched {ocl_cpp} with Adreno OpenCL yield, MM/FA chunking, and runtime dlsym safety")

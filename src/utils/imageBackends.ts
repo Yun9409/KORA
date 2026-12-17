@@ -3306,7 +3306,7 @@ function isVulkanDeviceLostOrOomError(msg: string, sdLogTail?: string): boolean 
 
 function isOpenClRuntimeError(msg: string, sdLogTail?: string): boolean {
   const combined = `${msg || ''}\n${sdLogTail || ''}`;
-  return /CL_OUT_OF_RESOURCES|CL_MEM_OBJECT_ALLOCATION_FAILURE|CL_INVALID_WORK_GROUP_SIZE|ggml_opencl:.*error|OpenCL GPU 실행 오류|OpenCL GPU 백엔드를 사용할 수 없음|backend 'gpuopencl' was not found|GPUOpenCL.*failed/i.test(
+  return /CL_OUT_OF_RESOURCES|CL_MEM_OBJECT_ALLOCATION_FAILURE|CL_INVALID_WORK_GROUP_SIZE|CL_BUILD_PROGRAM_FAILURE|clBuildProgram|kernel compile error|KORA-OCL-ERR|OpenCL 커널|loading OpenCL kernels|ggml_opencl:.*error|OpenCL GPU 실행 오류|OpenCL GPU 백엔드를 사용할 수 없음|backend 'gpuopencl' was not found|GPUOpenCL.*failed/i.test(
     combined
   );
 }
@@ -3822,6 +3822,12 @@ async function generateViaNativeSdCpp(options: {
   let lastSamplingTotal = expectedSamplingSteps;
   let hasEnteredSampling = false;
   const jobWallStartMs = Date.now();
+  let lastForwardProgressMs = jobWallStartMs;
+  let lastProgressKey = '';
+  let consecutiveNativeErrorTicks = 0;
+  let prepDoneWallMs = 0;
+  const OPENCL_KERNEL_LOAD_TIMEOUT_MS = 75_000;
+  const PREPARE_STALL_TIMEOUT_MS = 180_000;
   let samplingStartWallMs = 0;
   let postSamplingStartWallMs = 0;
   let polledTeMs = 0;
@@ -3835,7 +3841,7 @@ async function generateViaNativeSdCpp(options: {
         throw createAbortError();
       }
 
-      const shouldQueryNativeStatus = isNativeLoopback && (pollTick === 0 || pollTick % 4 === 0);
+      const shouldQueryNativeStatus = isNativeLoopback && (!hasEnteredSampling || pollTick === 0 || pollTick % 2 === 0);
       pollTick += 1;
 
       const [jobOutcome, freshNativeStatus] = await Promise.all([
@@ -3869,14 +3875,45 @@ async function generateViaNativeSdCpp(options: {
         if (nativeStatus) cachedNativeStatus = nativeStatus;
       }
 
+      const liveLogText = (nativeStatus?.recentLogs || nativeStatus?.lastLog || '').trim();
+
       if (nativeStatus && !nativeStatus.running) {
-        const reason =
+        const baseReason =
           nativeStatus.crashReason ||
           `내장 sd-server 프로세스가 종료되었습니다 (exit ${nativeStatus.exitCode}).`;
+        const reason =
+          nativeStatus.exitCode !== undefined &&
+          nativeStatus.exitCode >= 0 &&
+          !baseReason.includes(`exit ${nativeStatus.exitCode}`) &&
+          !baseReason.includes(`exit=${nativeStatus.exitCode}`)
+            ? `${baseReason} (exit ${nativeStatus.exitCode})`
+            : baseReason;
         const diag = formatDiagWithPreview(nativeStatus.diagSummary || initialDiagSummary);
-        const diagPrefix = diag && !(nativeStatus.logTail || '').includes('[KORA-SD]') ? `${diag}\n` : '';
-        const tail = nativeStatus.logTail ? `\n[네이티브 로그]\n${diagPrefix}${nativeStatus.logTail}` : (diagPrefix ? `\n${diagPrefix}` : '');
+        const rawLogs = (nativeStatus.logTail || nativeStatus.recentLogs || '').trim();
+        const diagPrefix = diag && !rawLogs.includes('[KORA-SD]') ? `${diag}\n` : '';
+        const tail = rawLogs ? `\n[네이티브 로그]\n${diagPrefix}${rawLogs}` : (diagPrefix ? `\n${diagPrefix}` : '');
         throw new Error(`${reason}${tail}`);
+      }
+
+      if (nativeStatus && nativeStatus.running && nativeStatus.stage === 'error' && nativeStatus.crashReason) {
+        consecutiveNativeErrorTicks += 1;
+        if (consecutiveNativeErrorTicks >= 2) {
+          await cancelNativeSdCppJobWithRetry(rootBase, jobId, token, extraHeaders);
+          const finalErrSt = await KoraOnDevice.getSdServerStatus().catch(() => nativeStatus);
+          await KoraOnDevice.stopSdServer().catch(() => {});
+          const errReason = finalErrSt?.crashReason || nativeStatus.crashReason;
+          const exitSuffix =
+            finalErrSt && finalErrSt.exitCode >= 0 ? ` (exit ${finalErrSt.exitCode})` : '';
+          const rawLogs = (finalErrSt?.logTail || finalErrSt?.recentLogs || liveLogText).trim();
+          const diag = formatDiagWithPreview(
+            finalErrSt?.diagSummary || nativeStatus.diagSummary || initialDiagSummary
+          );
+          const diagPrefix = diag && !rawLogs.includes('[KORA-SD]') ? `${diag}\n` : '';
+          const tail = rawLogs ? `\n[네이티브 로그]\n${diagPrefix}${rawLogs}` : (diagPrefix ? `\n${diagPrefix}` : '');
+          throw new Error(`${errReason}${exitSuffix}${tail}`);
+        }
+      } else {
+        consecutiveNativeErrorTicks = 0;
       }
 
       if (!jobOutcome.ok) {
@@ -3959,14 +3996,16 @@ async function generateViaNativeSdCpp(options: {
             : postSamplingStartWallMs > 0
               ? Math.max(100, nowWall - postSamplingStartWallMs)
               : 0;
-        const prepLabel = `준비/로드 ${(Math.max(0, prepMs) / 1000).toFixed(1)}s${serverReused ? '(재사용)' : ''}`;
+        const effectivePrepMs =
+          prepMs + (prepDoneWallMs > jobWallStartMs ? prepDoneWallMs - jobWallStartMs : 0);
+        const prepLabel = `준비/로드 ${(Math.max(0, effectivePrepMs) / 1000).toFixed(1)}s${serverReused ? '(재사용)' : ''}`;
         const nativeThreeStage = nativeStatus?.timingSummary?.trim() || '';
         const timingSummary = nativeThreeStage
           ? nativeThreeStage.startsWith('준비/로드')
             ? nativeThreeStage
             : `${prepLabel} · ${nativeThreeStage}`
           : formatSdStageTimingSummary({
-              prepMs,
+              prepMs: effectivePrepMs,
               serverReused,
               teMs: fallbackTeMs,
               ditMs: fallbackDitMs,
@@ -4042,6 +4081,52 @@ async function generateViaNativeSdCpp(options: {
       const rawCompleted = typeof prog?.completed === 'number' ? prog.completed : undefined;
       const rawTotal =
         typeof prog?.total === 'number' && prog.total > 0 ? prog.total : undefined;
+
+      const progressKey = `${stage}|${rawCompleted ?? -1}|${rawTotal ?? -1}|${nativeStatus?.lastLog || ''}`;
+      if (progressKey !== lastProgressKey) {
+        lastProgressKey = progressKey;
+        lastForwardProgressMs = Date.now();
+      }
+      const isPreSamplingStage =
+        !hasEnteredSampling &&
+        (stage === 'queued' ||
+          stage === 'waiting' ||
+          stage === 'loading' ||
+          stage === 'preparing' ||
+          stage === 'executing');
+      if (!isPreSamplingStage && prepDoneWallMs === 0) {
+        prepDoneWallMs = Date.now();
+      }
+      if (isPreSamplingStage) {
+        const stalledMs = Date.now() - lastForwardProgressMs;
+        const lowerTail = `${nativeStatus?.lastLog || ''}\n${nativeStatus?.logTail || ''}`.toLowerCase();
+        const stuckLoadingOpenClKernels =
+          (lowerTail.includes('loading opencl kernels') ||
+            lowerTail.includes('[kora-ocl] loading opencl kernels')) &&
+          !lowerTail.includes('kernels loaded successfully');
+        const hitOpenClTimeout = stuckLoadingOpenClKernels && stalledMs >= OPENCL_KERNEL_LOAD_TIMEOUT_MS;
+        const hitPrepTimeout = stalledMs >= PREPARE_STALL_TIMEOUT_MS;
+        if (hitOpenClTimeout || hitPrepTimeout) {
+          await cancelNativeSdCppJobWithRetry(rootBase, jobId, token, extraHeaders);
+          const stalledSt = isNativeLoopback
+            ? await KoraOnDevice.getSdServerStatus().catch(() => nativeStatus)
+            : nativeStatus;
+          if (isNativeLoopback) {
+            await KoraOnDevice.stopSdServer().catch(() => {});
+          }
+          const stalledSec = Math.round(stalledMs / 1000);
+          const timeoutHeadline = hitOpenClTimeout
+            ? `OpenCL 커널 컴파일/로딩 응답 없음 (${stalledSec}초 정지 · loading OpenCL kernels 단계 타임아웃)`
+            : `SD 모델 가중치 준비 단계 무응답 타임아웃 (${stalledSec}초 정지)`;
+          const exitSuffix =
+            stalledSt && stalledSt.exitCode >= 0 ? ` (exit ${stalledSt.exitCode})` : '';
+          const rawLogs = (stalledSt?.logTail || stalledSt?.recentLogs || liveLogText).trim();
+          const diag = formatDiagWithPreview(stalledSt?.diagSummary || initialDiagSummary);
+          const diagPrefix = diag && !rawLogs.includes('[KORA-SD]') ? `${diag}\n` : '';
+          const tail = rawLogs ? `\n[네이티브 로그]\n${diagPrefix}${rawLogs}` : (diagPrefix ? `\n${diagPrefix}` : '');
+          throw new Error(`${timeoutHeadline}${exitSuffix}${tail}`);
+        }
+      }
 
       const isSamplingStepEvent =
         stage === 'sampling' && (!rawUnit || rawUnit === 'steps' || rawUnit === 'step');
@@ -4129,14 +4214,19 @@ async function generateViaNativeSdCpp(options: {
       const effAccel = nativeStatus?.backend || initialBackendLabel || '';
       const effFallback = nativeStatus?.fallbackReason || initialFallbackReason;
       const effDiag = formatDiagWithPreview(nativeStatus?.diagSummary || initialDiagSummary);
-      const prepSec = (Math.max(0, prepMs) / 1000).toFixed(1);
+      const livePrepWaitMs = isPreSamplingStage
+        ? Math.max(0, Date.now() - jobWallStartMs)
+        : prepDoneWallMs > jobWallStartMs
+          ? prepDoneWallMs - jobWallStartMs
+          : 0;
+      const prepSec = (Math.max(0, prepMs + livePrepWaitMs) / 1000).toFixed(1);
       const reusedTag = serverReused ? '(재사용)' : '';
       const liveTimingParts: string[] = [`준비/로드 ${prepSec}s${reusedTag}`];
       const liveTeMs =
         polledTeMs > 0
           ? polledTeMs
           : samplingStartWallMs > jobWallStartMs
-            ? samplingStartWallMs - jobWallStartMs
+            ? samplingStartWallMs - (prepDoneWallMs > jobWallStartMs ? prepDoneWallMs : jobWallStartMs)
             : 0;
       if (liveTeMs > 0) {
         liveTimingParts.push(`TE 인코딩 ${(liveTeMs / 1000).toFixed(1)}s`);
@@ -4170,7 +4260,7 @@ async function generateViaNativeSdCpp(options: {
         }
       }
       const liveTimingSummary = liveTimingParts.join(' · ');
-      const nextProgressSig = `${phaseText}|${lastSamplingStep}/${lastSamplingTotal}|${percent}|${etaSeconds ?? -1}|${lastPreviewStepKey}|${effAccel}|${effFallback || ''}|${liveTimingSummary}|${nativeStatus?.lastLog || ''}`;
+      const nextProgressSig = `${phaseText}|${lastSamplingStep}/${lastSamplingTotal}|${percent}|${etaSeconds ?? -1}|${lastPreviewStepKey}|${effAccel}|${effFallback || ''}|${liveTimingSummary}|${liveLogText}`;
 
       if (nextProgressSig !== lastProgressSignature) {
         lastProgressSignature = nextProgressSig;
@@ -4186,7 +4276,7 @@ async function generateViaNativeSdCpp(options: {
           diagSummary: effDiag,
           timingSummary: liveTimingSummary,
           previewDataUrl: showPreview ? lastPreviewDataUrl : undefined,
-          lastLog: nativeStatus?.lastLog,
+          lastLog: liveLogText || undefined,
           logTail: nativeStatus?.logTail,
         });
       }

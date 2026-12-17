@@ -570,6 +570,7 @@ export interface SdServerRuntimeStatus {
   availRamMb?: number;
   totalRamMb?: number;
   lastLog: string;
+  recentLogs?: string;
   logTail: string;
 }
 
