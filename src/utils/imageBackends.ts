@@ -3870,9 +3870,13 @@ async function generateViaNativeSdCpp(options: {
         throw createAbortError();
       }
 
-      if (!jobOutcome.ok && isNativeLoopback && !shouldQueryNativeStatus) {
-        nativeStatus = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
-        if (nativeStatus) cachedNativeStatus = nativeStatus;
+      if (!jobOutcome.ok && isNativeLoopback) {
+        await new Promise((r) => setTimeout(r, 120));
+        const postErrStatus = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
+        if (postErrStatus) {
+          nativeStatus = postErrStatus;
+          cachedNativeStatus = postErrStatus;
+        }
       }
 
       const liveLogText = (nativeStatus?.recentLogs || nativeStatus?.lastLog || '').trim();
@@ -3921,6 +3925,16 @@ async function generateViaNativeSdCpp(options: {
         if (err instanceof Error && err.name === 'AbortError') throw err;
         consecutiveHttpErrors += 1;
         if (consecutiveHttpErrors >= 4) {
+          const baseErrMsg = err instanceof Error ? err.message : String(err);
+          if (isNativeLoopback) {
+            const exitSuffix =
+              nativeStatus?.exitCode !== undefined && nativeStatus.exitCode >= 0
+                ? ` (exit ${nativeStatus.exitCode})`
+                : '';
+            const rawLogs = (nativeStatus?.logTail || nativeStatus?.recentLogs || liveLogText).trim();
+            const tail = rawLogs ? `\n[네이티브 로그]\n${rawLogs}` : '';
+            throw new Error(`${baseErrMsg}${exitSuffix}${tail}`);
+          }
           throw err instanceof Error ? err : new Error(String(err));
         }
         await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
@@ -4060,16 +4074,24 @@ async function generateViaNativeSdCpp(options: {
         if (activeNativeSdCppJob?.jobId === jobId) {
           activeNativeSdCppJob = null;
         }
-        if (isNativeLoopback && !shouldQueryNativeStatus) {
-          nativeStatus = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
+        if (isNativeLoopback) {
+          const latestErrSt = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
+          if (latestErrSt) nativeStatus = latestErrSt;
         }
         const errMsg = job?.error?.message || 'SD 이미지 생성에 실패했습니다.';
+        const exitSuffix =
+          nativeStatus?.exitCode !== undefined &&
+          nativeStatus.exitCode >= 0 &&
+          !errMsg.includes(`exit ${nativeStatus.exitCode}`)
+            ? ` (exit ${nativeStatus.exitCode})`
+            : '';
+        const rawLogs = (nativeStatus?.logTail || nativeStatus?.recentLogs || '').trim();
         const diag = formatDiagWithPreview(nativeStatus?.diagSummary || initialDiagSummary);
-        const diagPrefix = diag && !(nativeStatus?.logTail || '').includes('[KORA-SD]') ? `${diag}\n` : '';
-        const logTail = nativeStatus?.logTail
-          ? `\n[네이티브 로그]\n${diagPrefix}${nativeStatus.logTail}`
+        const diagPrefix = diag && !rawLogs.includes('[KORA-SD]') ? `${diag}\n` : '';
+        const logTail = rawLogs
+          ? `\n[네이티브 로그]\n${diagPrefix}${rawLogs}`
           : (diagPrefix ? `\n${diagPrefix}` : '');
-        throw new Error(`${errMsg}${logTail}`);
+        throw new Error(`${errMsg}${exitSuffix}${logTail}`);
       }
 
       // Report live progress + preview + native telemetry.
@@ -5602,12 +5624,16 @@ export interface SdStudioCompletionEvent {
   seed: number;
   modelName: string;
   timingSummary: string;
+  totalElapsedSec?: number;
   createdAt: string;
 }
 
 export interface SdStudioGenerationSnapshot {
   generating: boolean;
   cancelling: boolean;
+  startedAt: number | null;
+  finishedAt: number | null;
+  totalElapsedSec: number | null;
   progress: ImageGenerationProgress | null;
   error: string | null;
   resultImageUrl: string;
@@ -5642,6 +5668,9 @@ interface SdStudioCallbacks {
 let sdGenSnapshot: SdStudioGenerationSnapshot = {
   generating: false,
   cancelling: false,
+  startedAt: null,
+  finishedAt: null,
+  totalElapsedSec: null,
   progress: null,
   error: null,
   resultImageUrl: '',
@@ -5719,10 +5748,14 @@ export async function startSdStudioGeneration(
   const controller = new AbortController();
   sdGenAbortController = controller;
   let latestDiagSummary = input.initialDiagSummary || '';
+  const startedAt = Date.now();
 
   emitSdGenSnapshot({
     generating: true,
     cancelling: false,
+    startedAt,
+    finishedAt: null,
+    totalElapsedSec: null,
     error: null,
     resultTimingSummary: '',
     progress: {
@@ -5807,9 +5840,13 @@ export async function startSdStudioGeneration(
 
     if (controller.signal.aborted) return;
 
+    const finishedAt = Date.now();
+    const totalElapsedSec = Math.max(0, (finishedAt - startedAt) / 1000);
     const resolvedModelName = input.selectedModelName || res.model;
     const createdAt = new Date().toISOString();
     emitSdGenSnapshot({
+      finishedAt,
+      totalElapsedSec,
       resultImageUrl: res.dataUrl,
       resultSeed: res.seed,
       resultModelName: resolvedModelName,
@@ -5846,11 +5883,18 @@ export async function startSdStudioGeneration(
       seed: res.seed,
       modelName: resolvedModelName,
       timingSummary: res.timingSummary || '',
+      totalElapsedSec,
       createdAt,
     });
   } catch (err) {
+    const finishedAt = Date.now();
+    const totalElapsedSec = Math.max(0, (finishedAt - startedAt) / 1000);
     if (err instanceof Error && err.name === 'AbortError') {
-      emitSdGenSnapshot({ error: '이미지 생성을 중단했습니다.' });
+      emitSdGenSnapshot({
+        finishedAt,
+        totalElapsedSec,
+        error: '이미지 생성을 중단했습니다.',
+      });
     } else {
       const rawErrMsg =
         err instanceof Error ? err.message : '이미지 생성 중 오류가 발생했습니다.';
@@ -5858,15 +5902,24 @@ export async function startSdStudioGeneration(
         latestDiagSummary && !rawErrMsg.includes('[KORA-SD]')
           ? `${latestDiagSummary}\n\n${rawErrMsg}`
           : rawErrMsg;
-      emitSdGenSnapshot({ error: withDiag });
+      emitSdGenSnapshot({
+        finishedAt,
+        totalElapsedSec,
+        error: withDiag,
+      });
     }
   } finally {
     if (sdGenAbortController === controller) {
       sdGenAbortController = null;
     }
+    const finalFinishedAt = sdGenSnapshot.finishedAt ?? Date.now();
+    const finalTotalElapsedSec =
+      sdGenSnapshot.totalElapsedSec ?? Math.max(0, (finalFinishedAt - startedAt) / 1000);
     emitSdGenSnapshot({
       generating: false,
       cancelling: false,
+      finishedAt: finalFinishedAt,
+      totalElapsedSec: finalTotalElapsedSec,
     });
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('kora:sd-generation-settled'));

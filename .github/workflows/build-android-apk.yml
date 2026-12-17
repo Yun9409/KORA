@@ -1876,7 +1876,7 @@ jobs:
               osrc = osrc.replace(compile_err_old, compile_err_new, 1)
 
           load_fn_anchor = "static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {"
-          if "kora_ocl_fused_qkv_enabled" not in osrc:
+          if "static bool kora_ocl_fused_qkv_enabled()" not in osrc:
               if load_fn_anchor not in osrc:
                   raise RuntimeError("Missing load_cl_kernels anchor in ggml-opencl.cpp")
               osrc = osrc.replace(
@@ -1891,6 +1891,25 @@ jobs:
                   + load_fn_anchor,
                   1,
               )
+
+          cache_save_old = (
+              "    if (p != nullptr) {\n"
+              "        cl_program_cache_try_save(backend_ctx->program_cache, p, dev, program_buffer, compile_opts);\n"
+              "    }"
+          )
+          cache_save_new = (
+              "    if (p != nullptr) {\n"
+              "        cl_program_cache_try_save(backend_ctx->program_cache, p, dev, program_buffer, compile_opts);\n"
+              "        static int kora_ocl_built_cnt = 0;\n"
+              "        ++kora_ocl_built_cnt;\n"
+              "        if (kora_ocl_built_cnt == 1 || kora_ocl_built_cnt % 15 == 0) {\n"
+              "            fprintf(stderr, \"[KORA-OCL] compiled OpenCL kernel program #%d\\n\", kora_ocl_built_cnt);\n"
+              "            fflush(stderr);\n"
+              "        }\n"
+              "    }"
+          )
+          if "kora_ocl_built_cnt" not in osrc and cache_save_old in osrc:
+              osrc = osrc.replace(cache_save_old, cache_save_new, 1)
 
           load_start_anchor = '    GGML_LOG_INFO("ggml_opencl: loading OpenCL kernels");'
           if "[KORA-OCL] loading OpenCL kernels" not in osrc and load_start_anchor in osrc:

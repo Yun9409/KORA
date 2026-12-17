@@ -6298,15 +6298,14 @@ public class KoraOnDevicePlugin extends Plugin {
         final boolean isMobileRamLimited = totalWeightBytes > 1_500_000_000L || (totalGiB > 0.0 && totalGiB <= 16.5);
         final long primaryDitBytes = activePrimaryWeightBytes > 0L ? activePrimaryWeightBytes : maxComponentWeightBytes;
         final long vaeWeightBytes = fileLengthOrZero(vaePath);
-        // Keep DiT weights 100% resident in RAM/GPU whenever MemAvailable covers DiT + working-set floor;
-        // on OpenCL unified memory, use tighter 1.05 GB DiT / 1.15 GB VAE floors so 4.5-6 GB DiTs stay resident.
-        final long residentFloorBytes = useOpenCl ? 1_050_000_000L : 1_550_000_000L;
-        final long vaeResidentFloorBytes = useOpenCl ? 1_150_000_000L : 1_350_000_000L;
+        // Keep DiT weights 100% resident in RAM/GPU whenever MemAvailable covers DiT + ~1.55 GB working set;
+        // keep ~250-335 MB VAE resident in RAM too (te=disk only, matching Nightmare) when free RAM covers DiT + VAE + 1.35 GB.
+        final long residentFloorBytes = 1_550_000_000L;
         final boolean ditFitsResident = !isSafeOrCompat
             && primaryDitBytes > 0L
             && (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (primaryDitBytes + residentFloorBytes));
         final boolean vaeFitsResident = ditFitsResident
-            && (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (primaryDitBytes + vaeWeightBytes + vaeResidentFloorBytes));
+            && (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (primaryDitBytes + vaeWeightBytes + 1_350_000_000L));
 
         List<String> compParts = new ArrayList<>();
         if (!checkpointPath.isEmpty()) compParts.add("model=" + new File(checkpointPath).getName());
@@ -6347,11 +6346,11 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add(paramsBackendArg);
         }
 
-        // Pre-merge LoRAs into weights whenever weights are resident (C++ patch 3b safely downgrades
-        // only quantized OpenCL tensors lacking CPY writeback); avoid slow runtime forward when resident.
+        // Match 5f94b6d on OpenCL: "auto" merges F16/F32 weights and executes Q4_0/quantized LoRAs via GPUOpenCL
+        // low-rank forward adapter without OpenCL CPY(F32->Q4_0) crashes or 4-bit requantization precision loss.
         String normLoraApplyMode = normalizeSdLoraApplyModeArg(loraApplyMode);
         if (normLoraApplyMode.isEmpty()) {
-            normLoraApplyMode = (useParamsEviction && "all=disk".equals(paramsBackendArg)) ? "auto" : "merge";
+            normLoraApplyMode = (useOpenCl || (useParamsEviction && "all=disk".equals(paramsBackendArg))) ? "auto" : "merge";
         }
         cmd.add("--lora-apply-mode");
         cmd.add(normLoraApplyMode);
@@ -6562,18 +6561,15 @@ public class KoraOnDevicePlugin extends Plugin {
             if (vendorOclPath != null) {
                 sdEnv.put("KORA_OPENCL_LIB", vendorOclPath);
             }
-            File oclCacheBase = getContext().getNoBackupFilesDir() != null
-                ? getContext().getNoBackupFilesDir()
-                : getContext().getCacheDir();
-            File oclCacheDir = new File(oclCacheBase, "opencl_kernels");
+            File oclCacheDir = new File(getContext().getCacheDir(), "opencl_kernels");
             if (!oclCacheDir.exists()) {
                 //noinspection ResultOfMethodCallIgnored
                 oclCacheDir.mkdirs();
             }
             sdEnv.put("GGML_OPENCL_KERNEL_CACHE_DIR", oclCacheDir.getAbsolutePath());
 
-            String yieldSliceUs = ultraFlagshipAdreno ? "12000" : "10000";
-            String yieldUs = "350";
+            String yieldSliceUs = ultraFlagshipAdreno ? "16000" : "10000";
+            String yieldUs = ultraFlagshipAdreno ? "250" : "350";
             String faSplitHeads = ultraFlagshipAdreno ? "8" : "4";
             // Time-sliced screen yield: keeps 60/120Hz Android UI smooth without 3,000x per-node clFinish stalls
             sdEnv.put("GGML_OPENCL_YIELD_EVERY", "1");
