@@ -194,6 +194,57 @@ export interface RonaImageProgress {
   percent?: number;
   previewDataUrl?: string;
   elapsedMs?: number;
+  alive?: boolean;
+  exitCode?: number;
+  stage?: string;
+  stageElapsedMs?: number;
+  lastLogAgeMs?: number;
+  httpStatus?: number;
+  accelerator?: string;
+  fallbackReason?: string;
+  timingSummary?: string;
+}
+
+export interface RonaSdLogsSnapshot {
+  alive: boolean;
+  running: boolean;
+  exitCode: number;
+  crashReason: string;
+  backend: string;
+  backendKind: string;
+  cliArgsSummary: string;
+  fallbackReason: string;
+  diagSummary: string;
+  modelName: string;
+  loadedComponents: string;
+  stage: string;
+  stageStartedAtMs: number;
+  stageElapsedMs: number;
+  teStartedAtMs: number;
+  ditStartedAtMs: number;
+  vaeStartedAtMs: number;
+  stageTeMs: number;
+  stageDitMs: number;
+  stageDitSteps: number;
+  stageVaeMs: number;
+  lastLog: string;
+  lastLogAgeMs: number;
+  lastPollHttpStatus: number;
+  lastPollError: string;
+  timingSummary: string;
+  recentLogs: string;
+  logTail: string;
+  fullLogs: string;
+  logFilePath: string;
+}
+
+export interface RonaSdLastRunLog {
+  ok: boolean;
+  exists: boolean;
+  path: string;
+  sizeBytes?: number;
+  updatedAtMs?: number;
+  content: string;
 }
 
 export interface RonaImageGenerateResponse {
@@ -710,6 +761,8 @@ export interface RonaSdk {
       weightType?: string;
     }) => Promise<{ ok: boolean; outputPath: string; weightType: string }>;
     stopSdEngine: () => Promise<void>;
+    getSdLogs?: (opts?: { includeLogs?: boolean; maxLogLines?: number }) => Promise<RonaSdLogsSnapshot>;
+    readLastSdLog?: () => Promise<RonaSdLastRunLog>;
     openModelHub: (ctx?: { tab?: string; mode?: string; hfFilter?: string }) => Promise<void>;
   };
   fs: {

@@ -1062,7 +1062,12 @@
 :root[data-sd-generating="true"] .kora-glass-bar,
 :root[data-sd-generating="true"] .kora-composer-bar,
 :root[data-sd-generating="true"] .kora-glass-dark,
-:root[data-sd-generating="true"] .kora-liquid-t1 {
+:root[data-sd-generating="true"] .kora-liquid-t1,
+:root[data-sd-generating="true"] .kora-drawer,
+:root[data-sd-generating="true"] .kora-glass-sidebar,
+:root[data-sd-generating="true"] .kora-glass-modal,
+:root[data-sd-generating="true"] .kora-sheet,
+:root[data-sd-generating="true"] [class*="backdrop-blur"] {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }

@@ -87,7 +87,7 @@ import {
   type OnDeviceEngineStatus,
   type SdVaultFileEntry,
 } from '../utils/nativeBridge';
-import { loadGalleryImagesFromIdb } from '../utils/imageGalleryIdb';
+import { loadRecentGalleryImagesFromIdb } from '../utils/imageGalleryIdb';
 import {
   applyModelSwitchCleanSet,
   buildHubComponentCandidates,
@@ -748,7 +748,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   useEffect(() => {
     if (settings.imageBackend !== 'sd' && !sdPickerOpen) return;
     let active = true;
-    loadGalleryImagesFromIdb()
+    loadRecentGalleryImagesFromIdb(48)
       .then((list) => {
         if (active) setSdGalleryItems(list);
       })
@@ -774,6 +774,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       active = false;
     };
   }, [settings.imageBackend, sdPickerOpen]);
+
+  useEffect(() => {
+    if (sdPickerOpen) return;
+    const trim = () => setSdGalleryItems((prev) => (prev.length > 0 ? [] : prev));
+    window.addEventListener('kora:engine-memory-trim', trim);
+    window.addEventListener('kora:memory-cleanup', trim);
+    return () => {
+      window.removeEventListener('kora:engine-memory-trim', trim);
+      window.removeEventListener('kora:memory-cleanup', trim);
+    };
+  }, [sdPickerOpen]);
 
   const refreshSdServerCatalog = async () => {
     setSdLoadingCatalog(true);

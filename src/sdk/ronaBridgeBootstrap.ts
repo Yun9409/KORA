@@ -425,6 +425,8 @@ export function buildRonaBootstrapScript(options: {
       saveLoraMeta: function (key, meta) { return sendRpc('models.saveLoraMeta', { key: key, meta: meta || {} }); },
       convertSdModel: function (opts) { return sendRpc('models.convertSdModel', opts || {}); },
       stopSdEngine: function () { return sendRpc('models.stopSdEngine'); },
+      getSdLogs: function (opts) { return sendRpc('models.getSdLogs', opts || {}); },
+      readLastSdLog: function () { return sendRpc('models.readLastSdLog'); },
       openModelHub: function (ctx) { return sendRpc('models.openModelHub', ctx || {}); }
     },
     fs: {

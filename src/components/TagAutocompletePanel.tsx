@@ -93,6 +93,23 @@ export function useKoreanTagDictionary(enabled: boolean): UseKoreanTagDictionary
     }
   }, [enabled, loadPreset]);
 
+  // Release the large parsed dictionary (e.g. 150k Danbooru entries) once the consumer is closed / memory is trimmed
+  useEffect(() => {
+    const releaseIfIdle = () => {
+      if (enabled) return;
+      hasActivatedRef.current = false;
+      requestSeqRef.current += 1;
+      setEntries((prev) => (prev.length > 500 ? [] : prev));
+    };
+    if (!enabled) releaseIfIdle();
+    window.addEventListener('kora:engine-memory-trim', releaseIfIdle);
+    window.addEventListener('kora:memory-cleanup', releaseIfIdle);
+    return () => {
+      window.removeEventListener('kora:engine-memory-trim', releaseIfIdle);
+      window.removeEventListener('kora:memory-cleanup', releaseIfIdle);
+    };
+  }, [enabled]);
+
   useEffect(() => {
     const onChanged = (ev: Event) => {
       const detail = (ev as CustomEvent<{ presetId?: TagDictionaryPresetId }>).detail;

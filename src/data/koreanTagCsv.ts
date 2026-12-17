@@ -786,7 +786,21 @@ export function setActiveTagDictionaryPresetId(presetId: TagDictionaryPresetId):
   if (presetId !== 'danbooru_kr') {
     danbooruCache = null;
   }
+  if (presetId !== 'custom') {
+    customCache = null;
+  }
   dispatchTagDictionaryChanged(presetId);
+}
+
+/** Releases large parsed dictionaries (Danbooru full / custom CSV) under memory pressure. */
+export function trimKoreanTagDictionaryCache(): void {
+  danbooruCache = null;
+  customCache = null;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('kora:engine-memory-trim', trimKoreanTagDictionaryCache);
+  window.addEventListener('kora:memory-cleanup', trimKoreanTagDictionaryCache);
 }
 
 export function getCachedTagDictionaryPreset(
@@ -1094,14 +1108,17 @@ export function searchKoreanTags(
         descMatches.push(item);
       }
     } else {
-      const enLower = item.tag.toLowerCase();
-      const rawLower = item.rawTag.toLowerCase();
-      if (enLower === qSpace || rawLower === q) {
-        exactMatches.push(item);
-      } else if (enLower.startsWith(qSpace) || rawLower.startsWith(q)) {
-        prefixMatches.push(item);
-      } else if (item.searchEn.includes(qSpace) || item.searchEn.includes(q)) {
-        containsMatches.push(item);
+      const en = item.searchEn;
+      if (en.includes(qSpace) || en.includes(q)) {
+        const enLower = item.tag.toLowerCase();
+        const rawLower = item.rawTag.toLowerCase();
+        if (enLower === qSpace || rawLower === q) {
+          exactMatches.push(item);
+        } else if (enLower.startsWith(qSpace) || rawLower.startsWith(q)) {
+          prefixMatches.push(item);
+        } else {
+          containsMatches.push(item);
+        }
       } else if (item.searchKo && item.searchKo.includes(qCompact)) {
         descMatches.push(item);
       }

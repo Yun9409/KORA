@@ -84,6 +84,14 @@ export interface ImageGenerationProgress {
   previewDataUrl?: string;
   lastLog?: string;
   logTail?: string;
+  alive?: boolean;
+  exitCode?: number;
+  backendKind?: string;
+  cliArgsSummary?: string;
+  stage?: string;
+  stageElapsedMs?: number;
+  lastLogAgeMs?: number;
+  httpStatus?: number;
 }
 
 export interface GenerateImageParams {
@@ -3909,7 +3917,8 @@ async function generateViaNativeSdCpp(options: {
   let lastPreviewDataUrl: string | undefined;
   let lastPreviewStepKey = '';
   let lastProgressSignature = '';
-  let cachedNativeStatus: Awaited<ReturnType<typeof KoraOnDevice.getSdServerStatus>> | null = null;
+  let cachedNativeStatus: Awaited<ReturnType<typeof KoraOnDevice.getSdServerStatus>> | null = preSubmitStatus;
+  let lastPollHttpStatus: number | undefined;
   let pollTick = 0;
   let consecutiveHttpErrors = 0;
   const POLL_INTERVAL_MS = 450;
@@ -3944,16 +3953,17 @@ async function generateViaNativeSdCpp(options: {
         throw createAbortError();
       }
 
+      const useNativeBackgroundPoll =
+        isNativeLoopback && typeof KoraOnDevice.pollSdJob === 'function';
       const shouldQueryNativeStatus =
         isNativeLoopback &&
+        !useNativeBackgroundPoll &&
         (!hasEnteredSampling ||
           lastSamplingStep >= lastSamplingTotal ||
           pollTick === 0 ||
           pollTick % 2 === 0);
       pollTick += 1;
 
-      const useNativeBackgroundPoll =
-        isNativeLoopback && typeof KoraOnDevice.pollSdJob === 'function';
       const [jobOutcome, freshNativeStatus] = await Promise.all([
         (useNativeBackgroundPoll
           ? KoraOnDevice.pollSdJob({
@@ -3961,6 +3971,7 @@ async function generateViaNativeSdCpp(options: {
               token,
               timeoutMs: 15000,
               saveCompletedToDisk: true,
+              lastPreviewKey: lastPreviewStepKey || undefined,
             }).then((r) => ({ ok: true as const, data: r }))
           : resolveRemoteOrJsonCall({
               targetUrl: pollUrl,
@@ -3978,7 +3989,21 @@ async function generateViaNativeSdCpp(options: {
       ]);
       if (freshNativeStatus) {
         cachedNativeStatus = freshNativeStatus;
+      } else if (useNativeBackgroundPoll && jobOutcome.ok) {
+        const piggyDiag = (jobOutcome.data as { nativeDiag?: Record<string, unknown> } | undefined)
+          ?.nativeDiag;
+        if (piggyDiag && typeof piggyDiag === 'object') {
+          cachedNativeStatus = {
+            ...(cachedNativeStatus || ({} as Record<string, unknown>)),
+            recentLogs: '',
+            logTail: '',
+            ...piggyDiag,
+          } as unknown as Awaited<ReturnType<typeof KoraOnDevice.getSdServerStatus>>;
+        }
       }
+      lastPollHttpStatus = (jobOutcome.ok
+        ? (jobOutcome.data as { httpStatus?: number } | undefined)?.httpStatus
+        : undefined) ?? lastPollHttpStatus;
       let nativeStatus: Awaited<ReturnType<typeof KoraOnDevice.getSdServerStatus>> | null = cachedNativeStatus;
 
       if (params.signal?.aborted) {
@@ -3988,7 +4013,7 @@ async function generateViaNativeSdCpp(options: {
 
       if (!jobOutcome.ok && isNativeLoopback) {
         await new Promise((r) => setTimeout(r, 120));
-        const postErrStatus = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
+        const postErrStatus = await KoraOnDevice.getSdServerStatus({ includeLogs: true }).catch(() => cachedNativeStatus);
         if (postErrStatus) {
           nativeStatus = postErrStatus;
           cachedNativeStatus = postErrStatus;
@@ -4595,7 +4620,7 @@ async function generateViaNativeSdCpp(options: {
         : prepDoneWallMs > jobWallStartMs
           ? prepDoneWallMs - jobWallStartMs
           : 0;
-      const prepSec = (Math.max(0, basePrepMs + livePrepWaitMs) / 1000).toFixed(1);
+      const prepSec = String(Math.floor(Math.max(0, basePrepMs + livePrepWaitMs) / 1000));
       const reusedTag = serverReused ? '(재사용)' : '';
       const liveTimingParts: string[] = [`준비/로드 ${prepSec}s${reusedTag}`];
       const liveTeMs =
@@ -4609,7 +4634,7 @@ async function generateViaNativeSdCpp(options: {
                 ? Math.max(0, Date.now() - teStartWallMs)
                 : 0;
       if (liveTeMs > 0) {
-        liveTimingParts.push(`TE 인코딩 ${(liveTeMs / 1000).toFixed(1)}s`);
+        liveTimingParts.push(`TE 인코딩 ${Math.floor(liveTeMs / 1000)}s`);
       }
       if (hasEnteredSampling) {
         const liveDitMs =
@@ -4621,11 +4646,12 @@ async function generateViaNativeSdCpp(options: {
                   : Date.now()) - samplingStartWallMs
               : 0;
         if (liveDitMs > 0) {
+          const liveDitSecFloor = Math.floor(liveDitMs / 1000);
           const perStepStr =
             lastSamplingStep > 0
-              ? ` (${(liveDitMs / 1000 / lastSamplingStep).toFixed(1)}s/step)`
+              ? ` (${(liveDitSecFloor / lastSamplingStep).toFixed(1)}s/step)`
               : '';
-          liveTimingParts.push(`DiT 샘플링 ${(liveDitMs / 1000).toFixed(1)}s${perStepStr}`);
+          liveTimingParts.push(`DiT 샘플링 ${liveDitSecFloor}s${perStepStr}`);
         }
       }
       if (isPostSamplingStage) {
@@ -4636,7 +4662,7 @@ async function generateViaNativeSdCpp(options: {
               ? Date.now() - postSamplingStartWallMs
               : 0;
         if (liveVaeMs > 0) {
-          liveTimingParts.push(`VAE 디코딩 ${(liveVaeMs / 1000).toFixed(1)}s`);
+          liveTimingParts.push(`VAE 디코딩 ${Math.floor(liveVaeMs / 1000)}s`);
         }
       }
       const liveTimingSummary = liveTimingParts.join(' · ');
@@ -4657,11 +4683,20 @@ async function generateViaNativeSdCpp(options: {
           timingSummary: liveTimingSummary,
           previewDataUrl: showPreview ? lastPreviewDataUrl : undefined,
           lastLog: liveLogText || undefined,
-          logTail: nativeStatus?.logTail,
+          logTail: nativeStatus?.running === false || stage === 'error' ? nativeStatus?.logTail : undefined,
+          alive: nativeStatus?.running,
+          exitCode: nativeStatus?.exitCode,
+          backendKind: nativeStatus?.backendKind,
+          cliArgsSummary: nativeStatus?.cliArgsSummary,
+          stage: displayStage,
+          stageElapsedMs: nativeStatus?.stageElapsedMs,
+          lastLogAgeMs: nativeStatus?.lastLogAgeMs,
+          httpStatus: lastPollHttpStatus,
         });
       }
 
-      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+      const idleForwardMs = Date.now() - lastForwardProgressMs;
+      await new Promise((r) => setTimeout(r, idleForwardMs >= 2500 ? 800 : POLL_INTERVAL_MS));
     }
   } finally {
     if (params.signal) {
@@ -6111,6 +6146,19 @@ let sdGenAbortController: AbortController | null = null;
 let sdGenCallbacks: SdStudioCallbacks | null = null;
 const sdGenListeners = new Set<() => void>();
 
+if (typeof window !== 'undefined') {
+  const trimSdGenPreview = (ev: Event) => {
+    if (sdGenSnapshot.generating) return;
+    if (ev.type === 'kora:memory-cleanup') {
+      if (sdGenSnapshot.progress) emitSdGenSnapshot({ progress: null });
+    } else if (sdGenSnapshot.progress?.previewDataUrl) {
+      emitSdGenSnapshot({ progress: { ...sdGenSnapshot.progress, previewDataUrl: undefined } });
+    }
+  };
+  window.addEventListener('kora:engine-memory-trim', trimSdGenPreview);
+  window.addEventListener('kora:memory-cleanup', trimSdGenPreview);
+}
+
 function emitSdGenSnapshot(patch: Partial<SdStudioGenerationSnapshot>): void {
   sdGenSnapshot = { ...sdGenSnapshot, ...patch };
   sdGenListeners.forEach((fn) => {
@@ -6352,6 +6400,9 @@ export async function startSdStudioGeneration(
       cancelling: false,
       finishedAt: finalFinishedAt,
       totalElapsedSec: finalTotalElapsedSec,
+      progress: sdGenSnapshot.progress
+        ? { ...sdGenSnapshot.progress, previewDataUrl: undefined }
+        : null,
     });
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('kora:sd-generation-settled'));

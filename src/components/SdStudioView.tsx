@@ -64,6 +64,7 @@ import {
 import {
   isNativeAndroidApp,
   KoraOnDevice,
+  type SdServerRuntimeStatus,
   type SdVaultFileEntry,
 } from '../utils/nativeBridge';
 import {
@@ -275,6 +276,199 @@ async function compactModelPosterMap(rawMap: Map<string, string>): Promise<Map<s
   );
   return new Map(entries);
 }
+
+function formatSdLogSnapshotText(
+  snap: SdServerRuntimeStatus | null,
+  lastRun: { path: string; content: string } | null,
+  mode: 'live' | 'last'
+): string {
+  const lines: string[] = [];
+  if (snap) {
+    lines.push(
+      `backend=${snap.backendKind || ''} ${snap.backend || ''}`.trim(),
+      `cli=${snap.cliArgsSummary || ''}`,
+      `alive=${snap.alive ?? snap.running} exit=${snap.exitCode} stage=${snap.stage} stageElapsedMs=${snap.stageElapsedMs ?? 0}`,
+      `lastLogAgeMs=${snap.lastLogAgeMs ?? -1} poll=HTTP ${snap.lastPollHttpStatus ?? 0} ${snap.lastPollError || ''}`.trim(),
+      `timing=${snap.timingSummary || ''}`
+    );
+    if (snap.fallbackReason) lines.push(`fallback=${snap.fallbackReason}`);
+    if (snap.crashReason) lines.push(`crash=${snap.crashReason}`);
+  }
+  if (mode === 'last' && lastRun) {
+    lines.push(`--- ${lastRun.path} ---`, lastRun.content);
+  } else if (snap) {
+    lines.push('--- logs ---', snap.fullLogs || snap.recentLogs || snap.logTail || '');
+  }
+  return lines.join('\n');
+}
+
+const SdLogPanel: React.FC<{ progress: ImageGenerationProgress | null; generating: boolean }> = React.memo(
+  ({ progress, generating }) => {
+    const [open, setOpen] = useState(false);
+    const [mode, setMode] = useState<'live' | 'last'>('live');
+    const [snap, setSnap] = useState<SdServerRuntimeStatus | null>(null);
+    const [lastRun, setLastRun] = useState<{ path: string; content: string; exists: boolean } | null>(null);
+    const [copied, setCopied] = useState(false);
+
+    useEffect(() => {
+      if (!open || mode !== 'live' || !isNativeAndroidApp()) return;
+      let active = true;
+      const poll = () => {
+        KoraOnDevice.getSdServerStatus({ includeLogs: true, maxLogLines: 140 })
+          .then((st) => {
+            if (active) setSnap(st);
+          })
+          .catch(() => undefined);
+      };
+      poll();
+      const timer = window.setInterval(poll, 1200);
+      return () => {
+        active = false;
+        window.clearInterval(timer);
+      };
+    }, [open, mode]);
+
+    useEffect(() => {
+      if (!open) {
+        setSnap(null);
+        setLastRun(null);
+      }
+    }, [open]);
+
+    const openLast = useCallback(() => {
+      setMode('last');
+      setOpen(true);
+      KoraOnDevice.readLastSdRunLog()
+        .then((r) => setLastRun({ path: r.path, content: r.content, exists: r.exists }))
+        .catch(() => setLastRun({ path: '', content: '(직전 로그를 불러오지 못했습니다)', exists: false }));
+    }, []);
+
+    const handleCopy = useCallback(async () => {
+      let cur = snap;
+      let lr = lastRun;
+      try {
+        if (mode === 'live') {
+          cur = await KoraOnDevice.getSdServerStatus({ includeLogs: true, maxLogLines: 160 });
+        } else if (!lr) {
+          const r = await KoraOnDevice.readLastSdRunLog();
+          lr = { path: r.path, content: r.content, exists: r.exists };
+        }
+      } catch {
+        // use cached snapshot
+      }
+      const text = formatSdLogSnapshotText(cur, lr, mode);
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+        } catch {
+          // ignore
+        }
+        document.body.removeChild(ta);
+      }
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    }, [snap, lastRun, mode]);
+
+    if (!isNativeAndroidApp()) return null;
+
+    const alive = snap?.alive ?? progress?.alive;
+    const exitCode = snap?.exitCode ?? progress?.exitCode;
+    const ageMs = snap?.lastLogAgeMs ?? progress?.lastLogAgeMs;
+    const stageName = snap?.stage || progress?.stage || '';
+    const stageMs = snap?.stageElapsedMs ?? progress?.stageElapsedMs ?? 0;
+    const stageLabel =
+      stageName === 'conditioning' ? 'TE' : stageName === 'sampling' ? 'DiT' : stageName === 'vae_decode' || stageName === 'tiling' ? 'VAE' : stageName;
+    const http = snap?.lastPollHttpStatus ?? progress?.httpStatus;
+    const statusLine = [
+      alive === undefined ? '' : alive ? 'sd-server 생존' : `sd-server 종료(exit=${exitCode ?? '?'})`,
+      typeof ageMs === 'number' && ageMs >= 0 ? `마지막 로그 ${(ageMs / 1000).toFixed(1)}s 전` : '',
+      stageLabel ? `${stageLabel} ${(stageMs / 1000).toFixed(1)}s` : '',
+      http ? `HTTP ${http}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return (
+      <details
+        className="kora-surface rounded-2xl px-3 py-2 text-[10.5px] font-mono text-slate-600 dark:text-slate-300"
+        open={open}
+        onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}
+      >
+        <summary className="cursor-pointer select-none font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+          <span>엔진 · SD 로그 진단{generating ? ' (생성 중)' : ''}</span>
+          <span className="truncate text-[10px] opacity-80">{statusLine}</span>
+        </summary>
+        <div className="mt-2 space-y-2">
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('live');
+                setOpen(true);
+              }}
+              className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold"
+            >
+              실시간 로그 보기
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold"
+            >
+              {copied ? '복사됨' : '로그 복사'}
+            </button>
+            <button
+              type="button"
+              onClick={openLast}
+              className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold"
+            >
+              직전 로그 보기
+            </button>
+          </div>
+          {open && (
+            <div className="space-y-1.5">
+              {mode === 'live' && snap && (
+                <div className="space-y-0.5 break-words">
+                  <div className="font-semibold text-[var(--kora-accent-text)]">
+                    {snap.backendKind || ''} {snap.backend}
+                  </div>
+                  {snap.cliArgsSummary && <div>{snap.cliArgsSummary}</div>}
+                  <div>
+                    TE {((snap.stageTeMs ?? 0) / 1000).toFixed(1)}s · DiT {((snap.stageDitMs ?? 0) / 1000).toFixed(1)}s · VAE{' '}
+                    {((snap.stageVaeMs ?? 0) / 1000).toFixed(1)}s
+                  </div>
+                  {(snap.fallbackReason || snap.crashReason || snap.lastPollError) && (
+                    <div className="text-amber-600 dark:text-amber-300">
+                      {snap.crashReason || snap.fallbackReason || snap.lastPollError}
+                    </div>
+                  )}
+                </div>
+              )}
+              {mode === 'last' && lastRun?.path && (
+                <div className="opacity-70 break-all">{lastRun.path}</div>
+              )}
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-slate-900/[0.05] dark:bg-black/30 p-2 text-[10px] leading-snug">
+                {mode === 'live'
+                  ? snap?.fullLogs || snap?.recentLogs || '(로그 대기 중...)'
+                  : lastRun
+                    ? lastRun.exists
+                      ? lastRun.content
+                      : '(저장된 직전 로그가 없습니다)'
+                    : '(불러오는 중...)'}
+              </pre>
+            </div>
+          )}
+        </div>
+      </details>
+    );
+  }
+);
 
 const TriTogglePills: React.FC<{
   label: string;
@@ -1199,6 +1393,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
             )}
 
             {/* Stage-First Lana Canvas */}
+            <SdLogPanel progress={genProgress ?? null} generating={generating} />
             {livePreviewUrl || resultImageUrl ? (
               <div className="kora-surface rounded-3xl p-2.5 sm:p-3 space-y-2.5">
                 <div

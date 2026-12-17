@@ -588,9 +588,25 @@ export interface SdServerRuntimeStatus {
   physicalCdspCount?: number;
   liveStep?: number;
   liveTotalSteps?: number;
+  alive?: boolean;
+  backendKind?: string;
+  cliArgsSummary?: string;
+  stageStartedAtMs?: number;
+  stageElapsedMs?: number;
+  teStartedAtMs?: number;
+  ditStartedAtMs?: number;
+  vaeStartedAtMs?: number;
+  lastLogAtMs?: number;
+  lastLogAgeMs?: number;
+  lastPollHttpStatus?: number;
+  lastPollError?: string;
+  fullLogs?: string;
+  logFilePath?: string;
 }
 
 export interface PollSdJobResult {
+  httpStatus?: number;
+  nativeDiag?: Partial<SdServerRuntimeStatus>;
   status?: string;
   savedToDisk?: boolean;
   filePath?: string;
@@ -614,6 +630,7 @@ export interface PollSdJobResult {
     step?: number;
     total_steps?: number;
     b64_json?: string;
+    unchanged?: boolean;
   } | null;
   result?: {
     output_format?: string;
@@ -816,12 +833,26 @@ export interface KoraOnDevicePlugin {
   stopLlamaServer(): Promise<{ ok: boolean }>;
   startSdServer(options: StartSdServerParams): Promise<StartSdServerResult>;
   stopSdServer(): Promise<{ ok: boolean }>;
-  getSdServerStatus(): Promise<SdServerRuntimeStatus>;
+  getSdServerStatus(options?: {
+    includeLogs?: boolean;
+    maxLogLines?: number;
+    light?: boolean;
+  }): Promise<SdServerRuntimeStatus>;
+  readLastSdRunLog(): Promise<{
+    ok: boolean;
+    exists: boolean;
+    path: string;
+    sizeBytes?: number;
+    updatedAtMs?: number;
+    content: string;
+  }>;
   pollSdJob(options: {
     url: string;
     token?: string;
     timeoutMs?: number;
     saveCompletedToDisk?: boolean;
+    lastPreviewKey?: string;
+    includeLogs?: boolean;
   }): Promise<PollSdJobResult>;
   convertSdModel(options: ConvertSdModelParams): Promise<ConvertSdModelResult>;
   unloadAllLocalEngines(options?: {

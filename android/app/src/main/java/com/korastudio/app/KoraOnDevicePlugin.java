@@ -310,6 +310,198 @@ public class KoraOnDevicePlugin extends Plugin {
     private final Deque<String> sdProcessRawLines = new ArrayDeque<>();
     private volatile String localSdApiToken = "";
 
+    // ---- SD diagnostics (real-time log viewer) ----
+    private static final Pattern SD_HTP_ARCH_PAT = Pattern.compile(
+        "\\bhtp\\s*arch\\s*v?(73|75|79|81|85)\\b|\\bv(73|75|79|81|85)\\b",
+        Pattern.CASE_INSENSITIVE
+    );
+    private static final ExecutorService SD_LOG_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "kora-sd-log-writer");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final int SD_LOG_RING_MAX = 160;
+    private static final long SD_LOG_FILE_MAX_BYTES = 256L * 1024L;
+    private volatile String sdLastCliArgsSummary = "";
+    private volatile long sdLastLogAtMs = 0L;
+    private volatile long sdStageStartedAtMs = 0L;
+    private volatile long sdTeStartedAtMs = 0L;
+    private volatile long sdDitStartedAtMs = 0L;
+    private volatile long sdVaeStartedAtMs = 0L;
+    private volatile int sdLastPollHttpStatus = 0;
+    private volatile String sdLastPollError = "";
+    private final Object sdLogFileQueueLock = new Object();
+    private final Deque<String> sdLogFilePending = new ArrayDeque<>();
+    private final AtomicBoolean sdLogFileFlushScheduled = new AtomicBoolean(false);
+    private volatile long sdLogFileBytesWritten = 0L;
+    private final SimpleDateFormat sdLogTimeFormat = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
+
+    private void setSdCurrentStage(String nextStage) {
+        final String next = nextStage != null ? nextStage : "idle";
+        final long now = System.currentTimeMillis();
+        if (!next.equals(sdCurrentStage) || sdStageStartedAtMs == 0L) {
+            sdStageStartedAtMs = now;
+            if ("conditioning".equals(next)) {
+                sdTeStartedAtMs = now;
+            } else if ("sampling".equals(next)) {
+                sdDitStartedAtMs = now;
+            } else if ("vae_decode".equals(next)) {
+                sdVaeStartedAtMs = now;
+            }
+        }
+        sdCurrentStage = next;
+    }
+
+    private File getSdLastRunLogFile() {
+        return new File(new File(getContext().getFilesDir(), "rona_logs"), "sd_last_run.log");
+    }
+
+    private void resetSdLastRunLogFileAsync(final String headerText) {
+        final File logFile = getSdLastRunLogFile();
+        synchronized (sdLogFileQueueLock) {
+            sdLogFilePending.clear();
+            sdLogFileBytesWritten = 0L;
+        }
+        final String stamp;
+        synchronized (sdLogFileQueueLock) {
+            stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new java.util.Date());
+        }
+        SD_LOG_EXECUTOR.execute(() -> {
+            try {
+                File dir = logFile.getParentFile();
+                if (dir != null && !dir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                }
+                if (dir != null) ensureNoMediaFile(dir, false);
+                byte[] head = ("=== RONA SD Run Log (" + stamp + ") ===\n" + headerText + "\n")
+                    .getBytes(StandardCharsets.UTF_8);
+                try (FileOutputStream fos = new FileOutputStream(logFile, false)) {
+                    fos.write(head);
+                }
+                sdLogFileBytesWritten = head.length;
+            } catch (Throwable ignored) {
+                // best-effort diagnostics
+            }
+        });
+    }
+
+    private void enqueueSdLastRunLogLine(final String line) {
+        if (line == null || line.isEmpty()) return;
+        synchronized (sdLogFileQueueLock) {
+            if (sdLogFilePending.size() >= 256) sdLogFilePending.removeFirst();
+            sdLogFilePending.addLast("[" + sdLogTimeFormat.format(new java.util.Date()) + "] " + line);
+        }
+        scheduleSdLastRunLogFlush();
+    }
+
+    private void scheduleSdLastRunLogFlush() {
+        if (!sdLogFileFlushScheduled.compareAndSet(false, true)) return;
+        final File logFile = getSdLastRunLogFile();
+        SD_LOG_EXECUTOR.execute(() -> {
+            try {
+                sdLogFileFlushScheduled.set(false);
+                final StringBuilder sb = new StringBuilder();
+                synchronized (sdLogFileQueueLock) {
+                    while (!sdLogFilePending.isEmpty()) {
+                        sb.append(sdLogFilePending.removeFirst()).append('\n');
+                    }
+                }
+                if (sb.length() == 0) return;
+                if (sdLogFileBytesWritten >= SD_LOG_FILE_MAX_BYTES) return;
+                byte[] data = sb.toString().getBytes(StandardCharsets.UTF_8);
+                if (sdLogFileBytesWritten + data.length > SD_LOG_FILE_MAX_BYTES) {
+                    data = "[KORA-SD-LOG] log file capped at 256KB\n".getBytes(StandardCharsets.UTF_8);
+                    sdLogFileBytesWritten = SD_LOG_FILE_MAX_BYTES;
+                } else {
+                    sdLogFileBytesWritten += data.length;
+                }
+                File dir = logFile.getParentFile();
+                if (dir != null && !dir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                }
+                try (FileOutputStream fos = new FileOutputStream(logFile, true)) {
+                    fos.write(data);
+                }
+            } catch (Throwable ignored) {
+                // best-effort diagnostics
+            }
+        });
+    }
+
+    private void flushSdLastRunLogNow() {
+        scheduleSdLastRunLogFlush();
+    }
+
+    private String getSdFullLogs(int maxLines) {
+        synchronized (sdLogRing) {
+            int skip = Math.max(0, sdLogRing.size() - Math.max(10, maxLines));
+            StringBuilder sb = new StringBuilder();
+            int i = 0;
+            for (String s : sdLogRing) {
+                if (i++ < skip) continue;
+                if (s == null) continue;
+                sb.append(s.length() > 600 ? s.substring(0, 600) : s).append('\n');
+            }
+            return sb.toString();
+        }
+    }
+
+    private static String normalizeSdBackendKindLabel(String kind, String active) {
+        String k = kind != null ? kind.toLowerCase(Locale.ROOT) : "";
+        if ("hexagon".equals(k)) {
+            String a = active != null ? active : "";
+            java.util.regex.Matcher m = Pattern.compile("HTP\\d(?:~\\d)?").matcher(a);
+            return m.find() ? m.group() : "HTP0";
+        }
+        if ("opencl".equals(k)) return "OpenCL";
+        if ("vulkan".equals(k)) return "Vulkan";
+        if ("cpu".equals(k)) return "CPU";
+        return "";
+    }
+
+    private JSObject buildSdPollDiagObject(boolean includeLogs) {
+        final Process p = sdProcess;
+        final boolean alive = p != null && p.isAlive();
+        final long nowMs = System.currentTimeMillis();
+        JSObject o = new JSObject();
+        o.put("alive", alive);
+        o.put("running", alive);
+        o.put("exitCode", alive ? -1 : sdLastExitCode);
+        o.put("crashReason", sdLastCrashReason != null ? sdLastCrashReason : "");
+        o.put("backend", sdActiveBackend != null ? sdActiveBackend : "");
+        o.put("backendKind", normalizeSdBackendKindLabel(sdBackendKind, sdActiveBackend));
+        o.put("cliArgsSummary", sdLastCliArgsSummary);
+        o.put("fallbackReason", sdFallbackReason != null ? sdFallbackReason : "");
+        o.put("diagSummary", sdDiagnosticSummary != null ? sdDiagnosticSummary : "");
+        o.put("stage", alive ? sdCurrentStage : (sdLastCrashReason != null && !sdLastCrashReason.isEmpty() ? "error" : "idle"));
+        o.put("stageStartedAtMs", sdStageStartedAtMs);
+        o.put("stageElapsedMs", alive && sdStageStartedAtMs > 0L ? Math.max(0L, nowMs - sdStageStartedAtMs) : 0L);
+        o.put("teStartedAtMs", sdTeStartedAtMs);
+        o.put("ditStartedAtMs", sdDitStartedAtMs);
+        o.put("vaeStartedAtMs", sdVaeStartedAtMs);
+        o.put("stageTeMs", sdStageTeMs);
+        o.put("stageDitMs", sdStageDitMs);
+        o.put("stageDitSteps", sdStageDitSteps);
+        o.put("stageVaeMs", sdStageVaeMs);
+        o.put("timingSummary", sdLastTimingSummary != null ? sdLastTimingSummary : "");
+        o.put("timingCycleDone", sdTimingCycleDone);
+        o.put("timingCycleId", sdTimingCycleId);
+        o.put("lastLog", sdLastLogLine != null ? sdLastLogLine : "");
+        o.put("lastLogAtMs", sdLastLogAtMs);
+        o.put("lastLogAgeMs", sdLastLogAtMs > 0L ? Math.max(0L, nowMs - sdLastLogAtMs) : -1L);
+        o.put("lastPollHttpStatus", sdLastPollHttpStatus);
+        o.put("lastPollError", sdLastPollError);
+        o.put("liveStep", alive ? sdLiveStep : 0);
+        o.put("liveTotalSteps", alive ? sdLiveTotalSteps : 0);
+        if (includeLogs || !alive || "error".equals(sdCurrentStage)) {
+            o.put("recentLogs", getSdRecentLogs(6));
+            o.put("logTail", getSdLogTail());
+        }
+        return o;
+    }
+
     private synchronized String getOrCreateLocalLlmApiToken() {
         if (localLlmApiToken == null || localLlmApiToken.isEmpty()) {
             localLlmApiToken = UUID.randomUUID().toString().replace("-", "")
@@ -5864,6 +6056,36 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void readLastSdRunLog(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            JSObject ret = new JSObject();
+            File f = getSdLastRunLogFile();
+            ret.put("ok", true);
+            ret.put("path", f.getAbsolutePath());
+            if (!f.isFile()) {
+                ret.put("exists", false);
+                ret.put("content", "");
+                call.resolve(ret);
+                return;
+            }
+            try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+                long len = raf.length();
+                int cap = (int) Math.min(len, 64L * 1024L);
+                byte[] data = new byte[cap];
+                raf.seek(len - cap);
+                raf.readFully(data);
+                ret.put("exists", true);
+                ret.put("sizeBytes", len);
+                ret.put("updatedAtMs", f.lastModified());
+                ret.put("content", new String(data, StandardCharsets.UTF_8));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("SD 로그 파일을 읽지 못했습니다: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            }
+        });
+    }
+
+    @PluginMethod
     public void getSdServerStatus(PluginCall call) {
         Process p = sdProcess;
         boolean alive = p != null && p.isAlive();
@@ -5903,8 +6125,36 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("availRamMb", sdAvailRamMb);
         ret.put("totalRamMb", sdTotalRamMb);
         ret.put("lastLog", sdLastLogLine != null ? sdLastLogLine : "");
-        ret.put("recentLogs", getSdRecentLogs(6));
-        ret.put("logTail", getSdLogTail());
+        final boolean includeLogs = safeBool(call, "includeLogs", false);
+        final boolean lightStatus = safeBool(call, "light", false);
+        final int maxLogLines = Math.max(10, Math.min(SD_LOG_RING_MAX, safeInt(call, "maxLogLines", 120)));
+        final long nowMs = System.currentTimeMillis();
+        ret.put("alive", alive);
+        ret.put("backendKind", normalizeSdBackendKindLabel(sdBackendKind, sdActiveBackend));
+        ret.put("cliArgsSummary", sdLastCliArgsSummary);
+        ret.put("stageStartedAtMs", sdStageStartedAtMs);
+        ret.put("stageElapsedMs", alive && sdStageStartedAtMs > 0L ? Math.max(0L, nowMs - sdStageStartedAtMs) : 0L);
+        ret.put("teStartedAtMs", sdTeStartedAtMs);
+        ret.put("ditStartedAtMs", sdDitStartedAtMs);
+        ret.put("vaeStartedAtMs", sdVaeStartedAtMs);
+        ret.put("lastLogAtMs", sdLastLogAtMs);
+        ret.put("lastLogAgeMs", sdLastLogAtMs > 0L ? Math.max(0L, nowMs - sdLastLogAtMs) : -1L);
+        ret.put("lastPollHttpStatus", sdLastPollHttpStatus);
+        ret.put("lastPollError", sdLastPollError);
+        ret.put("logFilePath", getSdLastRunLogFile().getAbsolutePath());
+        if (includeLogs) {
+            ret.put("fullLogs", getSdFullLogs(maxLogLines));
+            ret.put("recentLogs", getSdRecentLogs(12));
+            ret.put("logTail", getSdLogTail());
+        } else if (!lightStatus || !alive || "error".equals(sdCurrentStage)) {
+            ret.put("fullLogs", "");
+            ret.put("recentLogs", getSdRecentLogs(6));
+            ret.put("logTail", getSdLogTail());
+        } else {
+            ret.put("fullLogs", "");
+            ret.put("recentLogs", "");
+            ret.put("logTail", "");
+        }
         ret.put("hasHexagon", hasSdHexagonSupport(getContext().getApplicationInfo().nativeLibraryDir));
         ret.put("detectedHtpDevices", new JSONArray(sdDetectedHtpDevices));
         ret.put("hexagonArch", sdDetectedHexagonArch);
@@ -5920,6 +6170,8 @@ public class KoraOnDevicePlugin extends Plugin {
         final String token = safeTrimStr(call.getString("token", ""));
         final int timeoutMs = Math.max(2000, Math.min(60000, safeInt(call, "timeoutMs", 15000)));
         final boolean saveCompletedToDisk = safeBool(call, "saveCompletedToDisk", true);
+        final String lastPreviewKey = safeTrimStr(call.getString("lastPreviewKey", ""));
+        final boolean pollIncludeLogs = safeBool(call, "includeLogs", false);
 
         if (!pollUrl.startsWith("http://127.0.0.1:") && !pollUrl.startsWith("http://localhost:")) {
             call.reject("Invalid local SD poll URL");
@@ -5942,24 +6194,31 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 int code = conn.getResponseCode();
-                InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                if (is != null) {
-                    byte[] buf = new byte[16384];
-                    int read;
-                    while ((read = is.read(buf)) != -1) {
-                        baos.write(buf, 0, read);
+                sdLastPollHttpStatus = code;
+                byte[] responseBytes;
+                try (InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream()) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    if (is != null) {
+                        byte[] buf = new byte[16384];
+                        int read;
+                        while ((read = is.read(buf)) != -1) {
+                            baos.write(buf, 0, read);
+                        }
                     }
-                    is.close();
+                    responseBytes = baos.toByteArray();
                 }
-                final String body = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                String body = new String(responseBytes, StandardCharsets.UTF_8);
+                responseBytes = null;
                 if (code < 200 || code >= 300) {
+                    sdLastPollError = "HTTP " + code;
                     final String snippet = body.length() > 260 ? body.substring(0, 260) : body;
                     call.reject("HTTP " + code + (snippet.isEmpty() ? "" : (": " + snippet)));
                     return;
                 }
+                sdLastPollError = "";
 
-                final JSONObject root = body.isEmpty() ? new JSONObject() : new JSONObject(body);
+                JSONObject root = body.isEmpty() ? new JSONObject() : new JSONObject(body);
+                body = null;
                 final String status = root.optString("status", "");
                 if ("completed".equals(status) && saveCompletedToDisk) {
                     JSONObject resultObj = root.optJSONObject("result");
@@ -5971,7 +6230,17 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (rawB64.startsWith("data:") && commaIdx >= 0) {
                             rawB64 = rawB64.substring(commaIdx + 1);
                         }
+                        Object genInfoRaw = firstImg != null ? firstImg.opt("generation_info") : null;
+                        final String genInfoStr = genInfoRaw instanceof JSONObject
+                            ? genInfoRaw.toString()
+                            : (genInfoRaw != null && genInfoRaw != JSONObject.NULL ? String.valueOf(genInfoRaw) : "");
+                        // Drop the large JSON tree / Base64 copies before decoding to cut Java heap peak
+                        root = null;
+                        resultObj = null;
+                        imagesArr = null;
+                        firstImg = null;
                         byte[] imgBytes = Base64.decode(rawB64, Base64.DEFAULT);
+                        rawB64 = null;
                         String mime = "image/png";
                         String ext = ".png";
                         if (imgBytes.length >= 3 && (imgBytes[0] & 0xFF) == 0xFF && (imgBytes[1] & 0xFF) == 0xD8) {
@@ -6003,6 +6272,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         int imgH = Math.max(0, boundsOpts.outHeight);
 
                         String thumbDataUrl = "";
+                        Bitmap decoded = null;
+                        Bitmap thumbBmp = null;
                         try {
                             int maxSrcDim = Math.max(imgW, imgH);
                             int sampleSize = 1;
@@ -6011,9 +6282,9 @@ public class KoraOnDevicePlugin extends Plugin {
                             }
                             BitmapFactory.Options thumbOpts = new BitmapFactory.Options();
                             thumbOpts.inSampleSize = sampleSize;
-                            Bitmap decoded = BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.length, thumbOpts);
+                            decoded = BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.length, thumbOpts);
                             if (decoded != null) {
-                                Bitmap thumbBmp = decoded;
+                                thumbBmp = decoded;
                                 int dw = decoded.getWidth();
                                 int dh = decoded.getHeight();
                                 if (dw > 320 || dh > 320) {
@@ -6021,23 +6292,21 @@ public class KoraOnDevicePlugin extends Plugin {
                                     int tw = Math.max(1, Math.round(dw * scale));
                                     int th = Math.max(1, Math.round(dh * scale));
                                     thumbBmp = Bitmap.createScaledBitmap(decoded, tw, th, true);
-                                    if (thumbBmp != decoded) {
-                                        decoded.recycle();
-                                    }
                                 }
                                 ByteArrayOutputStream thumbOut = new ByteArrayOutputStream();
                                 thumbBmp.compress(Bitmap.CompressFormat.JPEG, 82, thumbOut);
-                                thumbBmp.recycle();
                                 thumbDataUrl = "data:image/jpeg;base64," + Base64.encodeToString(thumbOut.toByteArray(), Base64.NO_WRAP);
                             }
                         } catch (Throwable ignoredThumb) {
                             thumbDataUrl = "";
+                        } finally {
+                            if (thumbBmp != null && thumbBmp != decoded && !thumbBmp.isRecycled()) {
+                                thumbBmp.recycle();
+                            }
+                            if (decoded != null && !decoded.isRecycled()) {
+                                decoded.recycle();
+                            }
                         }
-
-                        Object genInfoVal = firstImg != null ? firstImg.opt("generation_info") : null;
-                        final String genInfoStr = genInfoVal instanceof JSONObject
-                            ? genInfoVal.toString()
-                            : (genInfoVal != null && genInfoVal != JSONObject.NULL ? String.valueOf(genInfoVal) : "");
 
                         JSObject completedRet = new JSObject();
                         completedRet.put("status", "completed");
@@ -6049,13 +6318,28 @@ public class KoraOnDevicePlugin extends Plugin {
                         completedRet.put("fileSize", imgBytes.length);
                         completedRet.put("thumbnailDataUrl", thumbDataUrl);
                         completedRet.put("generationInfo", genInfoStr);
+                        completedRet.put("httpStatus", code);
+                        completedRet.put("nativeDiag", buildSdPollDiagObject(pollIncludeLogs));
                         call.resolve(completedRet);
                         return;
                     }
                 }
 
-                call.resolve(JSObject.fromJSONObject(root));
+                // Strip unchanged preview payload so identical Base64 frames are not re-serialized over IPC every tick
+                JSONObject previewObj = root.optJSONObject("preview");
+                if (previewObj != null && !lastPreviewKey.isEmpty() && previewObj.has("b64_json")) {
+                    String curPrevKey = previewObj.optInt("pass", 0) + ":" + previewObj.optInt("step", -1);
+                    if (lastPreviewKey.equals(curPrevKey)) {
+                        previewObj.remove("b64_json");
+                        previewObj.put("unchanged", true);
+                    }
+                }
+                JSObject pollRet = JSObject.fromJSONObject(root);
+                pollRet.put("httpStatus", code);
+                pollRet.put("nativeDiag", buildSdPollDiagObject(pollIncludeLogs));
+                call.resolve(pollRet);
             } catch (Exception e) {
+                sdLastPollError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                 call.reject("SD job poll failed: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             } finally {
                 if (conn != null) {
@@ -6306,7 +6590,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             sdAvailRamMb = reuseAvailBytes > 0L ? (reuseAvailBytes / (1024L * 1024L)) : sdAvailRamMb;
                             sdTotalRamMb = reuseMem.totalBytes > 0L ? (reuseMem.totalBytes / (1024L * 1024L)) : sdTotalRamMb;
                             if (sdTimingCycleDone && !"error".equals(sdCurrentStage)) {
-                                sdCurrentStage = "ready";
+                                setSdCurrentStage("ready");
                             }
                             JSObject reusedRet = new JSObject();
                             reusedRet.put("ok", true);
@@ -6462,6 +6746,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                     fbSb.append("\n  stderr> ").append(rawErrLine);
                                 }
                                 String fbBlock = fbSb.toString();
+                                enqueueSdLastRunLogLine(fbBlock);
                                 sdDiagnosticSummary = fbBlock + "\n" + sdDiagnosticSummary;
                                 synchronized (sdLogRing) {
                                     for (int ri = activeFallbackLines.size() - 1; ri >= 0; ri--) {
@@ -6583,7 +6868,7 @@ public class KoraOnDevicePlugin extends Plugin {
         sdLoadedModel = displayName;
         sdLoadedSignature = "";
         sdBackendKind = useCpuOnly ? "cpu" : (useHexagon ? "hexagon" : (useOpenCl ? "opencl" : "vulkan"));
-        sdCurrentStage = "loading";
+        setSdCurrentStage("loading");
         sdLastLogLine = "";
         sdLastExitCode = -1;
         sdLastAttemptRawExit = Integer.MIN_VALUE;
@@ -6598,6 +6883,12 @@ public class KoraOnDevicePlugin extends Plugin {
         sdLastTimingSummary = "";
         sdLiveStep = 0;
         sdLiveTotalSteps = 0;
+        sdLastCliArgsSummary = "";
+        sdLastPollError = "";
+        sdLastPollHttpStatus = 0;
+        sdTeStartedAtMs = 0L;
+        sdDitStartedAtMs = 0L;
+        sdVaeStartedAtMs = 0L;
         sdVulkanCompatLevel = effCompat;
         sdVulkanSafeActive = isSafeOrCompat;
         synchronized (sdLogRing) {
@@ -7271,7 +7562,7 @@ public class KoraOnDevicePlugin extends Plugin {
         );
         final String diagLine2 = String.format(
             Locale.US,
-            "[KORA-SD-ARGS] backend=%s | params-backend=%s | auto-fit=%s | lora-apply-mode=%s | mmap=%s | threads=%d | attn=%s | ccache=2%s",
+            "[KORA-SD-ARGS] backend=%s | params-backend=%s | auto-fit=%s | lora-apply-mode=%s | mmap=%s | threads=%d | attn=%s | ccache=8%s",
             resolvedBackendArg,
             paramsBackendArg,
             effAutoFitArg,
@@ -7282,10 +7573,36 @@ public class KoraOnDevicePlugin extends Plugin {
             oclTuningDiag
         );
         sdDiagnosticSummary = diagLine1 + "\n" + diagLine2;
+        // Final CLI args summary for the log viewer (never include --api-key)
+        {
+            StringBuilder cliSum = new StringBuilder();
+            for (int ci = 0; ci < cmd.size(); ci++) {
+                String a = cmd.get(ci);
+                if (a == null) continue;
+                if ("--backend".equals(a) || "--conv-direct".equals(a) || "--vae-tiling".equals(a)
+                    || "--vae-tile-size".equals(a) || "--vae-tile-overlap".equals(a) || "--max-vram".equals(a)
+                    || "--flash-attn".equals(a) || "--params-backend".equals(a) || "--threads".equals(a)
+                    || "--auto-fit".equals(a) || "--lora-apply-mode".equals(a) || "--split-mode".equals(a)
+                    || "--mmap".equals(a) || "--conditioning-cache-size".equals(a)) {
+                    cliSum.append(a);
+                    if (ci + 1 < cmd.size()) {
+                        String nxt = cmd.get(ci + 1);
+                        if (nxt != null && !nxt.startsWith("--")) {
+                            cliSum.append(' ').append(nxt);
+                            ci++;
+                        }
+                    }
+                    cliSum.append(' ');
+                }
+            }
+            sdLastCliArgsSummary = cliSum.toString().trim();
+        }
+        sdLastLogAtMs = System.currentTimeMillis();
         synchronized (sdLogRing) {
             sdLogRing.addLast(diagLine1);
             sdLogRing.addLast(diagLine2);
         }
+        resetSdLastRunLogFileAsync(diagLine1 + "\n" + diagLine2 + "\n[KORA-SD-CLI] " + sdLastCliArgsSummary);
 
         pb.redirectErrorStream(true);
         pb.directory(getContext().getCacheDir());
@@ -7314,7 +7631,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             String exitDesc = formatSdRawExitCode(exit, false);
                             pushSdLog("[KORA-SD-EXIT] sd-server 프로세스 종료 (exit=" + exitDesc + ")");
                             sdLastExitCode = exit;
-                            sdCurrentStage = "error";
+                            setSdCurrentStage("error");
                             sdLastCrashReason = diagnoseSdCrashFromExitAndLogs(exit, getSdLogTail());
                         }
                     }
@@ -7342,7 +7659,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 sdLastAttemptRawExit = exit;
                 sdLastAttemptWasAlive = false;
                 sdLastCrashReason = reason;
-                sdCurrentStage = "error";
+                setSdCurrentStage("error");
                 sdProcess = null;
                 sdLoadedModel = "";
                 sdLoadedSignature = "";
@@ -7364,7 +7681,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         sdLastAttemptWasAlive = true;
                         String htpReason = extractOpenClFailureReason(getRawSdStderrSnapshot(5), bootTail, -1, true);
                         sdLastCrashReason = "Hexagon NPU(HTP) 초기화 실패: " + htpReason;
-                        sdCurrentStage = "error";
+                        setSdCurrentStage("error");
                         return "Hexagon NPU(HTP) 초기화 실패 (" + htpReason + "): " + bootTail;
                     }
                 }
@@ -7377,11 +7694,11 @@ public class KoraOnDevicePlugin extends Plugin {
                         sdLastAttemptWasAlive = true;
                         String oclReason = extractOpenClFailureReason(getRawSdStderrSnapshot(5), bootTail, -1, true);
                         sdLastCrashReason = "OpenCL 초기화 실패: " + oclReason;
-                        sdCurrentStage = "error";
+                        setSdCurrentStage("error");
                         return "OpenCL 초기화 실패 (" + oclReason + "): " + bootTail;
                     }
                 }
-                sdCurrentStage = "ready";
+                setSdCurrentStage("ready");
                 return null;
             }
             Thread.sleep(80);
@@ -7423,7 +7740,7 @@ public class KoraOnDevicePlugin extends Plugin {
         sdFallbackReason = "";
         sdDiagnosticSummary = "";
         sdLoadedComponentsSummary = "";
-        sdCurrentStage = "idle";
+        setSdCurrentStage("idle");
         sdLastLogLine = "";
         sdLastExitCode = -1;
         sdLastCrashReason = "";
@@ -7436,8 +7753,16 @@ public class KoraOnDevicePlugin extends Plugin {
         sdLastTimingSummary = "";
         sdLiveStep = 0;
         sdLiveTotalSteps = 0;
+        flushSdLastRunLogNow();
+        sdStageStartedAtMs = 0L;
+        sdTeStartedAtMs = 0L;
+        sdDitStartedAtMs = 0L;
+        sdVaeStartedAtMs = 0L;
         synchronized (sdLogRing) {
             sdLogRing.clear();
+        }
+        synchronized (sdProcessRawLines) {
+            sdProcessRawLines.clear();
         }
         if (p != null) {
             try {
@@ -7466,6 +7791,8 @@ public class KoraOnDevicePlugin extends Plugin {
     private void pushSdLog(String line) {
         if (line != null && !line.isEmpty()) {
             sdLastLogLine = line;
+            sdLastLogAtMs = System.currentTimeMillis();
+            enqueueSdLastRunLogLine(line);
             String lower = line.toLowerCase(Locale.ROOT);
 
             int vkIdx = lower.indexOf("vulkan0:");
@@ -7474,7 +7801,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 || lower.contains("device lost") || lower.contains("execution") || lower.contains("[e]")
                 || lower.contains("[kora-ocl-err]") || lower.contains("htp_status_");
             if ("hexagon".equals(sdBackendKind) && !isErrorOrFailureLine) {
-                Matcher archMatcher = Pattern.compile("\\bhtp\\s*arch\\s*v?(73|75|79|81|85)\\b|\\bv(73|75|79|81|85)\\b", Pattern.CASE_INSENSITIVE).matcher(line);
+                Matcher archMatcher = SD_HTP_ARCH_PAT.matcher(line);
                 if (lower.contains("ggml-hex") && archMatcher.find()) {
                     String archStr = archMatcher.group(1) != null ? archMatcher.group(1) : archMatcher.group(2);
                     if (archStr != null) {
@@ -7545,13 +7872,13 @@ public class KoraOnDevicePlugin extends Plugin {
             if (stageMarkerIdx >= 0) {
                 if (line.contains("stage=conditioning")) {
                     openSdTimingCycleIfNeeded(true);
-                    sdCurrentStage = "conditioning";
+                    setSdCurrentStage("conditioning");
                 } else if (line.contains("stage=sampling")) {
                     openSdTimingCycleIfNeeded(false);
-                    sdCurrentStage = "sampling";
+                    setSdCurrentStage("sampling");
                 } else if (line.contains("stage=vae_decode")) {
                     openSdTimingCycleIfNeeded(false);
-                    sdCurrentStage = "vae_decode";
+                    setSdCurrentStage("vae_decode");
                 }
                 long teVal = parseKoraStageMetricLong(line, "te_ms=");
                 if (teVal >= 0L) {
@@ -7587,55 +7914,55 @@ public class KoraOnDevicePlugin extends Plugin {
                         vaeSec
                     );
                     sdLastTimingSummary = summary;
-                    sdCurrentStage = "ready";
+                    setSdCurrentStage("ready");
                     synchronized (sdLogRing) {
-                        if (sdLogRing.size() >= 100) sdLogRing.removeFirst();
+                        if (sdLogRing.size() >= SD_LOG_RING_MAX) sdLogRing.removeFirst();
                         sdLogRing.addLast("[KORA-SD-TIME] " + summary);
                     }
                 }
             }
 
             if (lower.contains("htp_status_") || lower.contains("htp_iface_stop failed") || lower.contains("ggml-hex: failed") || lower.contains("failed to open session") || lower.contains("htp_alloc") || lower.contains("backend 'htp")) {
-                sdCurrentStage = "error";
+                setSdCurrentStage("error");
                 sdTimingCycleOpen = false;
                 sdHexagonRuntimeFailed = true;
                 sdLastCrashReason = "Hexagon NPU(HTP) 실행 오류: " + (line.length() > 160 ? line.substring(0, 160) : line);
             } else if (lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("backend 'gpuopencl' was not found")) {
-                sdCurrentStage = "error";
+                setSdCurrentStage("error");
                 sdTimingCycleOpen = false;
                 sdOpenClRuntimeFailed = true;
                 sdLastCrashReason = "OpenCL GPU 실행 오류(메모리 부족 또는 커널 비호환)";
             } else if (lower.contains("[kora-ocl-err]") || lower.contains("kernel compile error") || lower.contains("cl_build_program_failure") || lower.contains("clbuildprogram") || lower.contains("opencl error creating program") || lower.contains("cl_invalid_kernel") || lower.contains("cl_invalid_program")) {
-                sdCurrentStage = "error";
+                setSdCurrentStage("error");
                 sdTimingCycleOpen = false;
                 sdOpenClRuntimeFailed = true;
                 sdLastCrashReason = "OpenCL 커널 빌드/실행 오류: " + (line.length() > 160 ? line.substring(0, 160) : line);
             } else if (lower.contains("errordevicelost") || lower.contains("vk_error_device_lost") || lower.contains("devicelosterror") || lower.contains("device lost on vulkan")) {
-                sdCurrentStage = "error";
+                setSdCurrentStage("error");
                 sdTimingCycleOpen = false;
                 sdLastCrashReason = "Vulkan GPU 장치 손실(ErrorDeviceLost / 드라이버 타임아웃)";
             } else if (lower.contains("outofdevicememory") || lower.contains("out of device memory")) {
-                sdCurrentStage = "error";
+                setSdCurrentStage("error");
                 sdTimingCycleOpen = false;
                 sdLastCrashReason = "GPU 메모리 부족(OutOfDeviceMemory)";
             } else if (lower.contains("[kora-crash]")) {
-                sdCurrentStage = "error";
+                setSdCurrentStage("error");
                 sdTimingCycleOpen = false;
                 sdLastCrashReason = line;
             } else if (lower.contains("sampling completed") || lower.contains("decode_first_stage") || lower.contains("vae decode") || lower.contains("decoding latent")) {
-                sdCurrentStage = "vae_decode";
+                setSdCurrentStage("vae_decode");
             } else if (lower.contains("generating image:")) {
                 openSdTimingCycleIfNeeded(true);
-                sdCurrentStage = "conditioning";
+                setSdCurrentStage("conditioning");
             } else if (lower.contains("get_learned_condition") || lower.contains("conditioning") || lower.contains("prompt encoding") || lower.contains("encode_prompt") || lower.contains("conditioning cache hit")) {
                 openSdTimingCycleIfNeeded(true);
-                sdCurrentStage = "conditioning";
+                setSdCurrentStage("conditioning");
             } else if (lower.contains("sampling started:")) {
                 openSdTimingCycleIfNeeded(false);
-                sdCurrentStage = "sampling";
+                setSdCurrentStage("sampling");
             } else if (lower.contains("loading ") || lower.contains("new_sd_ctx")) {
                 if (!sdTimingCycleOpen) {
-                    sdCurrentStage = "loading";
+                    setSdCurrentStage("loading");
                 }
             }
 
@@ -7646,7 +7973,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     int parsedTotal = Integer.parseInt(stepMatcher.group(2));
                     if (parsedTotal > 0 && parsedStep >= 0 && parsedStep <= parsedTotal) {
                         openSdTimingCycleIfNeeded(false);
-                        sdCurrentStage = "sampling";
+                        setSdCurrentStage("sampling");
                         if (parsedStep > sdLiveStep || parsedTotal != sdLiveTotalSteps) {
                             sdLiveStep = parsedStep;
                             sdLiveTotalSteps = parsedTotal;
@@ -7656,7 +7983,7 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
         synchronized (sdLogRing) {
-            if (sdLogRing.size() >= 100) sdLogRing.removeFirst();
+            if (sdLogRing.size() >= SD_LOG_RING_MAX) sdLogRing.removeFirst();
             sdLogRing.addLast(line);
         }
         synchronized (sdProcessRawLines) {
@@ -12600,7 +12927,13 @@ public class KoraOnDevicePlugin extends Plugin {
             conn.setReadTimeout(timeoutMs);
             conn.setRequestProperty("User-Agent", "KoraStudio-Android/1.0");
             conn.setRequestProperty("Accept", "*/*");
-            int code = conn.getResponseCode();
+            int code;
+            try {
+                code = conn.getResponseCode();
+            } catch (IOException ioe) {
+                conn.disconnect();
+                throw ioe;
+            }
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String location = conn.getHeaderField("Location");
                 conn.disconnect();
@@ -12633,7 +12966,11 @@ public class KoraOnDevicePlugin extends Plugin {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
+            final int maxBytes = 16 * 1024 * 1024;
             while ((n = in.read(buf)) != -1) {
+                if (out.size() + n > maxBytes) {
+                    throw new IOException("Response exceeds 16MB limit");
+                }
                 out.write(buf, 0, n);
             }
             return out.toString("UTF-8");
@@ -19278,8 +19615,13 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                // 2. Unload competing local engines (exclude SD if idle/separate, reclaim RAM cleanly)
-                ensureAllLocalEnginesUnloadedInternal("mediaSubtitleAutoSwap", true, true, ctx, true);
+                // 2. Unload competing local engines (idle sd-server is unloaded too; an actively generating SD job is kept)
+                final boolean sdBusyForSubSwap = sdProcess != null
+                    && sdProcess.isAlive()
+                    && !"idle".equals(sdCurrentStage)
+                    && !"ready".equals(sdCurrentStage)
+                    && !"error".equals(sdCurrentStage);
+                ensureAllLocalEnginesUnloadedInternal("mediaSubtitleAutoSwap", true, sdBusyForSubSwap, ctx, true);
 
                 // 3. Auto-load lightweight subtitle GGUF (TranslateGemma 4B Q4_K_M/Q4_0 or local GGUF)
                 //    RAM budget ~3.5~4GB, fixed n_ctx 512~1024, thinking disabled, mmap=true, mlock=false

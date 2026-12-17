@@ -151,6 +151,16 @@ interface GalleryTombstoneSets {
 let tombstoneCache: GalleryTombstones | null = null;
 let tombstoneSetCache: GalleryTombstoneSets | null = null;
 
+if (typeof window !== 'undefined') {
+  const dropTombstoneCaches = () => {
+    // Lazily reloaded from localStorage on next read
+    tombstoneCache = null;
+    tombstoneSetCache = null;
+  };
+  window.addEventListener('kora:engine-memory-trim', dropTombstoneCaches);
+  window.addEventListener('kora:memory-cleanup', dropTombstoneCaches);
+}
+
 function buildTombstoneSets(data: GalleryTombstones): GalleryTombstoneSets {
   return {
     ids: new Set(data.ids),

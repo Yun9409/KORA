@@ -998,6 +998,7 @@ export function createRonaHostBridge(
 
           const controller = new AbortController();
           const startedAt = Date.now();
+          let lastSentPreviewDataUrl: string | undefined;
           activeControllers.set(req.requestId, { controller, label: 'Lana 이미지 생성 중…' });
           updateActivity();
 
@@ -1016,6 +1017,9 @@ export function createRonaHostBridge(
                   comfyApplyGenerationParams: true,
                   signal: controller.signal,
                   onProgress: (p) => {
+                    const sendPreview =
+                      Boolean(p.previewDataUrl) && p.previewDataUrl !== lastSentPreviewDataUrl;
+                    if (sendPreview) lastSentPreviewDataUrl = p.previewDataUrl;
                     postToIframe({
                       __ronaStreamChunk: true,
                       requestId: req.requestId,
@@ -1024,8 +1028,17 @@ export function createRonaHostBridge(
                         step: p.step,
                         totalSteps: p.totalSteps,
                         percent: p.percent,
-                        previewDataUrl: p.previewDataUrl,
+                        ...(sendPreview ? { previewDataUrl: p.previewDataUrl } : {}),
                         elapsedMs: Date.now() - startedAt,
+                        alive: p.alive,
+                        exitCode: p.exitCode,
+                        stage: p.stage,
+                        stageElapsedMs: p.stageElapsedMs,
+                        lastLogAgeMs: p.lastLogAgeMs,
+                        httpStatus: p.httpStatus,
+                        accelerator: p.accelerator,
+                        fallbackReason: p.fallbackReason,
+                        timingSummary: p.timingSummary,
                       },
                     });
                   },
@@ -1088,7 +1101,7 @@ export function createRonaHostBridge(
 
         case 'gallery.list': {
           const offset = typeof params.offset === 'number' && params.offset > 0 ? Math.floor(params.offset) : 0;
-          const limit = typeof params.limit === 'number' && params.limit > 0 ? Math.floor(params.limit) : 50;
+          const limit = typeof params.limit === 'number' && params.limit > 0 ? Math.min(100, Math.floor(params.limit)) : 50;
           const page = await loadRecentGalleryImagesFromIdb(limit, offset);
           sendOk(
             page.map((item) => ({
@@ -1610,6 +1623,63 @@ export function createRonaHostBridge(
             await KoraOnDevice.stopSdServer().catch(() => undefined);
           }
           sendOk(null);
+          return;
+        }
+
+        case 'models.getSdLogs': {
+          const includeLogs = Boolean(params.includeLogs);
+          const maxLogLines =
+            typeof params.maxLogLines === 'number' && params.maxLogLines > 0
+              ? Math.min(160, Math.floor(params.maxLogLines))
+              : 120;
+          const st = isNativeAndroidApp()
+            ? await KoraOnDevice.getSdServerStatus({
+                includeLogs,
+                maxLogLines,
+                light: !includeLogs,
+              }).catch(() => null)
+            : null;
+          sendOk({
+            alive: Boolean(st?.alive ?? st?.running),
+            running: Boolean(st?.running),
+            exitCode: st?.exitCode ?? -1,
+            crashReason: st?.crashReason || '',
+            backend: st?.backend || '',
+            backendKind: st?.backendKind || '',
+            cliArgsSummary: st?.cliArgsSummary || '',
+            fallbackReason: st?.fallbackReason || '',
+            diagSummary: st?.diagSummary || '',
+            modelName: st?.modelName || '',
+            loadedComponents: st?.loadedComponents || '',
+            stage: st?.stage || 'idle',
+            stageStartedAtMs: st?.stageStartedAtMs ?? 0,
+            stageElapsedMs: st?.stageElapsedMs ?? 0,
+            teStartedAtMs: st?.teStartedAtMs ?? 0,
+            ditStartedAtMs: st?.ditStartedAtMs ?? 0,
+            vaeStartedAtMs: st?.vaeStartedAtMs ?? 0,
+            stageTeMs: st?.stageTeMs ?? 0,
+            stageDitMs: st?.stageDitMs ?? 0,
+            stageDitSteps: st?.stageDitSteps ?? 0,
+            stageVaeMs: st?.stageVaeMs ?? 0,
+            lastLog: st?.lastLog || '',
+            lastLogAgeMs: st?.lastLogAgeMs ?? -1,
+            lastPollHttpStatus: st?.lastPollHttpStatus ?? 0,
+            lastPollError: st?.lastPollError || '',
+            timingSummary: st?.timingSummary || '',
+            recentLogs: st?.recentLogs || '',
+            logTail: st?.logTail || '',
+            fullLogs: st?.fullLogs || '',
+            logFilePath: st?.logFilePath || '',
+          });
+          return;
+        }
+
+        case 'models.readLastSdLog': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ ok: true, exists: false, path: '', content: '' });
+            return;
+          }
+          sendOk(await KoraOnDevice.readLastSdRunLog());
           return;
         }
 

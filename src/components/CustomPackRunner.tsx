@@ -182,6 +182,15 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   useEffect(() => {
     return () => {
       cleanupGameStage();
+      bundleRef.current = null;
+      if (galleryPickerResolveRef.current) {
+        galleryPickerResolveRef.current(null);
+        galleryPickerResolveRef.current = null;
+      }
+      if (sdModelConfigResolveRef.current) {
+        sdModelConfigResolveRef.current(false);
+        sdModelConfigResolveRef.current = null;
+      }
     };
   }, [cleanupGameStage]);
 
@@ -226,6 +235,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   useEffect(() => {
     if (pack.kind !== 'custom_webapp') {
       bundleRef.current = null;
+      setHtmlDoc(null);
       setLoading(false);
       return;
     }
@@ -600,7 +610,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   const handleOpenNativeBrowser = async () => {
     if (!normalizedUrl || !isNative) return;
     try {
-      const csvText = exportActiveKoreanTagCsv(loadActiveKoreanTagDictionary().entries);
+      const csvText = exportActiveKoreanTagCsv(loadActiveKoreanTagDictionary().entries, 12000);
       await KoraOnDevice.openWebUiBrowser({
         url: normalizedUrl,
         title: pack.name,
