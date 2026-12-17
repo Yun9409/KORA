@@ -100,6 +100,7 @@ import {
   isExcludedImageModelPath,
   loadLoraMetadataMap,
   normalizeModelMatchKey,
+  resolveLoraVariantTag,
   resolveSdStudioSettings,
   stripModelFileExtension,
   syncSdModelsRegistry,
@@ -3986,10 +3987,28 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                       <p className="text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
                                         + {displayName}
                                       </p>
-                                      {vfMeta?.baseModel && (
-                                        <span className="inline-block px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[9.5px] font-semibold">
-                                          {vfMeta.baseModel}
-                                        </span>
+                                      {(vfMeta?.baseModel || resolveLoraVariantTag({ name: displayName, filePath: vf.path, fileName: vf.name }, vfMeta)) && (
+                                        <div className="flex items-center gap-1 flex-wrap">
+                                          {vfMeta?.baseModel && (
+                                            <span className="inline-block px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[9.5px] font-semibold">
+                                              {vfMeta.baseModel}
+                                            </span>
+                                          )}
+                                          {(() => {
+                                            const vt = resolveLoraVariantTag({ name: displayName, filePath: vf.path, fileName: vf.name }, vfMeta);
+                                            return vt ? (
+                                              <span
+                                                className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-mono font-bold uppercase ${
+                                                  vt === 'sft'
+                                                    ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300'
+                                                    : 'bg-sky-500/18 text-sky-700 dark:text-sky-300'
+                                                }`}
+                                              >
+                                                {vt}
+                                              </span>
+                                            ) : null;
+                                          })()}
+                                        </div>
                                       )}
                                     </div>
                                   </button>
@@ -4060,10 +4079,28 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                   <span className="block text-xs font-mono truncate text-slate-800 dark:text-slate-100">
                                     {displayName}
                                   </span>
-                                  {loraMeta?.baseModel && (
-                                    <span className="inline-block px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[9.5px] font-semibold">
-                                      {loraMeta.baseModel}
-                                    </span>
+                                  {(loraMeta?.baseModel || resolveLoraVariantTag(lora, loraMeta)) && (
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      {loraMeta?.baseModel && (
+                                        <span className="inline-block px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[9.5px] font-semibold">
+                                          {loraMeta.baseModel}
+                                        </span>
+                                      )}
+                                      {(() => {
+                                        const vt = resolveLoraVariantTag(lora, loraMeta);
+                                        return vt ? (
+                                          <span
+                                            className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-mono font-bold uppercase ${
+                                              vt === 'sft'
+                                                ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300'
+                                                : 'bg-sky-500/18 text-sky-700 dark:text-sky-300'
+                                            }`}
+                                          >
+                                            {vt}
+                                          </span>
+                                        ) : null;
+                                      })()}
+                                    </div>
                                   )}
                                 </div>
                                 <span

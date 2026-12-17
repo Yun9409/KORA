@@ -1146,6 +1146,28 @@ jobs:
               raise RuntimeError(f"Missing FastRPC driver load anchor in {htp_drv}")
           drv_repl = (
               drv_anchor + "\n"
+              "#ifdef __ANDROID__\n"
+              "    if (!handle) {\n"
+              "        typedef void * (*pfn_android_load_sphal_library)(const char *, int);\n"
+              '        void * vndk = dlopen("libvndksupport.so", RTLD_NOW | RTLD_LOCAL);\n'
+              "        if (!vndk) {\n"
+              '            vndk = dlopen("/system/lib64/libvndksupport.so", RTLD_NOW | RTLD_LOCAL);\n'
+              "        }\n"
+              "        pfn_android_load_sphal_library fn_sphal = vndk\n"
+              '            ? (pfn_android_load_sphal_library) dlsym(vndk, "android_load_sphal_library")\n'
+              "            : nullptr;\n"
+              "        if (fn_sphal) {\n"
+              '            for (const char * sphal_cand : { "libcdsprpc.so", "/vendor/lib64/libcdsprpc.so", "/system/vendor/lib64/libcdsprpc.so" }) {\n'
+              "                void * sh = fn_sphal(sphal_cand, RTLD_NOW | RTLD_LOCAL);\n"
+              "                if (sh) {\n"
+              "                    handle.reset(sh);\n"
+              '                    GGML_LOG_INFO("ggml-hex: loaded %s via sphal (libvndksupport.so)\\n", sphal_cand);\n'
+              "                    break;\n"
+              "                }\n"
+              "            }\n"
+              "        }\n"
+              "    }\n"
+              "#endif\n"
               "    if (!handle) {\n"
               '        for (const char * alt : { "/vendor/lib64/libcdsprpc.so", "/system/vendor/lib64/libcdsprpc.so", "/odm/lib64/libcdsprpc.so" }) {\n'
               "            handle.reset(dl_load_library(fs::path{ alt }));\n"
@@ -1154,7 +1176,7 @@ jobs:
               "    }"
           )
           htp_drv.write_text(drv_src.replace(drv_anchor, drv_repl, 1), encoding="utf-8")
-          print("Patched ggml-hexagon with distinct libggml-htp-sd-v*.so skeletons + FastRPC fallback")
+          print("Patched ggml-hexagon with distinct libggml-htp-sd-v*.so skeletons + Android sphal/FastRPC fallback")
 
           # 2) sd-server CLI options (--cors-origins, --api-key, --output-dir, --no-media-view) + auth/CORS + unbuffered stdio + crash signal logger
           rt_h = sd_root / "examples/server/runtime.h"

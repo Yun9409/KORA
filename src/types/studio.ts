@@ -164,12 +164,16 @@ export interface SdEmbeddingItem {
   path?: string;
 }
 
+export type SdModelVariantTag = 'base' | 'sft';
+
 export interface SdModelConfig {
   id: string;
   name: string;
   kind: SdModelKind;
   ditArch?: SdDitArch;
   checkpointArch?: SdCheckpointArch;
+  /** Optional explicit model variant distinction ('base' vs 'sft'). */
+  modelVariant?: SdModelVariantTag;
   tags: string[];
   runtimeTags: SdModelRuntimeTag[];
   downloaded?: boolean;
@@ -358,6 +362,7 @@ export interface LoraMetadataEntry {
   triggerWords: string[];
   recommendedStrength?: number;
   baseModel?: string;
+  modelVariant?: SdModelVariantTag;
   displayName?: string;
   notes?: string;
   sourceUrl?: string;

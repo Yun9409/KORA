@@ -46,6 +46,7 @@ import {
   loadVaultAssetDisplayNames,
   resolveSdModelDisplayName,
   resolveSdModelOriginalFileName,
+  resolveSdModelVariantTag,
   normalizeSdWeightType,
   pickSdFileWithVaultFallback,
   SD_CHECKPOINT_ARCH_OPTIONS,
@@ -292,7 +293,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
         if (!hasTag) return false;
       }
       if (q) {
-        const hay = `${resolveSdModelDisplayName(m, assetNameMap)} ${m.name} ${(m.tags || []).join(' ')} ${m.checkpointPath || ''} ${m.diffusionModelPath || ''}`.toLowerCase();
+        const hay = `${resolveSdModelDisplayName(m, assetNameMap)} ${m.name} ${resolveSdModelVariantTag(m) || ''} ${(m.tags || []).join(' ')} ${m.checkpointPath || ''} ${m.diffusionModelPath || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -846,7 +847,13 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                         {visibleTags.map((t) => (
                           <span
                             key={t}
-                            className="px-1.5 py-0.5 rounded-md bg-white/15 backdrop-blur-sm border border-white/15 text-[9.5px] font-mono text-white/95"
+                            className={`px-1.5 py-0.5 rounded-md backdrop-blur-sm border text-[9.5px] font-mono ${
+                              t === 'sft'
+                                ? 'bg-amber-500/35 border-amber-300/60 text-amber-100 font-bold uppercase'
+                                : t === 'base'
+                                  ? 'bg-sky-500/35 border-sky-300/60 text-sky-100 font-bold uppercase'
+                                  : 'bg-white/15 border-white/15 text-white/95'
+                            }`}
                           >
                             {t}
                           </span>

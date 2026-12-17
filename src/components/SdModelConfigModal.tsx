@@ -50,7 +50,9 @@ import {
   loadVaultAssetDisplayNames,
   setVaultAssetDisplayName,
   resolveLoraDisplayName,
+  resolveLoraVariantTag,
   resolveSdModelDisplayName,
+  resolveSdModelVariantTag,
   normalizeLoraTriggerWords,
   normalizeModelMatchKey,
   normalizeSdWeightType,
@@ -774,6 +776,20 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                   DiT · {draft.weightType && draft.weightType !== 'default' ? draft.weightType : 'q4_0'}
                 </span>
               )}
+              {(() => {
+                const headerVariant = resolveSdModelVariantTag(draft);
+                return headerVariant ? (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase shrink-0 border ${
+                      headerVariant === 'sft'
+                        ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                        : 'bg-sky-500/18 text-sky-700 dark:text-sky-300 border-sky-500/35'
+                    }`}
+                  >
+                    {headerVariant}
+                  </span>
+                ) : null;
+              })()}
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
               기본값이 아닌 활성 항목만 Lana 이미지 생성 파이프라인에 전달됩니다.
@@ -861,6 +877,43 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {draft.kind !== 'api' && (
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  모델 구분 태그 (base / sft)
+                </label>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: '', label: '자동/미지정' },
+                      { id: 'base', label: 'base' },
+                      { id: 'sft', label: 'sft' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = (draft.modelVariant || '') === opt.id;
+                    return (
+                      <button
+                        key={opt.id || 'auto'}
+                        type="button"
+                        onClick={() => patchDraft({ modelVariant: opt.id || undefined })}
+                        className={`h-8 rounded-xl text-[11px] font-mono font-semibold border transition-colors ${
+                          active
+                            ? opt.id === 'sft'
+                              ? 'bg-amber-500 border-amber-500 text-white'
+                              : opt.id === 'base'
+                                ? 'bg-sky-500 border-sky-500 text-white'
+                                : 'bg-slate-700 border-slate-700 text-white dark:bg-white/20 dark:border-white/30'
+                            : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {draft.kind === 'dit' && (
               <div>
@@ -1166,6 +1219,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     const dropPos = pinnedLoraDrag.getDropIndicatorPosition(idx);
                     const pinnedMeta = getLoraMetadata(l, loraMetaMap);
                     const pinnedDisplayName = resolveLoraDisplayName(l, loraMetaMap, assetNameMap);
+                    const pinnedVariant = resolveLoraVariantTag(l, pinnedMeta);
                     const pinnedTriggers = pinnedMeta?.triggerWords || [];
                     const isEditingPinnedMeta = editingPinnedLoraId === l.id;
                     return (
@@ -1221,15 +1275,28 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                               <span className="block text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
                                 {pinnedDisplayName}
                               </span>
-                              <span
-                                className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
-                                  pinnedMeta?.baseModel
-                                    ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
-                                    : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
-                                }`}
-                              >
-                                {pinnedMeta?.baseModel || '베이스 모델 미지정'}
-                              </span>
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span
+                                  className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
+                                    pinnedMeta?.baseModel
+                                      ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
+                                      : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {pinnedMeta?.baseModel || '베이스 모델 미지정'}
+                                </span>
+                                {pinnedVariant && (
+                                  <span
+                                    className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-mono font-bold uppercase ${
+                                      pinnedVariant === 'sft'
+                                        ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300'
+                                        : 'bg-sky-500/18 text-sky-700 dark:text-sky-300'
+                                    }`}
+                                  >
+                                    {pinnedVariant}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                             <button
                               type="button"
@@ -1398,6 +1465,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                                             normalizeLoraTriggerWords(editPinnedTriggers),
                                           recommendedStrength: validStr,
                                           baseModel: editPinnedBaseModel.trim(),
+                                          modelVariant: pinnedMeta?.modelVariant,
                                           displayName: pinnedMeta?.displayName,
                                           notes: pinnedMeta?.notes,
                                           sourceUrl: pinnedMeta?.sourceUrl,
@@ -1471,8 +1539,10 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                               if (!q) return true;
                               const ref = { name: stripModelFileExtension(vf.name), filePath: vf.path, fileName: vf.name };
                               const dn = resolveLoraDisplayName(ref, loraMetaMap, assetNameMap);
-                              const bm = getLoraMetadata(ref, loraMetaMap)?.baseModel || '';
-                              return `${dn} ${vf.name} ${vf.path} ${bm}`.toLowerCase().includes(q);
+                              const refMeta = getLoraMetadata(ref, loraMetaMap);
+                              const bm = refMeta?.baseModel || '';
+                              const vt = resolveLoraVariantTag(ref, refMeta) || '';
+                              return `${dn} ${vf.name} ${vf.path} ${bm} ${vt}`.toLowerCase().includes(q);
                             }).map((vf) => {
                               const fallbackName = stripModelFileExtension(vf.name);
                               const vfMeta = getLoraMetadata(
@@ -1483,6 +1553,10 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                                 { name: fallbackName, filePath: vf.path, fileName: vf.name },
                                 loraMetaMap,
                                 assetNameMap
+                              );
+                              const vfVariant = resolveLoraVariantTag(
+                                { name: fallbackName, filePath: vf.path, fileName: vf.name },
+                                vfMeta
                               );
                               const already = (draft.pinnedLoras || []).some(
                                 (item) =>
@@ -1510,15 +1584,28 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                                     {normalizeModelMatchKey(vfDisplay) !== normalizeModelMatchKey(vf.name) && (
                                       <p className="text-[9.5px] font-mono text-slate-400 truncate">{vf.name}</p>
                                     )}
-                                    <span
-                                      className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
-                                        vfMeta?.baseModel
-                                          ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
-                                          : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
-                                      }`}
-                                    >
-                                      {vfMeta?.baseModel || '베이스 모델 미지정'}
-                                    </span>
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      <span
+                                        className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
+                                          vfMeta?.baseModel
+                                            ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
+                                            : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
+                                        }`}
+                                      >
+                                        {vfMeta?.baseModel || '베이스 모델 미지정'}
+                                      </span>
+                                      {vfVariant && (
+                                        <span
+                                          className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-mono font-bold uppercase ${
+                                            vfVariant === 'sft'
+                                              ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300'
+                                              : 'bg-sky-500/18 text-sky-700 dark:text-sky-300'
+                                          }`}
+                                        >
+                                          {vfVariant}
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
                                   <span className="text-[10.5px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] shrink-0">
                                     {already ? '추가됨' : '+ 추가'}

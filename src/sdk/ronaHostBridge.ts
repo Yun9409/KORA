@@ -75,13 +75,18 @@ import {
   buildSettingsPatchForSdModelSwitch,
   createSdModelConfig,
   extractSdModelWorkStateFromSettings,
+  getLoraMetadata,
   getSelectedSdModelConfig,
   getVaultAssetDisplayName,
+  inferModelVariantTag,
   loadLoraMetadataMap,
   loadVaultAssetDisplayNames,
+  normalizeModelVariantTag,
   resolveLoraDisplayName,
+  resolveLoraVariantTag,
   resolveSdModelDisplayName,
   resolveSdModelOriginalFileName,
+  resolveSdModelVariantTag,
   resolveSdStudioSettings,
   saveLoraMetadata,
   setVaultAssetDisplayName,
@@ -331,10 +336,12 @@ function repairMojibakeString(text: string, sourceCharset: string): {
 
 function toSdModelSummary(m: SdModelConfig, assetNameMap?: Record<string, string>): RonaSdModelSummary {
   const originalFileName = resolveSdModelOriginalFileName(m);
+  const modelVariant = resolveSdModelVariantTag(m);
   return {
     id: m.id,
     name: resolveSdModelDisplayName(m, assetNameMap),
     ...(originalFileName ? { originalFileName } : {}),
+    ...(modelVariant ? { modelVariant } : {}),
     kind: m.kind,
     downloaded: Boolean(m.downloaded || m.checkpointPath || m.diffusionModelPath),
     checkpointPath: m.checkpointPath,
@@ -356,7 +363,14 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
   const selected = getSelectedSdModelConfig(settings);
   const assetNameMap = loadVaultAssetDisplayNames();
   const rawLoraMap = loadLoraMetadataMap();
-  let vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string; displayName?: string }> = [];
+  let vaultFiles: Array<{
+    path: string;
+    name: string;
+    sizeBytes: number;
+    category: string;
+    displayName?: string;
+    modelVariant?: 'base' | 'sft';
+  }> = [];
   let hasHexagon: boolean | undefined;
   let detectedHtpDevices: string[] | undefined;
   if (isNativeAndroidApp()) {
@@ -365,20 +379,25 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
       KoraOnDevice.getSdServerStatus().catch(() => null),
     ]);
     if (res?.files) {
-      vaultFiles = res.files.map((f) => ({
-        path: f.path,
-        name: f.name,
-        sizeBytes: f.sizeBytes,
-        category: f.category,
-        displayName:
+      vaultFiles = res.files.map((f) => {
+        const ref = { filePath: f.path, fileName: f.name, name: stripModelFileExtension(f.name) };
+        const matchedLoraMeta = f.category === 'loras' ? getLoraMetadata(ref, rawLoraMap) : null;
+        const modelVariant =
           f.category === 'loras'
-            ? resolveLoraDisplayName(
-                { filePath: f.path, fileName: f.name, name: stripModelFileExtension(f.name) },
-                rawLoraMap,
-                assetNameMap
-              )
-            : getVaultAssetDisplayName(f.path, stripModelFileExtension(f.name), assetNameMap),
-      }));
+            ? resolveLoraVariantTag(ref, matchedLoraMeta)
+            : inferModelVariantTag({ filePath: f.path, fileName: f.name });
+        return {
+          path: f.path,
+          name: f.name,
+          sizeBytes: f.sizeBytes,
+          category: f.category,
+          displayName:
+            f.category === 'loras'
+              ? resolveLoraDisplayName(ref, rawLoraMap, assetNameMap)
+              : getVaultAssetDisplayName(f.path, stripModelFileExtension(f.name), assetNameMap),
+          ...(modelVariant ? { modelVariant } : {}),
+        };
+      });
     }
     if (sdSt) {
       if (typeof sdSt.hasHexagon === 'boolean') hasHexagon = sdSt.hasHexagon;
@@ -391,6 +410,7 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
       triggerWords?: string[];
       preferredWeight?: number;
       baseModel?: string;
+      modelVariant?: 'base' | 'sft';
       displayName?: string;
       notes?: string;
       sourceUrl?: string;
@@ -402,6 +422,7 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
       triggerWords: v.triggerWords,
       preferredWeight: v.recommendedStrength,
       baseModel: v.baseModel,
+      ...(v.modelVariant ? { modelVariant: v.modelVariant } : {}),
       ...(v.displayName ? { displayName: v.displayName } : {}),
       ...(v.notes ? { notes: v.notes } : {}),
       ...(v.sourceUrl ? { sourceUrl: v.sourceUrl } : {}),
@@ -1569,6 +1590,9 @@ export function createRonaHostBridge(
             ...(typeof raw.weightType === 'string' ? { weightType: raw.weightType } : {}),
             ...(typeof raw.backend === 'string' ? { backend: raw.backend } : {}),
             ...(typeof raw.vramBudgetMb === 'number' ? { vramBudgetMb: Math.round(raw.vramBudgetMb) } : {}),
+            ...('modelVariant' in raw
+              ? { modelVariant: normalizeModelVariantTag(raw.modelVariant as string) }
+              : {}),
           };
           const nextModels = existing
             ? studio.models.map((m) => (m.id === id ? mergedModel : m))
@@ -1647,6 +1671,9 @@ export function createRonaHostBridge(
                 recommendedStrength:
                   typeof meta.preferredWeight === 'number' ? meta.preferredWeight : undefined,
                 baseModel: typeof meta.baseModel === 'string' ? meta.baseModel : undefined,
+                ...('modelVariant' in meta
+                  ? { modelVariant: normalizeModelVariantTag(meta.modelVariant as string) }
+                  : {}),
                 ...(typeof meta.displayName === 'string' ? { displayName: meta.displayName } : {}),
                 ...(typeof meta.notes === 'string' ? { notes: meta.notes } : {}),
                 ...(typeof meta.sourceUrl === 'string' ? { sourceUrl: meta.sourceUrl } : {}),

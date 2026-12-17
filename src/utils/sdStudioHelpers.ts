@@ -10,6 +10,7 @@ import type {
   SdModelConfig,
   SdModelKind,
   SdModelRuntimeTag,
+  SdModelVariantTag,
   SdModelWorkState,
   SdSharedStoragePaths,
   SdStudioSettings,
@@ -1435,6 +1436,8 @@ const AUTO_MANAGED_TAG_KEYS = new Set<string>([
   'safetensors',
   'safetensor',
   'ckpt',
+  'base',
+  'sft',
 ]);
 
 function resolveSdModelFamilyDisplayTag(model: Partial<SdModelConfig>): string {
@@ -1509,6 +1512,7 @@ export function classifyAndTagSdModel(
       : 'default';
 
   const familyTag = resolveSdModelFamilyDisplayTag({ ...model, kind });
+  const variantTag = isApi ? '' : resolveSdModelVariantTag(model) || '';
   const kindTag = kind === 'dit' ? 'DiT' : kind === 'api' ? 'API' : 'Checkpoint';
   const storageTag = isApi ? 'Cloud' : 'downloaded';
   const accel = isApi
@@ -1534,6 +1538,7 @@ export function classifyAndTagSdModel(
 
   const autoTags = [
     familyTag,
+    variantTag,
     kindTag,
     storageTag,
     accel?.displayTag || '',
@@ -2574,6 +2579,7 @@ export function getLoraMetadata(
           typeof hit.baseModel === 'string' && hit.baseModel.trim()
             ? hit.baseModel.trim()
             : undefined,
+        modelVariant: normalizeModelVariantTag(hit.modelVariant),
         displayName:
           typeof hit.displayName === 'string' && hit.displayName.trim()
             ? hit.displayName.trim()
@@ -2631,6 +2637,14 @@ export function saveLoraMetadata(
       : existing?.baseModel || incomingBaseModel || undefined
     : existing?.baseModel;
 
+  const hasModelVariantPatch = 'modelVariant' in patch;
+  const incomingModelVariant = normalizeModelVariantTag(patch.modelVariant);
+  const modelVariant = hasModelVariantPatch
+    ? overwrite
+      ? incomingModelVariant
+      : existing?.modelVariant || incomingModelVariant
+    : existing?.modelVariant;
+
   const hasDisplayNamePatch = 'displayName' in patch;
   const incomingDisplayName =
     typeof patch.displayName === 'string' ? patch.displayName.trim() : undefined;
@@ -2644,6 +2658,7 @@ export function saveLoraMetadata(
     triggerWords,
     ...(recommendedStrength !== undefined ? { recommendedStrength } : {}),
     ...(baseModel ? { baseModel } : {}),
+    ...(modelVariant ? { modelVariant } : {}),
     ...(displayName ? { displayName } : {}),
     ...(notes ? { notes } : {}),
     ...(sourceUrl ? { sourceUrl } : {}),
@@ -3049,4 +3064,85 @@ export function resolveLoraDisplayName(
     stripModelFileExtension(ref.filePath || ref.fileName || '') ||
     'LoRA'
   );
+}
+
+export function normalizeModelVariantTag(raw?: string | null): SdModelVariantTag | undefined {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'base' || clean === 'sft') return clean;
+  return undefined;
+}
+
+/**
+ * Resolve 'base' vs 'sft' conservatively:
+ * 1) Explicit manual value always wins.
+ * 2) Exact standalone tag in `tags` (unless both appear).
+ * 3) Standalone token match after stripping file extensions (e.g. `.sft`) & `base_model:` prefix.
+ *    If both `base` and `sft` match or neither matches, returns undefined (never mislabels).
+ */
+export function inferModelVariantTag(hints: {
+  explicitVariant?: string | null;
+  baseModel?: string;
+  name?: string;
+  filePath?: string;
+  fileName?: string;
+  tags?: string[];
+  metadataText?: string;
+}): SdModelVariantTag | undefined {
+  const explicit = normalizeModelVariantTag(hints.explicitVariant);
+  if (explicit) return explicit;
+
+  if (Array.isArray(hints.tags) && hints.tags.length > 0) {
+    const tagSet = new Set(hints.tags.map((t) => String(t || '').trim().toLowerCase()));
+    const tagHasBase = tagSet.has('base');
+    const tagHasSft = tagSet.has('sft');
+    if (tagHasBase !== tagHasSft) return tagHasSft ? 'sft' : 'base';
+  }
+
+  const stripExt = (raw?: string): string => {
+    const base = String(raw || '').trim().split(/[\\/]/).pop() || '';
+    return base.replace(/\.(safetensors|sft|gguf|ckpt|pt|pth|bin|mnn|json|onnx)$/i, '');
+  };
+
+  const parts = [
+    stripExt(hints.filePath),
+    stripExt(hints.fileName),
+    String(hints.name || '').replace(/\.(safetensors|sft|gguf|ckpt|pt|pth|bin)$/i, ''),
+    String(hints.baseModel || '').replace(/\bbase_model\s*:/gi, ' '),
+    String(hints.metadataText || '').replace(/\bbase_model\s*:/gi, ' '),
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  if (!parts.trim()) return undefined;
+  const hasSft = /(?:^|[\s._\-/(\[])sft(?:$|[\s._\-/)\]]|v?\d)/i.test(parts);
+  const hasBase = /(?:^|[\s._\-/(\[])base(?:$|[\s._\-/)\]]|v?\d)/i.test(parts);
+  if (hasSft && hasBase) return undefined;
+  if (hasSft) return 'sft';
+  if (hasBase) return 'base';
+  return undefined;
+}
+
+export function resolveSdModelVariantTag(
+  model?: Pick<SdModelConfig, 'modelVariant' | 'name' | 'checkpointPath' | 'diffusionModelPath' | 'tags' | 'kind'> | null
+): SdModelVariantTag | undefined {
+  if (!model || model.kind === 'api') return undefined;
+  return inferModelVariantTag({
+    explicitVariant: model.modelVariant,
+    name: model.name,
+    filePath: model.diffusionModelPath || model.checkpointPath,
+    tags: model.tags,
+  });
+}
+
+export function resolveLoraVariantTag(
+  ref: { id?: string; name?: string; filePath?: string; fileName?: string },
+  loraMeta?: Pick<LoraMetadataEntry, 'modelVariant' | 'baseModel'> | null
+): SdModelVariantTag | undefined {
+  return inferModelVariantTag({
+    explicitVariant: loraMeta?.modelVariant,
+    baseModel: loraMeta?.baseModel,
+    name: ref.name,
+    filePath: ref.filePath,
+    fileName: ref.fileName,
+  });
 }

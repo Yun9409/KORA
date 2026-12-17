@@ -45,6 +45,7 @@ import type {
   LocalModel,
   LoraMetadataEntry,
   SdModelConfig,
+  SdModelVariantTag,
   SdStudioSettings,
   SdTriState,
 } from '../types/studio';
@@ -99,6 +100,7 @@ import {
   stripModelFileExtension,
   loadVaultAssetDisplayNames,
   resolveLoraDisplayName,
+  resolveLoraVariantTag,
   resolveSdModelDisplayName,
   syncSdModelsRegistry,
   togglePromptTrigger,
@@ -717,6 +719,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [editLoraTriggersText, setEditLoraTriggersText] = useState('');
   const [editLoraRecStrength, setEditLoraRecStrength] = useState('');
   const [editLoraBaseModel, setEditLoraBaseModel] = useState('');
+  const [editLoraVariant, setEditLoraVariant] = useState<'' | SdModelVariantTag>('');
   const [editLoraNotes, setEditLoraNotes] = useState('');
   const [advancedSearch, setAdvancedSearch] = useState('');
   const [galleryPickerTarget, setGalleryPickerTarget] = useState<
@@ -1368,14 +1371,18 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       getSdModelDisplayBadges(selectedModel, {
                         activeSdBackend: nativeSdState?.activeBackend,
                       })
-                        .slice(0, 3)
+                        .slice(0, 4)
                         .map((t, idx) => (
                           <span
                             key={t}
                             className={`px-1.5 py-0.2 rounded-md text-[9.5px] font-mono truncate ${
-                              idx === 0
-                                ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
-                                : 'bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300'
+                              t === 'sft'
+                                ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300 font-bold uppercase'
+                                : t === 'base'
+                                  ? 'bg-sky-500/18 text-sky-700 dark:text-sky-300 font-bold uppercase'
+                                  : idx === 0
+                                    ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
+                                    : 'bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300'
                             }`}
                           >
                             {t}
@@ -2043,7 +2050,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             loraMetaMap,
                             assetNameMap
                           );
-                          return `${dn} ${f.name} ${f.path} ${m?.baseModel || ''}`.toLowerCase().includes(q);
+                          const vt = resolveLoraVariantTag(
+                            { name: stripModelFileExtension(f.name), filePath: f.path, fileName: f.name },
+                            m
+                          );
+                          return `${dn} ${f.name} ${f.path} ${m?.baseModel || ''} ${vt || ''}`.toLowerCase().includes(q);
                         }).map((f) => {
                           const fallbackName = stripModelFileExtension(f.name);
                           const fMeta = getLoraMetadata(
@@ -2054,6 +2065,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             { name: fallbackName, filePath: f.path, fileName: f.name },
                             loraMetaMap,
                             assetNameMap
+                          );
+                          const fVariant = resolveLoraVariantTag(
+                            { name: fallbackName, filePath: f.path, fileName: f.name },
+                            fMeta
                           );
                           const alreadyAdded = (settings.activeLoras || []).some(
                             (l) =>
@@ -2097,6 +2112,17 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                   >
                                     {fMeta?.baseModel || '베이스 모델 미지정'}
                                   </span>
+                                  {fVariant && (
+                                    <span
+                                      className={`px-1.5 py-0.2 rounded text-[9.5px] font-mono font-bold uppercase ${
+                                        fVariant === 'sft'
+                                          ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300'
+                                          : 'bg-sky-500/18 text-sky-700 dark:text-sky-300'
+                                      }`}
+                                    >
+                                      {fVariant}
+                                    </span>
+                                  )}
                                   {typeof fMeta?.recommendedStrength === 'number' && (
                                     <span className="text-[9.5px] font-mono text-amber-600 dark:text-amber-300">
                                       추천 {fMeta.recommendedStrength}
@@ -2218,6 +2244,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       const dropPos = studioLoraDrag.getDropIndicatorPosition(idx);
                       const loraMeta = getLoraMetadata(lora, loraMetaMap);
                       const displayName = resolveLoraDisplayName(lora, loraMetaMap, assetNameMap);
+                      const loraVariant = resolveLoraVariantTag(lora, loraMeta);
                       const triggers = loraMeta?.triggerWords || [];
                       const isEditingMeta = editingLoraMetaId === lora.id;
                       const effectiveWeight =
@@ -2299,15 +2326,28 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                       {lora.filePath.split(/[\\/]/).pop()}
                                     </span>
                                   )}
-                                <span
-                                  className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
-                                    loraMeta?.baseModel
-                                      ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
-                                      : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
-                                  }`}
-                                >
-                                  {loraMeta?.baseModel || '베이스 모델 미지정'}
-                                </span>
+                                <div className="flex items-center gap-1 flex-wrap">
+                                  <span
+                                    className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
+                                      loraMeta?.baseModel
+                                        ? 'bg-violet-500/18 text-violet-700 dark:text-violet-300'
+                                        : 'bg-slate-500/12 text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {loraMeta?.baseModel || '베이스 모델 미지정'}
+                                  </span>
+                                  {loraVariant && (
+                                    <span
+                                      className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-mono font-bold uppercase ${
+                                        loraVariant === 'sft'
+                                          ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300'
+                                          : 'bg-sky-500/18 text-sky-700 dark:text-sky-300'
+                                      }`}
+                                    >
+                                      {loraVariant}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                               <button
                                 type="button"
@@ -2485,6 +2525,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                           : ''
                                       );
                                       setEditLoraBaseModel(loraMeta?.baseModel || '');
+                                      setEditLoraVariant(loraMeta?.modelVariant || '');
                                       setEditLoraNotes(loraMeta?.notes || '');
                                     }}
                                     className="kora-btn-glass h-6 px-2 rounded-lg text-[10px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1"
@@ -2595,6 +2636,32 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                           placeholder="예: Illustrious, NoobAI, Pony, SDXL 1.0"
                                           className="kora-input w-full h-8 px-2 rounded-lg text-[11px] font-mono text-slate-900 dark:text-white"
                                         />
+                                        <div className="grid grid-cols-3 gap-1 mt-1">
+                                          {(
+                                            [
+                                              { id: '', label: '자동' },
+                                              { id: 'base', label: 'base' },
+                                              { id: 'sft', label: 'sft' },
+                                            ] as const
+                                          ).map((opt) => (
+                                            <button
+                                              key={opt.id || 'auto'}
+                                              type="button"
+                                              onClick={() => setEditLoraVariant(opt.id)}
+                                              className={`h-6 rounded-md text-[10px] font-mono font-semibold border transition-colors ${
+                                                editLoraVariant === opt.id
+                                                  ? opt.id === 'sft'
+                                                    ? 'bg-amber-500 border-amber-500 text-white'
+                                                    : opt.id === 'base'
+                                                      ? 'bg-sky-500 border-sky-500 text-white'
+                                                      : 'bg-slate-700 border-slate-700 text-white dark:bg-white/20 dark:border-white/30'
+                                                  : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                                              }`}
+                                            >
+                                              {opt.label}
+                                            </button>
+                                          ))}
+                                        </div>
                                       </div>
                                       <div>
                                         <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
@@ -2633,6 +2700,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                                 normalizeLoraTriggerWords(editLoraTriggersText),
                                               recommendedStrength: validStrength,
                                               baseModel: editLoraBaseModel.trim(),
+                                              modelVariant: editLoraVariant || undefined,
                                               displayName: loraMeta?.displayName,
                                               notes: editLoraNotes.trim() || undefined,
                                               sourceUrl: loraMeta?.sourceUrl,

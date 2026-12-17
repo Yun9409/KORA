@@ -23,6 +23,7 @@ import type {
   LocalModel,
   LoraMetadataEntry,
   SdModelConfig,
+  SdModelVariantTag,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { formatHubBytesLabel } from '../utils/modelHubAndComfy';
@@ -57,7 +58,9 @@ import {
   isExcludedImageModelPath,
   loadLoraMetadataMap,
   loadVaultAssetDisplayNames,
+  resolveLoraVariantTag,
   resolveSdModelDisplayName,
+  resolveSdModelVariantTag,
   normalizeModelMatchKey,
   pickSdFilesWithVaultFallback,
   pickSdFileWithVaultFallback,
@@ -100,6 +103,7 @@ interface UnifiedManageItem {
   isolation: 'rona_vault' | 'kora_vault' | 'external' | 'api';
   subtitle: string;
   baseModel?: string;
+  modelVariant?: SdModelVariantTag;
   isRunning?: boolean;
   isActive?: boolean;
   localModel?: LocalModel;
@@ -178,6 +182,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
   const [renameTarget, setRenameTarget] = useState<UnifiedManageItem | null>(null);
   const [renameNameInput, setRenameNameInput] = useState('');
   const [renameBaseModelInput, setRenameBaseModelInput] = useState('');
+  const [renameVariantInput, setRenameVariantInput] = useState<'' | SdModelVariantTag>('');
 
   const [deleteTarget, setDeleteTarget] = useState<UnifiedManageItem | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -377,6 +382,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
             : `${sm.kind === 'dit' ? 'DiT' : 'Checkpoint'}${
                 sm.weightType && sm.weightType !== 'default' ? ` · ${sm.weightType}` : ''
               }`,
+        modelVariant: resolveSdModelVariantTag(sm),
         isRunning,
         isActive,
         sdModel: sm,
@@ -421,6 +427,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
             ? `트리거 ${meta.triggerWords.length}개`
             : 'LoRA',
         baseModel: meta?.baseModel,
+        modelVariant: resolveLoraVariantTag({ name: fallbackDisplay, filePath: cleanPath, fileName }, meta),
         isActive: isActiveInLana,
         loraRef: {
           name: displayName,
@@ -569,7 +576,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
     return unifiedItems.filter((item) => {
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       if (!q) return true;
-      return `${item.displayName} ${item.fileName} ${item.baseModel || ''} ${item.subtitle}`
+      return `${item.displayName} ${item.fileName} ${item.baseModel || ''} ${item.modelVariant || ''} ${item.subtitle}`
         .toLowerCase()
         .includes(q);
     });
@@ -1051,6 +1058,15 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
     setRenameTarget(item);
     setRenameNameInput(item.displayName);
     setRenameBaseModelInput(item.baseModel || '');
+    const explicitVariant =
+      item.sdModel?.modelVariant ||
+      (item.category === 'lora'
+        ? getLoraMetadata(
+            { name: item.displayName, filePath: item.filePath, fileName: item.fileName },
+            loraMetaMap
+          )?.modelVariant
+        : undefined);
+    setRenameVariantInput(explicitVariant || '');
   };
 
   const handleConfirmRename = () => {
@@ -1078,7 +1094,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
       const nextModels = curStudio.models.map((m) => {
         const mPath = (m.diffusionModelPath || m.checkpointPath || '').trim().toLowerCase();
         return m.id === renameTarget.sdModel!.id || (renamedPath && m.kind !== 'api' && mPath === renamedPath)
-          ? { ...m, name: trimmedName }
+          ? { ...m, name: trimmedName, modelVariant: renameVariantInput || undefined }
           : m;
       });
       onUpdateSettings({
@@ -1113,6 +1129,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
           triggerWords: existingMeta?.triggerWords || [],
           recommendedStrength: existingMeta?.recommendedStrength,
           baseModel: cleanBase,
+          modelVariant: renameVariantInput || undefined,
           displayName: trimmedName,
           notes: existingMeta?.notes,
           sourceUrl: existingMeta?.sourceUrl,
@@ -1597,6 +1614,17 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
                             기본 모델
                           </span>
                         )}
+                        {item.category === 'image' && item.modelVariant && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase shrink-0 border ${
+                              item.modelVariant === 'sft'
+                                ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                                : 'bg-sky-500/18 text-sky-700 dark:text-sky-300 border-sky-500/35'
+                            }`}
+                          >
+                            {item.modelVariant}
+                          </span>
+                        )}
                         {item.isRunning && (
                           <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/18 text-emerald-600 dark:text-emerald-300 shrink-0">
                             실행 중
@@ -1616,6 +1644,17 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
                           >
                             {item.baseModel || '베이스 모델 미지정'}
                           </span>
+                          {item.modelVariant && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase border ${
+                                item.modelVariant === 'sft'
+                                  ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                                  : 'bg-sky-500/18 text-sky-700 dark:text-sky-300 border-sky-500/35'
+                              }`}
+                            >
+                              {item.modelVariant}
+                            </span>
+                          )}
                           {item.isActive && (
                             <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-pink-500/15 text-pink-600 dark:text-pink-300">
                               라나 목록 연결됨
@@ -1899,6 +1938,40 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
                   className="kora-input w-full h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none"
                 />
               </div>
+
+              {(renameTarget.category === 'lora' || (renameTarget.category === 'image' && renameTarget.sdModel?.kind !== 'api')) && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    모델 구분 태그 (base / sft)
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: '', label: '자동/미지정' },
+                        { id: 'base', label: 'base' },
+                        { id: 'sft', label: 'sft' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id || 'auto'}
+                        type="button"
+                        onClick={() => setRenameVariantInput(opt.id)}
+                        className={`h-8 rounded-xl text-[11px] font-mono font-semibold border transition-colors ${
+                          renameVariantInput === opt.id
+                            ? opt.id === 'sft'
+                              ? 'bg-amber-500 border-amber-500 text-white'
+                              : opt.id === 'base'
+                                ? 'bg-sky-500 border-sky-500 text-white'
+                                : 'bg-slate-700 border-slate-700 text-white dark:bg-white/20 dark:border-white/30'
+                            : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {renameTarget.category === 'lora' && (
                 <div className="space-y-1.5">

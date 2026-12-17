@@ -295,6 +295,7 @@ export interface RonaSdModelSummary {
   vramBudgetMb?: number;
   tags?: string[];
   originalFileName?: string;
+  modelVariant?: 'base' | 'sft';
 }
 
 export interface RonaSdStudioSnapshot {
@@ -317,8 +318,8 @@ export interface RonaSdStudioSnapshot {
   denoisingStrength: number;
   activeLoras: RonaLoraInput[];
   models: RonaSdModelSummary[];
-  vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string; displayName?: string }>;
-  loraMetadata: Record<string, { triggerWords?: string[]; preferredWeight?: number; baseModel?: string; displayName?: string; notes?: string; sourceUrl?: string; updatedAt?: string }>;
+  vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string; displayName?: string; modelVariant?: 'base' | 'sft' }>;
+  loraMetadata: Record<string, { triggerWords?: string[]; preferredWeight?: number; baseModel?: string; modelVariant?: 'base' | 'sft'; displayName?: string; notes?: string; sourceUrl?: string; updatedAt?: string }>;
   backendAccelerator?: string;
   hexagonDevices?: string;
   detectedHtpDevices?: string[];
@@ -727,8 +728,8 @@ export interface RonaSdk {
     listSdVault: () => Promise<{
       models: RonaSdModelSummary[];
       selectedModelId: string;
-      vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string; displayName?: string }>;
-      loraMetadata: Record<string, { triggerWords?: string[]; preferredWeight?: number; baseModel?: string; displayName?: string; notes?: string; sourceUrl?: string; updatedAt?: string }>;
+      vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string; displayName?: string; modelVariant?: 'base' | 'sft' }>;
+      loraMetadata: Record<string, { triggerWords?: string[]; preferredWeight?: number; baseModel?: string; modelVariant?: 'base' | 'sft'; displayName?: string; notes?: string; sourceUrl?: string; updatedAt?: string }>;
     }>;
     pickSdFile: (opts?: {
       category?: 'checkpoints' | 'loras' | 'vae' | 'encoders';
@@ -755,7 +756,7 @@ export interface RonaSdk {
     }) => Promise<RonaSdStudioSnapshot | null>;
     saveLoraMeta: (
       key: string,
-      meta: { triggerWords?: string[]; preferredWeight?: number; baseModel?: string; displayName?: string; notes?: string; sourceUrl?: string }
+      meta: { triggerWords?: string[]; preferredWeight?: number; baseModel?: string; modelVariant?: 'base' | 'sft'; displayName?: string; notes?: string; sourceUrl?: string }
     ) => Promise<void>;
     convertSdModel: (opts: {
       modelPath: string;
