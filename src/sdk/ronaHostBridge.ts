@@ -344,8 +344,13 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
   const studio = resolveSdStudioSettings(settings.sdStudio);
   const selected = getSelectedSdModelConfig(settings);
   let vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string }> = [];
+  let hasHexagon: boolean | undefined;
+  let detectedHtpDevices: string[] | undefined;
   if (isNativeAndroidApp()) {
-    const res = await KoraOnDevice.listSdVaultFiles().catch(() => null);
+    const [res, sdSt] = await Promise.all([
+      KoraOnDevice.listSdVaultFiles().catch(() => null),
+      KoraOnDevice.getSdServerStatus().catch(() => null),
+    ]);
     if (res?.files) {
       vaultFiles = res.files.map((f) => ({
         path: f.path,
@@ -353,6 +358,10 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
         sizeBytes: f.sizeBytes,
         category: f.category,
       }));
+    }
+    if (sdSt) {
+      if (typeof sdSt.hasHexagon === 'boolean') hasHexagon = sdSt.hasHexagon;
+      if (Array.isArray(sdSt.detectedHtpDevices)) detectedHtpDevices = sdSt.detectedHtpDevices;
     }
   }
   const rawLoraMap = loadLoraMetadataMap();
@@ -391,6 +400,9 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
     vaultFiles,
     loraMetadata,
     backendAccelerator: selected?.backend || 'auto',
+    hexagonDevices: selected?.devices || '',
+    detectedHtpDevices,
+    hasHexagon,
     vramBudgetMb: selected?.vramBudgetMb,
     vaeTiling: studio.vaeTiling?.enabled || selected?.vaeTilingDefault || 'default',
     flashAttn: selected?.flashAttn || 'default',
@@ -763,6 +775,7 @@ export function createRonaHostBridge(
           if (
             activeModelId &&
             (typeof params.backendAccelerator === 'string' ||
+              typeof params.hexagonDevices === 'string' ||
               typeof params.vramBudgetMb === 'number' ||
               typeof params.flashAttn === 'string' ||
               typeof params.offloadParamsToCpu === 'string' ||
@@ -778,6 +791,7 @@ export function createRonaHostBridge(
                 : {
                     ...m,
                     ...(typeof params.backendAccelerator === 'string' ? { backend: params.backendAccelerator } : {}),
+                    ...(typeof params.hexagonDevices === 'string' ? { devices: params.hexagonDevices } : {}),
                     ...(typeof params.vramBudgetMb === 'number' ? { vramBudgetMb: Math.round(params.vramBudgetMb) } : {}),
                     flashAttn: asTri(params.flashAttn, m.flashAttn),
                     offloadParamsToCpu: asTri(params.offloadParamsToCpu, m.offloadParamsToCpu),

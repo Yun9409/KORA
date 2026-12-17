@@ -93,6 +93,9 @@ export interface OnDeviceEngineStatus {
   aiCoreModelName?: string;
   aiCoreTokenLimit?: number;
   localApiToken?: string;
+  sdHasHexagon?: boolean;
+  sdDetectedHtpDevices?: string[];
+  sdHexagonArch?: number;
   hasSdBinary?: boolean;
   sdBinaryPath?: string;
   hasSdCliBinary?: boolean;
@@ -514,6 +517,7 @@ export interface StartSdServerParams {
   tensorTypeRules?: string;
   loraApplyMode?: string;
   backend?: string;
+  hexagonDevices?: string;
   vramBudgetMb?: number;
   autoFit?: string;
   modelDir?: string;
@@ -578,6 +582,9 @@ export interface SdServerRuntimeStatus {
   lastLog: string;
   recentLogs?: string;
   logTail: string;
+  hasHexagon?: boolean;
+  detectedHtpDevices?: string[];
+  hexagonArch?: number;
 }
 
 export interface ConvertSdModelParams {

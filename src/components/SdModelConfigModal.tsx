@@ -1655,10 +1655,12 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                       const active = (draft.backend || 'default') === b;
                       const backendLabel =
                         b === 'default'
-                          ? '자동 (Adreno OpenCL 우선)'
-                          : b === 'opencl'
-                            ? 'opencl (Adreno 권장)'
-                            : b;
+                          ? '자동 (Hexagon NPU / OpenCL)'
+                          : b === 'hexagon'
+                            ? 'hexagon (NPU 우선)'
+                            : b === 'opencl'
+                              ? 'opencl (Adreno 권장)'
+                              : b;
                       return (
                         <button
                           key={b}

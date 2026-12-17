@@ -260,6 +260,9 @@ export interface RonaSdStudioSnapshot {
   vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string }>;
   loraMetadata: Record<string, { triggerWords?: string[]; preferredWeight?: number; baseModel?: string }>;
   backendAccelerator?: string;
+  hexagonDevices?: string;
+  detectedHtpDevices?: string[];
+  hasHexagon?: boolean;
   vramBudgetMb?: number;
   vaeTiling?: string;
   flashAttn?: string;

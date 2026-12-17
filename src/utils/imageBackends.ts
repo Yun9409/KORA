@@ -3113,7 +3113,7 @@ async function ensureEmbeddedLocalSdServer(
     vulkanSafeMode?: boolean;
     vulkanCompatLevel?: 0 | 1 | 2;
     forceCpu?: boolean;
-    forceBackend?: 'opencl' | 'vulkan' | 'cpu';
+    forceBackend?: 'hexagon' | 'opencl' | 'vulkan' | 'cpu';
     forceVaeOnCpu?: boolean;
   }
 ): Promise<{
@@ -3239,6 +3239,10 @@ async function ensureEmbeddedLocalSdServer(
     backend:
       runtimeOverrides?.forceBackend ||
       (runtimeOverrides?.forceCpu ? 'cpu' : selectedModel?.backend || undefined),
+    hexagonDevices:
+      selectedModel?.devices && /htp/i.test(selectedModel.devices)
+        ? selectedModel.devices
+        : undefined,
     vramBudgetMb: selectedModel?.vramBudgetMb,
     autoFit: selectedModel?.autoFit || undefined,
     modelDir: sdStudio.sharedPaths.modelsDir || undefined,
@@ -3297,6 +3301,13 @@ async function ensureEmbeddedLocalSdServer(
   };
 }
 
+function isHexagonRuntimeError(msg: string, sdLogTail?: string): boolean {
+  const combined = `${msg || ''}\n${sdLogTail || ''}`;
+  return /HTP_STATUS_|htp_iface_stop failed|ggml-hex:\s*failed|failed to open session|htp_alloc|backend 'htp|failed to initialize backend 'htp|physical CDSP core|remote_handle_control is not supported|Hexagon NPU\(HTP\)/i.test(
+    combined
+  );
+}
+
 function isVulkanDeviceLostOrOomError(msg: string, sdLogTail?: string): boolean {
   const combined = `${msg || ''}\n${sdLogTail || ''}`;
   return /ErrorDeviceLost|VK_ERROR_DEVICE_LOST|DeviceLostError|device lost on vulkan|vkQueueSubmit|failed to submit|out of device memory|vk::OutOfDeviceMemoryError/i.test(
@@ -3320,6 +3331,7 @@ function buildSdCppImgGenPayload(options: {
   availRamMb?: number;
   totalRamMb?: number;
   serverReused?: boolean;
+  activeBackendLabel?: string;
 }): Record<string, unknown> {
   const {
     settings,
@@ -3330,6 +3342,7 @@ function buildSdCppImgGenPayload(options: {
     availRamMb,
     totalRamMb,
     serverReused,
+    activeBackendLabel,
   } = options;
   const sdStudio = resolveSdStudioSettings(settings.sdStudio);
   const showPreview = sdStudio.showDiffusionProcess ?? true;
@@ -3431,13 +3444,19 @@ function buildSdCppImgGenPayload(options: {
         : 'default';
   const pixels = width * height;
   const isImg2Img = Boolean(params.initImageDataUrl);
+  const isHexagonVae = Boolean(
+    activeBackendLabel && /hexagon|htp/i.test(activeBackendLabel) && !/vae:cpu/i.test(activeBackendLabel)
+  );
+  const kTileAbovePixels = 1536 * 1536;
   const roomyThresholdMb = serverReused ? 1536 : 3584;
   const hasRoomyRam = availRamMb === undefined || availRamMb <= 0 || availRamMb >= roomyThresholdMb;
-  const autoTileAbovePixels = !hasRoomyRam
-    ? 512 * 512
-    : isImg2Img
-      ? 640 * 640
-      : 768 * 768;
+  const autoTileAbovePixels = isHexagonVae
+    ? kTileAbovePixels
+    : !hasRoomyRam
+      ? 512 * 512
+      : isImg2Img
+        ? 640 * 640
+        : 768 * 768;
   const vaeTilingEnabled =
     effectiveVaeMode === 'on'
       ? true
@@ -3482,7 +3501,7 @@ function buildSdCppImgGenPayload(options: {
   if (typeof vt.targetOverlap === 'number' && Number.isFinite(vt.targetOverlap) && vt.targetOverlap > 0) {
     vaeTilingParams.target_overlap = vt.targetOverlap;
   } else {
-    vaeTilingParams.target_overlap = 0.125;
+    vaeTilingParams.target_overlap = isHexagonVae ? 0.25 : 0.125;
   }
   if (hasCustomRelX) {
     vaeTilingParams.rel_size_w = vt.relSizeX;
@@ -3761,6 +3780,7 @@ async function generateViaNativeSdCpp(options: {
     availRamMb,
     totalRamMb,
     serverReused,
+    activeBackendLabel: initialBackendLabel,
   });
 
   await drainResidualNativeSdCppJob(rootBase, token, extraHeaders, params.signal);
@@ -4617,7 +4637,7 @@ async function generateViaLanaLocalSd(
   const runSdGenerationOnce = async (runtimeOverrides?: {
     vulkanSafeMode?: boolean;
     vulkanCompatLevel?: 0 | 1 | 2;
-    forceBackend?: 'opencl' | 'vulkan' | 'cpu';
+    forceBackend?: 'hexagon' | 'opencl' | 'vulkan' | 'cpu';
     forceVaeOnCpu?: boolean;
     explicitFallbackReason?: string;
   }): Promise<GenerateImageResult> => {
@@ -4725,6 +4745,72 @@ async function generateViaLanaLocalSd(
       }
       const st = await KoraOnDevice.getSdServerStatus().catch(() => null);
       const userBackend = (selectedModel?.backend || 'default').toLowerCase();
+      const effFirstBackend = st?.backend || lastAttemptBackendLabel || '';
+      const wasHexagonRun = /hexagon|htp/i.test(effFirstBackend);
+      if (
+        userBackend !== 'cpu' &&
+        userBackend !== 'vulkan' &&
+        userBackend !== 'opencl' &&
+        (isHexagonRuntimeError(firstMsg, st?.logTail) || wasHexagonRun)
+      ) {
+        const hexErrBrief = firstMsg.split('\n')[0].slice(0, 120);
+        params.onProgress?.({
+          fallbackReason: `Hexagon HTP 폴백 (${hexErrBrief})`,
+          phase: `Hexagon NPU(HTP) 오류 감지(${hexErrBrief}) — Adreno OpenCL GPU 백엔드로 폴백 재시도 중...`,
+        });
+        await KoraOnDevice.stopSdServer().catch(() => {});
+        try {
+          return await runSdGenerationOnce({
+            forceBackend: 'opencl',
+            explicitFallbackReason: `Hexagon HTP 폴백: ${hexErrBrief}`,
+          });
+        } catch (oclFallbackErr) {
+          if (oclFallbackErr instanceof Error && oclFallbackErr.name === 'AbortError') throw oclFallbackErr;
+          const oclMsg = oclFallbackErr instanceof Error ? oclFallbackErr.message : String(oclFallbackErr);
+          const stOcl = await KoraOnDevice.getSdServerStatus().catch(() => null);
+          if (isOpenClRuntimeError(oclMsg, stOcl?.logTail) && !params.signal?.aborted) {
+            const oclBrief = oclMsg.split('\n')[0].slice(0, 120);
+            if ((stOcl?.backend || '').includes('VAE:OpenCL')) {
+              params.onProgress?.({
+                fallbackReason: oclBrief,
+                phase: 'OpenCL VAE 오류 감지 — DiT는 OpenCL 유지하고 VAE만 CPU로 재시도 중...',
+              });
+              await KoraOnDevice.stopSdServer().catch(() => {});
+              try {
+                return await runSdGenerationOnce({
+                  forceBackend: 'opencl',
+                  forceVaeOnCpu: true,
+                  explicitFallbackReason: `VAE:CPU 전환 (${oclBrief})`,
+                });
+              } catch (vaeCpuRetryErr) {
+                if (vaeCpuRetryErr instanceof Error && vaeCpuRetryErr.name === 'AbortError') throw vaeCpuRetryErr;
+              }
+            }
+            params.onProgress?.({
+              fallbackReason: oclBrief,
+              phase: `OpenCL GPU 오류 감지(${oclBrief}) — Vulkan GPU 백엔드로 폴백 재시도 중...`,
+            });
+            await KoraOnDevice.stopSdServer().catch(() => {});
+            return await runSdGenerationOnce({
+              forceBackend: 'vulkan',
+              vulkanCompatLevel: 0,
+              explicitFallbackReason: oclBrief,
+            });
+          }
+          if (isVulkanDeviceLostOrOomError(oclMsg, stOcl?.logTail) && !params.signal?.aborted) {
+            params.onProgress?.({
+              phase: 'Vulkan 기본 모드 실패 — Vulkan 안전 모드(1단계)로 재시도 중...',
+            });
+            await KoraOnDevice.stopSdServer().catch(() => {});
+            return await runSdGenerationOnce({
+              forceBackend: 'vulkan',
+              vulkanSafeMode: true,
+              vulkanCompatLevel: 1,
+            });
+          }
+          throw oclFallbackErr;
+        }
+      }
       if (userBackend !== 'cpu' && isOpenClRuntimeError(firstMsg, st?.logTail)) {
         const oclErrBrief = firstMsg.split('\n')[0].slice(0, 120);
         const effActiveLabel = st?.backend || lastAttemptBackendLabel || '';

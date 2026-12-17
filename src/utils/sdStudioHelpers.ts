@@ -478,6 +478,7 @@ export const SD_RUNTIME_BACKEND_PILLS: string[] = [
   'sdapi',
   'cuda',
   'vulkan',
+  'hexagon',
   'opencl',
   'cpu',
   'npu',

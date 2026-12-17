@@ -274,6 +274,10 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean sdVulkanSafeActive = false;
     private volatile int sdVulkanCompatLevel = 0;
     private volatile boolean sdOpenClRuntimeFailed = false;
+    private volatile boolean sdHexagonRuntimeFailed = false;
+    private volatile boolean sdHtpDevicesProbed = false;
+    private volatile List<String> sdDetectedHtpDevices = Collections.emptyList();
+    private volatile int sdDetectedHexagonArch = 0;
     private volatile String sdFallbackReason = "";
     private volatile String sdDiagnosticSummary = "";
     private volatile String sdLoadedComponentsSummary = "";
@@ -1559,12 +1563,19 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (hasLlamaBin && !llamaCapsProbed) {
                         probeLlamaCapabilities(llamaBin);
                     }
+                    boolean hasSdBin = sdBin.exists() && sdBin.canExecute();
+                    if (hasSdBin && !sdHtpDevicesProbed && hasSdHexagonSupport(getContext().getApplicationInfo().nativeLibraryDir)) {
+                        probeSdHexagonDevices(sdBin);
+                    }
                     ret.put("hasLlamaBinary", hasLlamaBin);
                     ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
-                    ret.put("hasSdBinary", sdBin.exists() && sdBin.canExecute());
+                    ret.put("hasSdBinary", hasSdBin);
                     ret.put("sdBinaryPath", sdBin.getAbsolutePath());
                     ret.put("hasSdCliBinary", sdCliBin.exists() && sdCliBin.canExecute());
                     ret.put("sdCliBinaryPath", sdCliBin.getAbsolutePath());
+                    ret.put("sdHasHexagon", hasSdHexagonSupport(getContext().getApplicationInfo().nativeLibraryDir));
+                    ret.put("sdDetectedHtpDevices", new JSONArray(sdDetectedHtpDevices));
+                    ret.put("sdHexagonArch", sdDetectedHexagonArch);
                     ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
                     ret.put("hasAllFilesAccess", hasAllFilesAccess());
                     ret.put("llamaLogTail", getLlamaLogTail());
@@ -1578,6 +1589,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("hasSdBinary", sdAlive || (sdBinLight.exists() && sdBinLight.canExecute()));
                     ret.put("sdBinaryPath", "");
                     ret.put("hasSdCliBinary", sdCliBinLight.exists() && sdCliBinLight.canExecute());
+                    ret.put("sdHasHexagon", hasSdHexagonSupport(getContext().getApplicationInfo().nativeLibraryDir));
+                    ret.put("sdDetectedHtpDevices", new JSONArray(sdDetectedHtpDevices));
+                    ret.put("sdHexagonArch", sdDetectedHexagonArch);
                     ret.put("nativeLibDir", "");
                     ret.put("hasAllFilesAccess", true);
                     ret.put("llamaLogTail", "");
@@ -1681,6 +1695,163 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
         return false;
+    }
+
+    private boolean hasFastRpcDriverOrDevice() {
+        for (String p : new String[] {
+            "/dev/fastrpc-cdsp",
+            "/dev/adsprpc-smd",
+            "/vendor/lib64/libcdsprpc.so",
+            "/system/vendor/lib64/libcdsprpc.so",
+            "/odm/lib64/libcdsprpc.so"
+        }) {
+            File f = new File(p);
+            if (f.exists() || f.isFile()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasSdHexagonSupport(String nativeDir) {
+        if (nativeDir == null || nativeDir.isEmpty() || !hasFastRpcDriverOrDevice()) {
+            return false;
+        }
+        File dir = new File(nativeDir);
+        if (!dir.isDirectory()) return false;
+        if (new File(dir, "libggml-hexagon.so").exists()) return true;
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                String n = f.getName().toLowerCase(Locale.ROOT);
+                if (n.startsWith("libggml-htp-sd-") && n.endsWith(".so")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private synchronized List<String> probeSdHexagonDevices(File sdBin) {
+        if (sdHtpDevicesProbed) {
+            return sdDetectedHtpDevices;
+        }
+        sdHtpDevicesProbed = true;
+        if (sdBin == null || !sdBin.exists() || !sdBin.canExecute()) {
+            return sdDetectedHtpDevices;
+        }
+        if (!hasSdHexagonSupport(getContext().getApplicationInfo().nativeLibraryDir)) {
+            return sdDetectedHtpDevices;
+        }
+        final LinkedHashSet<String> found = new LinkedHashSet<>();
+        int detectedArch = 0;
+        Process proc = null;
+        try {
+            List<String> probeCmd = new ArrayList<>();
+            probeCmd.add(sdBin.getAbsolutePath());
+            probeCmd.add("--list-devices");
+            ProcessBuilder pb = new ProcessBuilder(probeCmd);
+            configureNativeAcceleratorEnv(pb, "hexagon", 4, false);
+            Map<String, String> env = pb.environment();
+            env.remove("LD_LIBRARY_PATH");
+            env.remove("GGML_HEXAGON_ARCH");
+            env.remove("GGML_HEXAGON_POWER_MODE");
+            env.put("GGML_HEXAGON_DEVICES", "4");
+            env.put("KORA_OPENCL_DISABLE", "1");
+            pb.redirectErrorStream(true);
+            pb.directory(getContext().getCacheDir());
+            proc = pb.start();
+            final Process probeProc = proc;
+            final List<String> lines = Collections.synchronizedList(new ArrayList<>());
+            Thread reader = new Thread(() -> {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(probeProc.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        lines.add(line);
+                    }
+                } catch (Throwable ignored) {}
+            });
+            reader.start();
+            boolean finished = proc.waitFor(4500L, TimeUnit.MILLISECONDS);
+            if (!finished) {
+                try { proc.destroyForcibly(); } catch (Throwable ignored) {}
+            }
+            reader.join(600L);
+            Pattern htpPat = Pattern.compile("\\b(HTP[0-3])\\b", Pattern.CASE_INSENSITIVE);
+            Pattern archPat = Pattern.compile("v(73|75|79|81|85)\\b", Pattern.CASE_INSENSITIVE);
+            synchronized (lines) {
+                for (String line : lines) {
+                    String lower = line.toLowerCase(Locale.ROOT);
+                    if (lower.contains("error") || lower.contains("failed")) {
+                        continue;
+                    }
+                    Matcher hm = htpPat.matcher(line);
+                    while (hm.find()) {
+                        found.add(hm.group(1).toUpperCase(Locale.ROOT));
+                    }
+                    Matcher am = archPat.matcher(line);
+                    if (am.find() && detectedArch == 0) {
+                        try {
+                            detectedArch = Integer.parseInt(am.group(1));
+                        } catch (NumberFormatException ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            if (proc != null) {
+                try { proc.destroyForcibly(); } catch (Throwable ignored2) {}
+            }
+        }
+        List<String> sorted = new ArrayList<>(found);
+        Collections.sort(sorted);
+        sdDetectedHtpDevices = Collections.unmodifiableList(sorted);
+        if (detectedArch > 0) {
+            sdDetectedHexagonArch = detectedArch;
+        }
+        return sdDetectedHtpDevices;
+    }
+
+    private double resolveSdHexagonArchCapGiB(int probedArch) {
+        if (probedArch >= 81) return 6.0;
+        if (probedArch == 79) return 3.0;
+        if (probedArch == 75) return 2.8;
+        if (probedArch > 0) return 2.5;
+        String soc = getDetectedSocUpper();
+        String padded = " " + soc.replace('-', ' ').replace('_', ' ') + " ";
+        if (soc.contains("SM8850") || soc.contains("SM8845") || soc.contains("SM8950")
+                || soc.contains("SM8975") || containsSocToken(padded, "CANOE")) {
+            return 6.0;
+        }
+        if (soc.contains("SM8750") || containsSocToken(padded, "SUN")) {
+            return 3.0;
+        }
+        if (soc.contains("SM8650") || soc.contains("SM8635") || soc.contains("SM8735")
+                || containsSocToken(padded, "PINEAPPLE")) {
+            return 2.8;
+        }
+        return 2.5;
+    }
+
+    private static List<String> parseRequestedHtpDevices(String rawDevices, List<String> availableHtp) {
+        LinkedHashSet<String> picked = new LinkedHashSet<>();
+        String clean = safeTrimStr(rawDevices).toUpperCase(Locale.ROOT);
+        if (!clean.isEmpty()) {
+            Matcher m = Pattern.compile("\\bHTP([0-3])\\b").matcher(clean);
+            while (m.find()) {
+                String tok = "HTP" + m.group(1);
+                if (availableHtp == null || availableHtp.isEmpty() || availableHtp.contains(tok)) {
+                    picked.add(tok);
+                }
+            }
+        }
+        if (picked.isEmpty()) {
+            if (availableHtp != null && !availableHtp.isEmpty()) {
+                picked.add(availableHtp.get(0));
+            } else {
+                picked.add("HTP0");
+            }
+        }
+        return new ArrayList<>(picked);
     }
 
     private String findVendorOpenClPath() {
@@ -5457,12 +5628,10 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private static String normalizeSdLoraApplyModeArg(String raw) {
         String clean = safeTrimStr(raw).toLowerCase(Locale.ROOT);
-        // Principle 0: treat "default", "", and legacy stored "auto" as automatic optimal resolution
-        // so quantized GGUF DiTs resolve to pre-merged ("merge") instead of sd.cpp's 5-10x slower "forward" fallback
-        if (clean.isEmpty() || "default".equals(clean) || "auto".equals(clean)) return "";
-        if ("immediately".equals(clean) || "merge".equals(clean)) return "merge";
-        if ("at_runtime".equals(clean) || "forward".equals(clean)) return "forward";
-        return "";
+        if (clean.isEmpty() || "default".equals(clean) || "auto".equals(clean)) return "auto";
+        if ("immediately".equals(clean) || "merge".equals(clean)) return "immediately";
+        if ("at_runtime".equals(clean) || "forward".equals(clean)) return "at_runtime";
+        return "auto";
     }
 
     private String formatSdRawExitCode(int exitCode, boolean wasAlive) {
@@ -5581,6 +5750,12 @@ public class KoraOnDevicePlugin extends Plugin {
         if (lower.contains("cannot link executable")) {
             return "Android linker64 동적 링크 실패 (CANNOT LINK EXECUTABLE)";
         }
+        if (lower.contains("htp_status_") || lower.contains("htp_iface_stop failed") || lower.contains("ggml-hex: failed")
+                || lower.contains("failed to open session") || lower.contains("htp_alloc")
+                || lower.contains("backend 'htp") || lower.contains("failed to initialize backend 'htp")
+                || lower.contains("physical cdsp core") || lower.contains("remote_handle_control is not supported")) {
+            return "Hexagon NPU(HTP) 실행/세션 오류";
+        }
         if (lower.contains("[kora-ocl-err]") || lower.contains("kernel compile error") || lower.contains("cl_build_program_failure") || lower.contains("clbuildprogram") || lower.contains("opencl error creating program") || lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("ggml_opencl: error") || lower.contains("opencl error")) {
             return "OpenCL GPU 실행 오류(메모리 부족 또는 커널 비호환)";
         }
@@ -5616,6 +5791,8 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private List<String> resolveSdExecutionModes(String requestedBackend) {
         String req = safeTrimStr(requestedBackend).toLowerCase(Locale.ROOT);
+        String nativeDir = getContext().getApplicationInfo().nativeLibraryDir;
+        boolean hasHexagon = hasSdHexagonSupport(nativeDir);
         List<String> modes = new ArrayList<>();
         if ("cpu".equals(req)) {
             modes.add("cpu");
@@ -5633,8 +5810,22 @@ public class KoraOnDevicePlugin extends Plugin {
             modes.add("cpu");
             return modes;
         }
-        // Default / auto / sdcpp: always attempt Adreno OpenCL first when vendor OpenCL is present,
-        // then fall back transparently (with explicit reason surfaced in badge & logs) to Vulkan -> CPU
+        if ("hexagon".equals(req) || "npu".equals(req)) {
+            if (hasHexagon) {
+                modes.add("hexagon");
+            }
+            if (hasVendorOpenClLibrary()) {
+                modes.add("opencl");
+            }
+            modes.add("vulkan");
+            modes.add("cpu");
+            return modes;
+        }
+        // Default / auto / sdcpp: prefer Hexagon NPU (HTP) when skels + FastRPC are present,
+        // then fall back transparently to Adreno OpenCL -> Vulkan -> CPU
+        if (hasHexagon) {
+            modes.add("hexagon");
+        }
         if (isAdrenoOpenClPreferred()) {
             modes.add("opencl");
         }
@@ -5685,6 +5876,9 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("lastLog", sdLastLogLine != null ? sdLastLogLine : "");
         ret.put("recentLogs", getSdRecentLogs(6));
         ret.put("logTail", getSdLogTail());
+        ret.put("hasHexagon", hasSdHexagonSupport(getContext().getApplicationInfo().nativeLibraryDir));
+        ret.put("detectedHtpDevices", new JSONArray(sdDetectedHtpDevices));
+        ret.put("hexagonArch", sdDetectedHexagonArch);
         call.resolve(ret);
     }
 
@@ -5719,6 +5913,7 @@ public class KoraOnDevicePlugin extends Plugin {
         final String tensorTypeRules = safeTrimStr(call.getString("tensorTypeRules", ""));
         final String loraApplyMode = safeTrimStr(call.getString("loraApplyMode", ""));
         final String requestedBackend = safeTrimStr(call.getString("backend", ""));
+        final String hexagonDevicesSpec = safeTrimStr(call.getString("hexagonDevices", ""));
         final int vramBudgetMb = safeInt(call, "vramBudgetMb", 0);
         final String autoFit = safeTrimStr(call.getString("autoFit", "default"));
         final String customModelDir = safeTrimStr(call.getString("modelDir", ""));
@@ -5908,7 +6103,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         resVae, resTae, resClipL, resClipG, resT5,
                         resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
                         effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
-                        requestedBackend, String.valueOf(vramBudgetMb), autoFit, effModelDir, effLoraDir, extraArgs,
+                        requestedBackend, hexagonDevicesSpec, String.valueOf(vramBudgetMb), autoFit, effModelDir, effLoraDir, extraArgs,
                         String.valueOf(requestedThreads), flashAttn, mmapMode,
                         offloadParamsToCpu, keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
                         diffusionFlashAttn, vaeTiling, String.valueOf(forceVaeOnCpu),
@@ -6003,7 +6198,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             resVae, resTae, resClipL, resClipG, resT5,
                             resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
                             effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
-                            requestedBackend, String.valueOf(vramBudgetMb), autoFit, effModelDir, effLoraDir, extraArgs,
+                            requestedBackend, hexagonDevicesSpec, String.valueOf(vramBudgetMb), autoFit, effModelDir, effLoraDir, extraArgs,
                             String.valueOf(requestedThreads), flashAttn, mmapMode,
                             offloadParamsToCpu, keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
                             diffusionFlashAttn, vaeTiling, String.valueOf(forceVaeOnCpu),
@@ -6012,9 +6207,18 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
 
                     sdOpenClRuntimeFailed = false;
+                    sdHexagonRuntimeFailed = false;
                     sdFallbackReason = "";
                     List<String> modeOrder = resolveSdExecutionModes(requestedBackend);
+                    List<String> detectedHtp = modeOrder.contains("hexagon")
+                        ? probeSdHexagonDevices(sdBin)
+                        : Collections.emptyList();
+                    List<String> requestedHtp = modeOrder.contains("hexagon")
+                        ? parseRequestedHtpDevices(hexagonDevicesSpec, detectedHtp)
+                        : Collections.emptyList();
                     String launchErr = null;
+                    String hexagonFailDetail = "";
+                    List<String> hexagonRawStderrLines = new ArrayList<>();
                     String openClFailDetail = "";
                     List<String> openClRawStderrLines = new ArrayList<>();
                     for (int mi = 0; mi < modeOrder.size(); mi++) {
@@ -6022,6 +6226,9 @@ public class KoraOnDevicePlugin extends Plugin {
                         int modeThreads = requestedThreads > 0
                             ? effThreads
                             : sdBatchCpuThreads;
+                        List<String> candidateHtp = "hexagon".equals(candidateMode)
+                            ? requestedHtp
+                            : Collections.emptyList();
                         launchErr = launchSdServer(
                             sdBin, port, effDisplayName, effModelDir, effLoraDir,
                             effCkpt, effDiff, resHighNoise, resUncond,
@@ -6031,34 +6238,66 @@ public class KoraOnDevicePlugin extends Plugin {
                             modeThreads, vramBudgetMb, autoFit, flashAttn, mmapMode, offloadParamsToCpu,
                             keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
                             diffusionFlashAttn, vaeTiling, extraArgs, candidateMode,
-                            forceVaeOnCpu, vulkanSafeMode, vulkanCompatLevel
+                            candidateHtp, forceVaeOnCpu, vulkanSafeMode, vulkanCompatLevel
                         );
+                        if (launchErr != null && "hexagon".equals(candidateMode) && candidateHtp.size() > 1) {
+                            stopSdInternal();
+                            List<String> singleHtp = Collections.singletonList(candidateHtp.get(0));
+                            launchErr = launchSdServer(
+                                sdBin, port, effDisplayName, effModelDir, effLoraDir,
+                                effCkpt, effDiff, resHighNoise, resUncond,
+                                resVae, resTae, resClipL, resClipG, resT5,
+                                resLlm, resLlmVision, resClipVision, resTokenizer, resControlNet,
+                                effServerWeightType, prediction, vaeFormat, rngType, tensorTypeRules, loraApplyMode,
+                                modeThreads, vramBudgetMb, autoFit, flashAttn, mmapMode, offloadParamsToCpu,
+                                keepClipOnCpu, keepControlNetOnCpu, keepVaeOnCpu,
+                                diffusionFlashAttn, vaeTiling, extraArgs, candidateMode,
+                                singleHtp, forceVaeOnCpu, vulkanSafeMode, vulkanCompatLevel
+                            );
+                        }
                         if (launchErr == null) {
-                            if (!openClFailDetail.isEmpty() && !"opencl".equals(candidateMode)) {
-                                sdFallbackReason = openClFailDetail;
-                                sdActiveBackend = sdActiveBackend + " · OpenCL 폴백(" + openClFailDetail + ")";
+                            String activeFallbackDetail = !openClFailDetail.isEmpty() && !"opencl".equals(candidateMode)
+                                ? openClFailDetail
+                                : (!hexagonFailDetail.isEmpty() && !"hexagon".equals(candidateMode) ? hexagonFailDetail : "");
+                            String activeFallbackTitle = !openClFailDetail.isEmpty() && !"opencl".equals(candidateMode)
+                                ? "OpenCL"
+                                : "Hexagon HTP";
+                            List<String> activeFallbackLines = !openClFailDetail.isEmpty() && !"opencl".equals(candidateMode)
+                                ? openClRawStderrLines
+                                : hexagonRawStderrLines;
+                            if (!activeFallbackDetail.isEmpty()) {
+                                sdFallbackReason = activeFallbackDetail;
+                                sdActiveBackend = sdActiveBackend + " · " + activeFallbackTitle + " 폴백(" + activeFallbackDetail + ")";
                                 StringBuilder fbSb = new StringBuilder();
-                                fbSb.append("[KORA-SD-FALLBACK] OpenCL 실패 → ")
+                                fbSb.append("[KORA-SD-FALLBACK] ")
+                                    .append(activeFallbackTitle)
+                                    .append(" 실패 → ")
                                     .append(candidateMode.toUpperCase(Locale.ROOT))
                                     .append(" 폴백 | 사유: ")
-                                    .append(openClFailDetail);
-                                for (String rawErrLine : openClRawStderrLines) {
+                                    .append(activeFallbackDetail);
+                                for (String rawErrLine : activeFallbackLines) {
                                     fbSb.append("\n  stderr> ").append(rawErrLine);
                                 }
                                 String fbBlock = fbSb.toString();
                                 sdDiagnosticSummary = fbBlock + "\n" + sdDiagnosticSummary;
                                 synchronized (sdLogRing) {
-                                    for (int ri = openClRawStderrLines.size() - 1; ri >= 0; ri--) {
-                                        sdLogRing.addFirst("  stderr> " + openClRawStderrLines.get(ri));
+                                    for (int ri = activeFallbackLines.size() - 1; ri >= 0; ri--) {
+                                        sdLogRing.addFirst("  stderr> " + activeFallbackLines.get(ri));
                                     }
-                                    sdLogRing.addFirst("[KORA-SD-FALLBACK] OpenCL 실패 → "
+                                    sdLogRing.addFirst("[KORA-SD-FALLBACK] " + activeFallbackTitle + " 실패 → "
                                         + candidateMode.toUpperCase(Locale.ROOT)
-                                        + " 폴백 | 사유: " + openClFailDetail);
+                                        + " 폴백 | 사유: " + activeFallbackDetail);
                                 }
                             }
                             break;
                         }
-                        if ("opencl".equals(candidateMode)) {
+                        if ("hexagon".equals(candidateMode)) {
+                            sdHexagonRuntimeFailed = true;
+                            hexagonRawStderrLines = getRawSdStderrSnapshot(5);
+                            hexagonFailDetail = extractOpenClFailureReason(
+                                hexagonRawStderrLines, getSdLogTail(), sdLastAttemptRawExit, sdLastAttemptWasAlive
+                            );
+                        } else if ("opencl".equals(candidateMode)) {
                             sdOpenClRuntimeFailed = true;
                             openClRawStderrLines = getRawSdStderrSnapshot(5);
                             openClFailDetail = extractOpenClFailureReason(
@@ -6069,6 +6308,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
 
                     if (launchErr != null) {
+                        if (!hexagonFailDetail.isEmpty() && !launchErr.contains("Hexagon")) {
+                            launchErr = "[Hexagon HTP 실패 사유: " + hexagonFailDetail + "]\n" + launchErr;
+                        }
                         if (!openClFailDetail.isEmpty() && !launchErr.contains("OpenCL")) {
                             launchErr = "[OpenCL 실패 사유: " + openClFailDetail + "]\n" + launchErr;
                         }
@@ -6143,19 +6385,21 @@ public class KoraOnDevicePlugin extends Plugin {
         String vaeTiling,
         String extraArgs,
         String backendMode,
+        List<String> selectedHtpDevices,
         boolean forceVaeOnCpu,
         boolean vulkanSafeMode,
         int vulkanCompatLevel
     ) throws Exception {
         final String normMode = safeTrimStr(backendMode).toLowerCase(Locale.ROOT);
         final boolean useCpuOnly = "cpu".equals(normMode);
+        final boolean useHexagon = "hexagon".equals(normMode);
         final boolean useOpenCl = "opencl".equals(normMode);
-        final int effCompat = (useCpuOnly || useOpenCl) ? 0 : Math.max(vulkanSafeMode ? 1 : 0, Math.min(2, vulkanCompatLevel));
-        final boolean isSafeOrCompat = !useCpuOnly && !useOpenCl && effCompat > 0;
+        final int effCompat = (useCpuOnly || useHexagon || useOpenCl) ? 0 : Math.max(vulkanSafeMode ? 1 : 0, Math.min(2, vulkanCompatLevel));
+        final boolean isSafeOrCompat = !useCpuOnly && !useHexagon && !useOpenCl && effCompat > 0;
         sdPort = port;
         sdLoadedModel = displayName;
         sdLoadedSignature = "";
-        sdBackendKind = useCpuOnly ? "cpu" : (useOpenCl ? "opencl" : "vulkan");
+        sdBackendKind = useCpuOnly ? "cpu" : (useHexagon ? "hexagon" : (useOpenCl ? "opencl" : "vulkan"));
         sdCurrentStage = "loading";
         sdLastLogLine = "";
         sdLastExitCode = -1;
@@ -6354,7 +6598,7 @@ public class KoraOnDevicePlugin extends Plugin {
         cmd.add("--batched-cfg");
         cmd.add("off");
         // Enable --mmap on OpenCL and CPU so CPU text encoders (e.g. Qwen 3.5 9B) use reclaimable OS page cache;
-        // disable --mmap by default ONLY on Vulkan to prevent VK_EXT_external_memory_host faults on FUSE storage
+        // disable --mmap by default on Vulkan (FUSE fault guard) and Hexagon (16 MiB pread streaming handles disk reads).
         boolean useMmap = "on".equalsIgnoreCase(mmapMode)
             || ((useCpuOnly || useOpenCl) && !"off".equalsIgnoreCase(mmapMode));
         if (useMmap) {
@@ -6368,26 +6612,28 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("--vae-tile-size");
             cmd.add(cliTileSize);
             cmd.add("--vae-tile-overlap");
-            cmd.add("0.125");
+            cmd.add(useHexagon ? "0.25" : "0.125");
         }
 
         final boolean useParamsEviction = !"off".equalsIgnoreCase(offloadParamsToCpu);
-        // Never offload ~160-335 MiB VAE to disk (vae=disk removed): keep VAE resident in RAM across runs.
-        final String paramsBackendArg = useParamsEviction
-            ? (ditFitsResident
-                ? "te=disk"
-                : (vaeFitsResident ? "diffusion=disk,te=disk" : "diffusion=disk,te=disk"))
-            : "resident";
+        // On Hexagon HTP keep all=disk (16 MiB pread streaming + segment lookahead prefetch);
+        // on OpenCL/Vulkan keep VAE resident in RAM across runs when free RAM allows.
+        final String paramsBackendArg = useHexagon
+            ? (useParamsEviction ? "all=disk" : "resident")
+            : (useParamsEviction
+                ? (ditFitsResident
+                    ? "te=disk"
+                    : (vaeFitsResident ? "diffusion=disk,te=disk" : "diffusion=disk,te=disk"))
+                : "resident");
         if (useParamsEviction) {
             cmd.add("--params-backend");
             cmd.add(paramsBackendArg);
         }
 
-        // Match 5f94b6d on OpenCL: "auto" merges F16/F32 weights and executes Q4_0/quantized LoRAs via GPUOpenCL
-        // low-rank forward adapter without OpenCL CPY(F32->Q4_0) crashes or 4-bit requantization precision loss.
+        // Default LORA_APPLY_AUTO ("auto"): merges non-quantized weights and applies forward LoRA on quantized/disk weights.
         String normLoraApplyMode = normalizeSdLoraApplyModeArg(loraApplyMode);
         if (normLoraApplyMode.isEmpty()) {
-            normLoraApplyMode = (useOpenCl || (useParamsEviction && !ditFitsResident)) ? "auto" : "merge";
+            normLoraApplyMode = "auto";
         }
         cmd.add("--lora-apply-mode");
         cmd.add(normLoraApplyMode);
@@ -6410,12 +6656,74 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("--auto-fit");
             cmd.add(effAutoFitArg);
             if (!"off".equalsIgnoreCase(flashAttn)) {
-                resolvedAttnArg = "on".equalsIgnoreCase(flashAttn) ? "flash" : "off,diffusion=flash,vae=flash";
-                cmd.add("--attn-type");
+                resolvedAttnArg = "on".equalsIgnoreCase(flashAttn) ? "on" : "off,diffusion=on,vae=on";
+                cmd.add("--flash-attn");
                 cmd.add(resolvedAttnArg);
             }
             sdBackendOffloadSuffix = "";
             sdActiveBackend = "CPU";
+        } else if (useHexagon) {
+            final List<String> htpList = (selectedHtpDevices != null && !selectedHtpDevices.isEmpty())
+                ? selectedHtpDevices
+                : Collections.singletonList("HTP0");
+            final String primaryHtp = htpList.get(0);
+            final String diffusionHtp = htpList.size() > 1 ? String.join("&", htpList) : primaryHtp;
+            final boolean offloadTeToCpuHex = "on".equalsIgnoreCase(keepClipOnCpu);
+            final boolean offloadVaeToCpuHex = forceVaeOnCpu || "on".equalsIgnoreCase(keepVaeOnCpu);
+            final boolean offloadCnToCpuHex = !controlNetPath.isEmpty() && "on".equalsIgnoreCase(keepControlNetOnCpu);
+            final String teTarget = offloadTeToCpuHex ? "CPU" : primaryHtp;
+            final String vaeTarget = offloadVaeToCpuHex ? "CPU" : primaryHtp;
+            List<String> backendParts = new ArrayList<>();
+            backendParts.add("diffusion=" + diffusionHtp);
+            backendParts.add("te=" + teTarget);
+            backendParts.add("vae=" + vaeTarget);
+            if (offloadCnToCpuHex) {
+                backendParts.add("controlnet=CPU");
+            }
+            resolvedBackendArg = String.join(",", backendParts);
+            cmd.add("--backend");
+            cmd.add(resolvedBackendArg);
+            if (htpList.size() > 1) {
+                cmd.add("--split-mode");
+                cmd.add("layer");
+            }
+            cmd.add("--auto-fit");
+            cmd.add(effAutoFitArg);
+
+            if (vramBudgetMb > 0) {
+                double userVramGiB = Math.max(1.0, Math.min(12.0, vramBudgetMb / 1024.0));
+                cmd.add("--max-vram");
+                cmd.add(String.format(Locale.US, "%.2f", userVramGiB));
+            } else {
+                double archCapGiB = resolveSdHexagonArchCapGiB(sdDetectedHexagonArch);
+                double hexAvailHeadroom = availGiB > 0.0 ? Math.max(1.0, availGiB - 2.2) : archCapGiB;
+                double safeHexVramGiB = Math.max(1.0, Math.min(hexAvailHeadroom, archCapGiB));
+                cmd.add("--max-vram");
+                cmd.add(String.format(Locale.US, "%.2f", safeHexVramGiB));
+            }
+
+            if ("off".equalsIgnoreCase(flashAttn) && !"on".equalsIgnoreCase(diffusionFlashAttn)) {
+                resolvedAttnArg = "off";
+            } else {
+                resolvedAttnArg = "on";
+            }
+            cmd.add("--flash-attn");
+            cmd.add(resolvedAttnArg);
+
+            if (!offloadVaeToCpuHex) {
+                cmd.add("--conv-direct");
+                cmd.add("auto,vae=on");
+            }
+
+            effectiveTeLoc = teTarget;
+            effectiveVaeLoc = vaeTarget;
+            List<String> suffixParts = new ArrayList<>();
+            if (offloadTeToCpuHex) suffixParts.add("TE:CPU");
+            if (offloadVaeToCpuHex) suffixParts.add("VAE:CPU");
+            if (offloadCnToCpuHex) suffixParts.add("CN:CPU");
+            sdBackendOffloadSuffix = suffixParts.isEmpty() ? "" : (" · " + String.join(" · ", suffixParts));
+            String htpLabel = htpList.size() > 1 ? String.join("+", htpList) : primaryHtp;
+            sdActiveBackend = "Hexagon NPU (" + htpLabel + ")" + sdBackendOffloadSuffix;
         } else if (useOpenCl) {
             List<String> backendOverrides = new ArrayList<>();
             List<String> suffixParts = new ArrayList<>();
@@ -6461,14 +6769,14 @@ public class KoraOnDevicePlugin extends Plugin {
             }
 
             if ("on".equalsIgnoreCase(flashAttn)) {
-                resolvedAttnArg = "flash";
+                resolvedAttnArg = "on";
             } else if ("off".equalsIgnoreCase(flashAttn) && !"on".equalsIgnoreCase(diffusionFlashAttn)) {
                 resolvedAttnArg = "off";
             } else {
                 // Enable NEON FP16 Flash Attention on CPU VAE while keeping OpenCL DK=512 JIT untouched
-                resolvedAttnArg = offloadVaeToCpuOpenCl ? "off,diffusion=flash,vae=flash" : "off,diffusion=flash";
+                resolvedAttnArg = offloadVaeToCpuOpenCl ? "off,diffusion=on,vae=on" : "off,diffusion=on";
             }
-            cmd.add("--attn-type");
+            cmd.add("--flash-attn");
             cmd.add(resolvedAttnArg);
 
             sdBackendOffloadSuffix = suffixParts.isEmpty() ? "" : (" · " + String.join(" · ", suffixParts));
@@ -6507,11 +6815,11 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             if (!backendOverrides.isEmpty()) {
                 resolvedBackendArg = "Vulkan0," + String.join(",", backendOverrides);
-                cmd.add("--backend");
-                cmd.add(String.join(",", backendOverrides));
             } else {
                 resolvedBackendArg = "Vulkan0";
             }
+            cmd.add("--backend");
+            cmd.add(resolvedBackendArg);
             cmd.add("--auto-fit");
             cmd.add(effAutoFitArg);
 
@@ -6539,13 +6847,13 @@ public class KoraOnDevicePlugin extends Plugin {
             if (isSafeOrCompat) {
                 resolvedAttnArg = "off";
             } else if ("on".equalsIgnoreCase(flashAttn)) {
-                resolvedAttnArg = "flash";
+                resolvedAttnArg = "on";
             } else if ("off".equalsIgnoreCase(flashAttn) && !"on".equalsIgnoreCase(diffusionFlashAttn)) {
                 resolvedAttnArg = "off";
             } else {
-                resolvedAttnArg = offloadVaeToCpu ? "off,diffusion=flash,vae=flash" : "off,diffusion=flash";
+                resolvedAttnArg = offloadVaeToCpu ? "off,diffusion=on,vae=on" : "off,diffusion=on";
             }
-            cmd.add("--attn-type");
+            cmd.add("--flash-attn");
             cmd.add(resolvedAttnArg);
 
             // Avoid slow Vulkan conv micro-benchmark probe stalls on mobile GPUs
@@ -6567,7 +6875,19 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
-        configureNativeAcceleratorEnv(pb, useCpuOnly ? "cpu" : (useOpenCl ? "opencl" : "vulkan"), 1, isSafeOrCompat);
+        int maxHtpIdx = 0;
+        if (useHexagon && selectedHtpDevices != null) {
+            for (String dev : selectedHtpDevices) {
+                if (dev != null && dev.length() == 4 && dev.startsWith("HTP")) {
+                    int idx = dev.charAt(3) - '0';
+                    if (idx > maxHtpIdx && idx <= 3) {
+                        maxHtpIdx = idx;
+                    }
+                }
+            }
+        }
+        final int htpSessionCount = useHexagon ? Math.max(1, Math.min(4, maxHtpIdx + 1)) : 1;
+        configureNativeAcceleratorEnv(pb, useCpuOnly ? "cpu" : (useHexagon ? "hexagon" : (useOpenCl ? "opencl" : "vulkan")), htpSessionCount, isSafeOrCompat);
         Map<String, String> sdEnv = pb.environment();
         for (String oclKey : new String[] {
             "KORA_OPENCL_LIB",
@@ -6591,7 +6911,18 @@ public class KoraOnDevicePlugin extends Plugin {
             sdEnv.remove(oclKey);
         }
         String oclTuningDiag = "";
-        if (useOpenCl) {
+        if (useHexagon) {
+            sdEnv.remove("LD_LIBRARY_PATH");
+            sdEnv.remove("GGML_HEXAGON_ARCH");
+            sdEnv.remove("GGML_HEXAGON_POWER_MODE");
+            String hexDevicesStr = (selectedHtpDevices != null && !selectedHtpDevices.isEmpty())
+                ? String.join(",", selectedHtpDevices)
+                : "HTP0";
+            sdEnv.put("GGML_HEXAGON_DEVICES", String.valueOf(htpSessionCount));
+            sdEnv.put("KORA_OPENCL_DISABLE", "1");
+            oclTuningDiag = " | htp(devices=" + hexDevicesStr + ",sessions=" + htpSessionCount
+                + ",libhtp=" + (!safeTrimStr(sdEnv.get("GGML_HEXAGON_LIBHTP_DIR")).isEmpty() ? "ok" : "missing") + ")";
+        } else if (useOpenCl) {
             // CRITICAL (1:1 parity with llama-server OpenCL in configureNativeAcceleratorEnv):
             // 1) NEVER set LD_LIBRARY_PATH to /system/lib64:/vendor/lib64 on libsd_server.so (which links DT_NEEDED: libvulkan.so).
             //    Android 14-16 /system/bin/linker64 aborts before main() if LD_LIBRARY_PATH crosses APEX/system/vendor namespaces.
@@ -6807,6 +7138,23 @@ public class KoraOnDevicePlugin extends Plugin {
                 return reason + " (포트 " + port + "): " + (tail.isEmpty() ? "(출력 로그 없음)" : tail);
             }
             if (checkLocalSdHttpOk("http://127.0.0.1:" + port + "/sdcpp/v1/capabilities")) {
+                if (useHexagon) {
+                    String bootTail = getSdLogTail();
+                    String bootLower = bootTail.toLowerCase(Locale.ROOT);
+                    if (bootLower.contains("backend 'htp")
+                            || bootLower.contains("failed to initialize backend 'htp")
+                            || bootLower.contains("ggml-hex: failed to load")
+                            || bootLower.contains("failed to open session")
+                            || bootLower.contains("physical cdsp core")
+                            || bootLower.contains("remote_handle_control is not supported")
+                            || bootLower.contains("using cpu backend")) {
+                        sdLastAttemptWasAlive = true;
+                        String htpReason = extractOpenClFailureReason(getRawSdStderrSnapshot(5), bootTail, -1, true);
+                        sdLastCrashReason = "Hexagon NPU(HTP) 초기화 실패: " + htpReason;
+                        sdCurrentStage = "error";
+                        return "Hexagon NPU(HTP) 초기화 실패 (" + htpReason + "): " + bootTail;
+                    }
+                }
                 if (useOpenCl) {
                     String bootTail = getSdLogTail();
                     String bootLower = bootTail.toLowerCase(Locale.ROOT);
@@ -6909,7 +7257,28 @@ public class KoraOnDevicePlugin extends Plugin {
             int oclIdx = lower.indexOf("gpuopencl:");
             boolean isErrorOrFailureLine = lower.contains("error") || lower.contains("failed")
                 || lower.contains("device lost") || lower.contains("execution") || lower.contains("[e]")
-                || lower.contains("[kora-ocl-err]");
+                || lower.contains("[kora-ocl-err]") || lower.contains("htp_status_");
+            if ("hexagon".equals(sdBackendKind) && !isErrorOrFailureLine) {
+                Matcher archMatcher = Pattern.compile("\\bhtp\\s*arch\\s*v?(73|75|79|81|85)\\b|\\bv(73|75|79|81|85)\\b", Pattern.CASE_INSENSITIVE).matcher(line);
+                if (lower.contains("ggml-hex") && archMatcher.find()) {
+                    String archStr = archMatcher.group(1) != null ? archMatcher.group(1) : archMatcher.group(2);
+                    if (archStr != null) {
+                        try { sdDetectedHexagonArch = Integer.parseInt(archStr); } catch (NumberFormatException ignored) {}
+                    }
+                }
+                if (lower.contains("using backend device htp") || lower.contains("ggml-hex: htp")) {
+                    String archSuffix = sdDetectedHexagonArch > 0 ? (" v" + sdDetectedHexagonArch) : "";
+                    if (lower.contains("htp3")) {
+                        sdActiveBackend = "Hexagon NPU (HTP0~3" + archSuffix + ")" + sdBackendOffloadSuffix;
+                    } else if (lower.contains("htp2") && !sdActiveBackend.contains("HTP0~3")) {
+                        sdActiveBackend = "Hexagon NPU (HTP0~2" + archSuffix + ")" + sdBackendOffloadSuffix;
+                    } else if (lower.contains("htp1") && !sdActiveBackend.contains("HTP0~3") && !sdActiveBackend.contains("HTP0~2")) {
+                        sdActiveBackend = "Hexagon NPU (HTP0~1" + archSuffix + ")" + sdBackendOffloadSuffix;
+                    } else if (lower.contains("htp0") && sdActiveBackend.isEmpty()) {
+                        sdActiveBackend = "Hexagon NPU (HTP0" + archSuffix + ")" + sdBackendOffloadSuffix;
+                    }
+                }
+            }
             if ("opencl".equals(sdBackendKind) && !isErrorOrFailureLine) {
                 if (oclIdx >= 0) {
                     String rest = line.substring(oclIdx + 10).trim();
@@ -7011,7 +7380,12 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             }
 
-            if (lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("backend 'gpuopencl' was not found")) {
+            if (lower.contains("htp_status_") || lower.contains("htp_iface_stop failed") || lower.contains("ggml-hex: failed") || lower.contains("failed to open session") || lower.contains("htp_alloc") || lower.contains("backend 'htp")) {
+                sdCurrentStage = "error";
+                sdTimingCycleOpen = false;
+                sdHexagonRuntimeFailed = true;
+                sdLastCrashReason = "Hexagon NPU(HTP) 실행 오류: " + (line.length() > 160 ? line.substring(0, 160) : line);
+            } else if (lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("backend 'gpuopencl' was not found")) {
                 sdCurrentStage = "error";
                 sdTimingCycleOpen = false;
                 sdOpenClRuntimeFailed = true;

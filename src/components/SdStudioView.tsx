@@ -133,6 +133,11 @@ function summarizeSdBackendBadge(raw?: string): string {
   const clean = (raw || '').trim();
   if (!clean) return '';
   const head = clean.split('·')[0]?.trim() || clean;
+  if (/^hexagon|htp/i.test(head)) {
+    const htpMatch = head.match(/\((HTP[^)]+)\)/i);
+    if (htpMatch?.[1]) return `Hexagon NPU · ${htpMatch[1]}`;
+    return 'Hexagon NPU (HTP)';
+  }
   if (/^opencl/i.test(head)) {
     const adrenoMatch = head.match(/Adreno(?:\(TM\))?\s*([0-9A-Za-z]+)/i);
     if (adrenoMatch?.[1]) return `OpenCL · Adreno ${adrenoMatch[1]}`;
@@ -1178,7 +1183,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
             {(genProgress?.fallbackReason || nativeSdState?.fallbackReason) && (
               <div className="rounded-xl bg-amber-500/12 px-3 py-1.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 break-all">
-                OpenCL 폴백: {genProgress?.fallbackReason || nativeSdState?.fallbackReason}
+                백엔드 폴백: {genProgress?.fallbackReason || nativeSdState?.fallbackReason}
               </div>
             )}
 
