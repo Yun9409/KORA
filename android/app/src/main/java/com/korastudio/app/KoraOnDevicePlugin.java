@@ -19060,46 +19060,66 @@ public class KoraOnDevicePlugin extends Plugin {
         final boolean bgPlay = safeBool(call, "backgroundPlay", false);
         final boolean hasKoSubOverride = call.getData().has("koSubtitle");
         final boolean koSubtitle = safeBool(call, "koSubtitle", false);
+        final boolean resumeExisting = safeBool(call, "resumeExisting", false)
+            || (itemId.isEmpty() && playlistId.isEmpty() && KoraMediaPlaybackService.getCurrentTrack() != null);
 
-        if (itemId.isEmpty() && playlistId.isEmpty()) {
+        if (!resumeExisting && itemId.isEmpty() && playlistId.isEmpty()) {
             call.reject("재생할 미디어 항목 ID 또는 재생목록 ID가 필요합니다.");
             return;
         }
 
-        final Activity act = getActivity();
-        final Context ctx = act != null ? act : getContext();
-        if (ctx == null) {
+        final Activity rawAct = getActivity();
+        final Activity validAct = (rawAct != null && !rawAct.isFinishing() && !rawAct.isDestroyed()) ? rawAct : null;
+        final Context launchCtx = validAct != null ? validAct : getContext();
+        if (launchCtx == null) {
             call.reject("컨텍스트를 찾을 수 없습니다.");
             return;
         }
-        Runnable launchTask = () -> {
+
+        if (!resumeExisting && !itemId.isEmpty()) {
+            File resolvedDir = KoraMediaVaultManager.resolveVaultItemDir(launchCtx, itemId);
+            if (resolvedDir == null || !resolvedDir.isDirectory()) {
+                call.reject("미디어 보관함 폴더를 찾을 수 없습니다 (" + itemId + "). 새로고침 후 다시 시도해 주세요.");
+                return;
+            }
+            if (KoraMediaVaultManager.collectMediaFilesSorted(resolvedDir).isEmpty()) {
+                call.reject("보관함 항목 내에 재생 가능한 영상·오디오 파일이 없습니다.");
+                return;
+            }
+        }
+
+        final Runnable launchTask = () -> {
             try {
-                Intent intent = new Intent(ctx, KoraMediaPlayerActivity.class);
-                if (!itemId.isEmpty()) intent.putExtra(KoraMediaPlayerActivity.EXTRA_ITEM_ID, itemId);
-                if (!playlistId.isEmpty()) intent.putExtra(KoraMediaPlayerActivity.EXTRA_PLAYLIST_ID, playlistId);
-                if (trackIndex >= 0) intent.putExtra(KoraMediaPlayerActivity.EXTRA_TRACK_INDEX, trackIndex);
-                if (startPosMs >= 0L) intent.putExtra(KoraMediaPlayerActivity.EXTRA_START_POS_MS, startPosMs);
-                if (hasBgOverride) {
-                    intent.putExtra(KoraMediaPlayerActivity.EXTRA_HAS_BG_OVERRIDE, true);
-                    intent.putExtra(KoraMediaPlayerActivity.EXTRA_BG_PLAY, bgPlay);
+                Intent intent = new Intent(launchCtx, KoraMediaPlayerActivity.class);
+                if (resumeExisting) {
+                    intent.putExtra(KoraMediaPlayerActivity.EXTRA_RESUME_EXISTING_SESSION, true);
+                } else {
+                    if (!itemId.isEmpty()) intent.putExtra(KoraMediaPlayerActivity.EXTRA_ITEM_ID, itemId);
+                    if (!playlistId.isEmpty()) intent.putExtra(KoraMediaPlayerActivity.EXTRA_PLAYLIST_ID, playlistId);
+                    if (trackIndex >= 0) intent.putExtra(KoraMediaPlayerActivity.EXTRA_TRACK_INDEX, trackIndex);
+                    if (startPosMs >= 0L) intent.putExtra(KoraMediaPlayerActivity.EXTRA_START_POS_MS, startPosMs);
+                    if (hasBgOverride) {
+                        intent.putExtra(KoraMediaPlayerActivity.EXTRA_HAS_BG_OVERRIDE, true);
+                        intent.putExtra(KoraMediaPlayerActivity.EXTRA_BG_PLAY, bgPlay);
+                    }
+                    if (hasKoSubOverride) {
+                        intent.putExtra(KoraMediaPlayerActivity.EXTRA_HAS_KO_SUB_OVERRIDE, true);
+                        intent.putExtra(KoraMediaPlayerActivity.EXTRA_KO_SUB, koSubtitle);
+                    }
                 }
-                if (hasKoSubOverride) {
-                    intent.putExtra(KoraMediaPlayerActivity.EXTRA_HAS_KO_SUB_OVERRIDE, true);
-                    intent.putExtra(KoraMediaPlayerActivity.EXTRA_KO_SUB, koSubtitle);
-                }
-                if (act == null) {
+                if (validAct == null) {
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 }
-                ctx.startActivity(intent);
+                launchCtx.startActivity(intent);
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
                 call.resolve(ret);
-            } catch (Exception e) {
-                call.reject("미디어 플레이어 실행 실패: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("미디어 플레이어 실행 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             }
         };
-        if (act != null) {
-            act.runOnUiThread(launchTask);
+        if (validAct != null) {
+            validAct.runOnUiThread(launchTask);
         } else {
             launchTask.run();
         }
@@ -19143,46 +19163,14 @@ public class KoraOnDevicePlugin extends Plugin {
     public void controlMediaPlayback(PluginCall call) {
         final String action = call.getString("action", "").trim();
         final long deltaMs = call.getData().optLong("deltaMs", 10_000L);
-        try {
-            Context ctx = getContext();
-            switch (action) {
-                case "play": {
-                    org.videolan.libvlc.MediaPlayer mp = KoraMediaPlaybackService.getMediaPlayer();
-                    if (mp != null && !mp.isReleased() && !mp.isPlaying()) {
-                        KoraMediaPlaybackService.togglePlayPause();
-                    }
-                    break;
-                }
-                case "pause": {
-                    org.videolan.libvlc.MediaPlayer mp = KoraMediaPlaybackService.getMediaPlayer();
-                    if (mp != null && !mp.isReleased() && mp.isPlaying()) {
-                        KoraMediaPlaybackService.togglePlayPause();
-                    }
-                    break;
-                }
-                case "toggle":
-                    KoraMediaPlaybackService.togglePlayPause();
-                    break;
-                case "seek_delta":
-                    KoraMediaPlaybackService.seekDelta(deltaMs);
-                    break;
-                case "next":
-                    KoraMediaPlaybackService.playNext(ctx);
-                    break;
-                case "prev":
-                    KoraMediaPlaybackService.playPreviousOrRewind(ctx);
-                    break;
-                case "stop":
-                    KoraMediaPlaybackService.stopSessionCompletely(ctx);
-                    break;
-                default:
-                    break;
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONObject state = KoraMediaPlaybackService.executeControlActionOnMainThread(getContext(), action, deltaMs);
+                call.resolve(new JSObject(state.toString()));
+            } catch (Throwable e) {
+                call.reject("재생 제어 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             }
-            JSONObject state = KoraMediaPlaybackService.buildPlaybackStateJson();
-            call.resolve(new JSObject(state.toString()));
-        } catch (Exception e) {
-            call.reject("재생 제어 실패: " + e.getMessage());
-        }
+        });
     }
 
     @PluginMethod

@@ -215,41 +215,58 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        initialWindowBrightness = getWindow().getAttributes().screenBrightness;
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        try {
+            WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            initialWindowBrightness = getWindow().getAttributes().screenBrightness;
+            audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
-        touchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
-        edgeGuardPx = dp(20);
+            touchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
+            edgeGuardPx = dp(20);
 
-        loadUserMediaSettings();
-        buildPlayerUi();
-        setupGestureDetectors();
-        applyImmersiveFullscreen();
+            loadUserMediaSettings();
+            buildPlayerUi();
+            setupGestureDetectors();
+            applyImmersiveFullscreen();
 
-        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-            @Override
-            public void handleOnBackPressed() {
-                if (touchLocked) {
-                    Toast.makeText(KoraMediaPlayerActivity.this, "터치 잠금 상태입니다. 자물쇠 버튼을 눌러 해제하세요.", Toast.LENGTH_SHORT).show();
-                    revealUnlockPillTemporarily();
-                    return;
+            getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() {
+                    if (touchLocked) {
+                        Toast.makeText(KoraMediaPlayerActivity.this, "터치 잠금 상태입니다. 자물쇠 버튼을 눌러 해제하세요.", Toast.LENGTH_SHORT).show();
+                        revealUnlockPillTemporarily();
+                        return;
+                    }
+                    exitPlayerCleanly();
                 }
-                exitPlayerCleanly();
-            }
-        });
+            });
 
-        KoraMediaPlaybackService.addObserver(this);
-        handleLaunchIntent(getIntent());
+            KoraMediaPlaybackService.addObserver(this);
+            handleLaunchIntent(getIntent());
+        } catch (Throwable fatalErr) {
+            Toast.makeText(
+                this,
+                "내장 미디어 플레이어 초기화 오류: " + (fatalErr.getMessage() != null ? fatalErr.getMessage() : fatalErr.getClass().getSimpleName()),
+                Toast.LENGTH_LONG
+            ).show();
+            finish();
+        }
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        setIntent(intent);
-        loadUserMediaSettings();
-        handleLaunchIntent(intent);
+        try {
+            setIntent(intent);
+            loadUserMediaSettings();
+            handleLaunchIntent(intent);
+        } catch (Throwable err) {
+            Toast.makeText(
+                this,
+                "미디어 전환 중 오류: " + (err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName()),
+                Toast.LENGTH_LONG
+            ).show();
+        }
     }
 
     private void loadUserMediaSettings() {
@@ -373,7 +390,7 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
             return;
         }
 
-        KoraMediaPlaybackService.QueueTrack initialTrack = queue.get(startQueueIdx);
+        final KoraMediaPlaybackService.QueueTrack initialTrack = queue.get(startQueueIdx);
         boolean defaultBg = initialTrack.isAudio
             ? settings.optBoolean("backgroundPlayForAudio", true)
             : settings.optBoolean("backgroundPlayForVideo", false);
@@ -386,38 +403,81 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
             ? intent.getBooleanExtra(EXTRA_KO_SUB, defaultKoSub)
             : defaultKoSub;
 
-        if (!initialTrack.isAudio) {
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-        } else {
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        }
+        try {
+            if (!initialTrack.isAudio) {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            } else {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            }
 
-        KoraMediaPlaybackService.startQueue(
-            this,
-            queue,
-            startQueueIdx,
-            startPosOverride,
-            bgEnabled,
-            koSubEnabled
-        );
-        updateUiForTrack(initialTrack, startQueueIdx, queue.size());
-        syncControlChips();
-        scheduleAutoHideControls();
+            KoraMediaPlaybackService.startQueue(
+                this,
+                queue,
+                startQueueIdx,
+                startPosOverride,
+                bgEnabled,
+                koSubEnabled,
+                vlcVideoLayout
+            );
+            updateUiForTrack(initialTrack, startQueueIdx, queue.size());
+            syncControlChips();
+            scheduleAutoHideControls();
+        } catch (Throwable startErr) {
+            showStartupFallbackDialog(initialTrack.file, startErr);
+        }
+    }
+
+    private void showStartupFallbackDialog(final File fallbackFile, Throwable err) {
+        String detail = (err != null && err.getMessage() != null && !err.getMessage().isEmpty())
+            ? err.getMessage()
+            : (err != null ? err.getClass().getSimpleName() : "알 수 없는 오류");
+        if (isFinishing() || isDestroyed()) return;
+        if (fallbackFile != null && fallbackFile.isFile()) {
+            try {
+                new AlertDialog.Builder(this)
+                    .setTitle("내장 미디어 엔진 시작 오류")
+                    .setMessage("LibVLC 내장 플레이어를 시작하지 못했습니다 (" + detail + ").\n외부 미디어 플레이어(FileProvider)로 재생하시겠습니까?")
+                    .setCancelable(false)
+                    .setPositiveButton("외부 플레이어로 열기", (d, w) -> {
+                        try {
+                            KoraMediaVaultManager.launchExternalPlayer(this, fallbackFile);
+                        } catch (Exception extErr) {
+                            Toast.makeText(this, "외부 플레이어 실행 실패: " + extErr.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                        finish();
+                    })
+                    .setNegativeButton("닫기", (d, w) -> finish())
+                    .show();
+                return;
+            } catch (Throwable ignored) {}
+        }
+        Toast.makeText(this, "미디어 재생을 시작할 수 없습니다: " + detail, Toast.LENGTH_LONG).show();
+        finish();
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-        applyImmersiveFullscreen();
-        if (vlcVideoLayout != null) {
-            KoraMediaPlaybackService.attachVideoSurface(vlcVideoLayout);
-            MediaPlayer mp = KoraMediaPlaybackService.getMediaPlayer();
-            if (mp != null && !mp.isReleased()) {
-                mp.setVideoScale(SCALE_MODES[currentScaleModeIdx]);
+        try {
+            applyImmersiveFullscreen();
+            if (vlcVideoLayout != null) {
+                if (!KoraMediaPlaybackService.areVideoViewsAttached()) {
+                    KoraMediaPlaybackService.attachVideoSurface(vlcVideoLayout);
+                }
+                MediaPlayer mp = KoraMediaPlaybackService.getMediaPlayer();
+                if (mp != null && !mp.isReleased()) {
+                    mp.setVideoScale(SCALE_MODES[currentScaleModeIdx]);
+                }
             }
+            uiHandler.removeCallbacks(uiTickerRunnable);
+            uiHandler.post(uiTickerRunnable);
+        } catch (Throwable err) {
+            Toast.makeText(
+                this,
+                "비디오 화면 연결 오류: " + (err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName()),
+                Toast.LENGTH_LONG
+            ).show();
         }
-        uiHandler.removeCallbacks(uiTickerRunnable);
-        uiHandler.post(uiTickerRunnable);
     }
 
     @Override
@@ -1290,8 +1350,8 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
         }
         float next = SPEED_PRESETS[nextIdx];
         KoraMediaPlaybackService.setUserPlaybackRate(next);
-        speedChip.setText(String.format(Locale.US, "%.2gx", next));
-        showCenterHud("재생 배속", String.format(Locale.US, "%.2fx", next), 0, false);
+        speedChip.setText(formatSpeedLabel(next));
+        showCenterHud("재생 배속", formatSpeedLabel(next), 0, false);
         uiHandler.removeCallbacks(hideCenterHudRunnable);
         uiHandler.postDelayed(hideCenterHudRunnable, 700L);
         scheduleAutoHideControls();
@@ -1395,7 +1455,7 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
             dp(1)
         ));
 
-        speedChip.setText(String.format(Locale.US, "%.2gx", KoraMediaPlaybackService.getUserPlaybackRate()));
+        speedChip.setText(formatSpeedLabel(KoraMediaPlaybackService.getUserPlaybackRate()));
         syncPlayPauseButton();
     }
 
@@ -1490,17 +1550,23 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
     @Override
     public void onSubtitleStatus(String statusText, boolean busy, boolean error) {
         if (statusText == null || statusText.isEmpty()) return;
-        subtitleStatusBadge.setText((busy ? "⏳ " : (error ? "⚠ " : "✓ ")) + statusText);
-        subtitleStatusBadge.setVisibility(View.VISIBLE);
-        uiHandler.removeCallbacks(hideSubStatusRunnable);
-        if (!busy) {
-            uiHandler.postDelayed(hideSubStatusRunnable, error ? 6000L : 3200L);
-        }
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || subtitleStatusBadge == null) return;
+            subtitleStatusBadge.setText((busy ? "⏳ " : (error ? "⚠ " : "✓ ")) + statusText);
+            subtitleStatusBadge.setVisibility(View.VISIBLE);
+            uiHandler.removeCallbacks(hideSubStatusRunnable);
+            if (!busy) {
+                uiHandler.postDelayed(hideSubStatusRunnable, error ? 6000L : 3200L);
+            }
+        });
     }
 
     @Override
     public void onSubtitleCueChanged() {
-        syncProgressAndSubtitles();
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            syncProgressAndSubtitles();
+        });
     }
 
     @Override
@@ -1513,6 +1579,13 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
     }
 
     // ==================== Formatting Helpers ====================
+
+    private static String formatSpeedLabel(float rate) {
+        if (Math.abs(rate - Math.round(rate * 10f) / 10f) < 0.01f) {
+            return String.format(Locale.US, "%.1fx", rate);
+        }
+        return String.format(Locale.US, "%.2fx", rate);
+    }
 
     private static String formatClock(long ms) {
         long totalSec = Math.max(0L, ms / 1000L);

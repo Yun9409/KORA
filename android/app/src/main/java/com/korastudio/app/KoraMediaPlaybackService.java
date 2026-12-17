@@ -21,6 +21,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.Media;
@@ -90,10 +92,24 @@ public class KoraMediaPlaybackService extends Service {
     private static final List<QueueTrack> sQueue = new ArrayList<>();
     private static int sCurrentIndex = 0;
     private static boolean sBackgroundPlayEnabled = false;
-    private static boolean sServiceRunning = false;
+    private static volatile boolean sServiceRunning = false;
+    private static volatile KoraMediaPlaybackService sActiveService = null;
+    private static volatile boolean sNativeLibsVerified = false;
     private static float sUserPlaybackRate = 1.0f;
     private static long sPendingSeekAfterStartMs = -1L;
     private static Context sAppCtx = null;
+
+    private static void ensureNativeVlcLibrariesLoaded() {
+        if (sNativeLibsVerified) return;
+        try {
+            System.loadLibrary("c++_shared");
+        } catch (Throwable ignored) {}
+        // Pre-verify before LibVLC.loadLibraries() so a link failure throws to our catch block
+        // instead of triggering LibVLC's internal System.exit(1).
+        System.loadLibrary("vlc");
+        System.loadLibrary("vlcjni");
+        sNativeLibsVerified = true;
+    }
 
     public static void addObserver(SessionObserver obs) {
         if (obs != null && !OBSERVERS.contains(obs)) {
@@ -110,14 +126,17 @@ public class KoraMediaPlaybackService extends Service {
     public static synchronized MediaPlayer ensureEngineInitialized(Context ctx) {
         synchronized (SESSION_LOCK) {
             sAppCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            ensureNativeVlcLibrariesLoaded();
             if (sLibVlc == null || sLibVlc.isReleased()) {
-                List<String> vlcArgs = Arrays.asList(
+                // MUST be a mutable ArrayList: org.videolan.libvlc.LibVLC.<init>(Context, List)
+                // mutates the passed list via options.add("--aout=...") and "--android-display-chroma".
+                List<String> vlcArgs = new ArrayList<>(Arrays.asList(
                     "--file-caching=1500",
                     "--network-caching=1500",
                     "--no-drop-late-frames",
                     "--no-skip-frames",
                     "--subsdec-encoding=UTF-8"
-                );
+                ));
                 sLibVlc = new LibVLC(sAppCtx, vlcArgs);
             }
             if (sMediaPlayer == null || sMediaPlayer.isReleased()) {
@@ -255,6 +274,18 @@ public class KoraMediaPlaybackService extends Service {
         boolean backgroundPlay,
         boolean enableKoSubtitle
     ) {
+        startQueue(ctx, tracks, startIndex, overrideStartPosMs, backgroundPlay, enableKoSubtitle, null);
+    }
+
+    public static void startQueue(
+        Context ctx,
+        List<QueueTrack> tracks,
+        int startIndex,
+        long overrideStartPosMs,
+        boolean backgroundPlay,
+        boolean enableKoSubtitle,
+        VLCVideoLayout initialVideoLayout
+    ) {
         if (tracks == null || tracks.isEmpty()) return;
         ensureEngineInitialized(ctx);
         synchronized (SESSION_LOCK) {
@@ -263,6 +294,9 @@ public class KoraMediaPlaybackService extends Service {
             sQueue.addAll(tracks);
             sCurrentIndex = (startIndex >= 0 && startIndex < sQueue.size()) ? startIndex : 0;
             sBackgroundPlayEnabled = backgroundPlay;
+        }
+        if (initialVideoLayout != null) {
+            attachVideoSurface(initialVideoLayout);
         }
         if (sSubtitleEngine != null) {
             sSubtitleEngine.setEnabled(enableKoSubtitle);
@@ -289,26 +323,45 @@ public class KoraMediaPlaybackService extends Service {
         long resumeMs = overrideStartPosMs >= 0L ? overrideStartPosMs : target.initialResumeMs;
         sPendingSeekAfterStartMs = resumeMs > 1000L ? resumeMs : -1L;
 
-        Media media = new Media(sLibVlc, Uri.fromFile(target.file));
-        media.setHWDecoderEnabled(true, false);
-        // Attach external sibling non-ko subtitle as slave if present, while .ko.srt is rendered crisply by our HUD
-        sMediaPlayer.setMedia(media);
-        media.release();
+        try {
+            // Use filesystem path constructor (libvlc_media_new_path) so '#' / '?' / '%' / brackets
+            // and recovered CP949/Shift-JIS UTF-8 characters are converted safely in native vlc_path2uri.
+            Media media = new Media(sLibVlc, target.file.getAbsolutePath());
+            media.setHWDecoderEnabled(true, false);
+            sMediaPlayer.setMedia(media);
+            media.release();
 
-        if (sSubtitleEngine != null) {
-            sSubtitleEngine.bindMediaFile(target.file, 0L);
-            if (resumeMs > 0L) {
-                sSubtitleEngine.notifySeek(resumeMs);
+            if (sSubtitleEngine != null) {
+                sSubtitleEngine.bindMediaFile(target.file, 0L);
+                if (resumeMs > 0L) {
+                    sSubtitleEngine.notifySeek(resumeMs);
+                }
             }
-        }
 
-        sMediaPlayer.play();
-        sMediaPlayer.setRate(sUserPlaybackRate);
+            sMediaPlayer.play();
+            sMediaPlayer.setRate(sUserPlaybackRate);
+        } catch (Throwable playErr) {
+            for (SessionObserver o : OBSERVERS) {
+                o.onCodecError(target);
+            }
+            return;
+        }
 
         for (SessionObserver o : OBSERVERS) {
             o.onTrackChanged(target, index, total);
         }
         refreshServiceNotificationIfActive();
+    }
+
+    public static boolean areVideoViewsAttached() {
+        synchronized (SESSION_LOCK) {
+            if (sMediaPlayer == null || sMediaPlayer.isReleased()) return false;
+            try {
+                return sMediaPlayer.getVLCVout().areViewsAttached();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
     }
 
     public static void attachVideoSurface(VLCVideoLayout videoLayout) {
@@ -433,6 +486,62 @@ public class KoraMediaPlaybackService extends Service {
         } catch (Throwable ignored) {}
     }
 
+    public static JSONObject executeControlActionOnMainThread(Context ctx, String action, long deltaMs) {
+        final Runnable task = () -> {
+            switch (action != null ? action : "") {
+                case "play": {
+                    MediaPlayer mp = getMediaPlayer();
+                    if (mp != null && !mp.isReleased() && !mp.isPlaying()) {
+                        togglePlayPause();
+                    }
+                    break;
+                }
+                case "pause": {
+                    MediaPlayer mp = getMediaPlayer();
+                    if (mp != null && !mp.isReleased() && mp.isPlaying()) {
+                        togglePlayPause();
+                    }
+                    break;
+                }
+                case "toggle":
+                    togglePlayPause();
+                    break;
+                case "seek_delta":
+                    seekDelta(deltaMs);
+                    break;
+                case "next":
+                    playNext(ctx);
+                    break;
+                case "prev":
+                    playPreviousOrRewind(ctx);
+                    break;
+                case "stop":
+                    stopSessionCompletely(ctx);
+                    break;
+                default:
+                    break;
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            CountDownLatch latch = new CountDownLatch(1);
+            MAIN_HANDLER.post(() -> {
+                try {
+                    task.run();
+                } finally {
+                    latch.countDown();
+                }
+            });
+            try {
+                latch.await(2500L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return buildPlaybackStateJson();
+    }
+
     public static JSONObject buildPlaybackStateJson() {
         JSONObject o = new JSONObject();
         try {
@@ -495,6 +604,11 @@ public class KoraMediaPlaybackService extends Service {
     }
 
     private static void startOrRefreshForegroundService(Context ctx) {
+        KoraMediaPlaybackService running = sActiveService;
+        if (sServiceRunning && running != null) {
+            MAIN_HANDLER.post(running::refreshActiveNotificationInternal);
+            return;
+        }
         Context eff = ctx != null ? ctx : sAppCtx;
         if (eff == null) return;
         try {
@@ -505,8 +619,11 @@ public class KoraMediaPlaybackService extends Service {
     }
 
     private static void refreshServiceNotificationIfActive() {
-        if (!sServiceRunning || sAppCtx == null) return;
-        startOrRefreshForegroundService(sAppCtx);
+        if (!sServiceRunning) return;
+        KoraMediaPlaybackService running = sActiveService;
+        if (running != null) {
+            MAIN_HANDLER.post(running::refreshActiveNotificationInternal);
+        }
     }
 
     // ==================== Foreground Service Implementation ====================
@@ -516,17 +633,54 @@ public class KoraMediaPlaybackService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        sActiveService = this;
         sServiceRunning = true;
-        ensureChannel();
+        try {
+            ensureChannel();
+        } catch (Throwable ignored) {}
         initMediaSession();
+    }
+
+    private void refreshActiveNotificationInternal() {
+        if (!sServiceRunning) return;
+        QueueTrack cur = getCurrentTrack();
+        if (cur == null) return;
+        try {
+            updateMediaSessionState(cur);
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) {
+                nm.notify(NOTIFICATION_ID, buildMediaNotification(cur));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void promoteToForegroundSafely(Notification notif) {
+        if (notif == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIFICATION_ID, notif);
+        }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        sActiveService = this;
         sServiceRunning = true;
         String action = intent != null ? intent.getAction() : null;
         if (ACTION_STOP_CLOSE.equals(action)) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
+            // Always satisfy startForegroundService() contract first to prevent 5s FGS crash on Android 12+
+            try {
+                ensureChannel();
+                Notification stopNotif = new Notification.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_kora_notif)
+                    .setContentTitle("미디어 재생 종료")
+                    .build();
+                promoteToForegroundSafely(stopNotif);
+            } catch (Throwable ignored) {}
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } catch (Throwable ignored) {}
             sServiceRunning = false;
             stopSessionCompletely(this);
             stopSelf();
@@ -541,21 +695,29 @@ public class KoraMediaPlaybackService extends Service {
 
         QueueTrack cur = getCurrentTrack();
         if (cur == null) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
+            try {
+                ensureChannel();
+                Notification idleNotif = new Notification.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_kora_notif)
+                    .setContentTitle("미디어 대기 중")
+                    .build();
+                promoteToForegroundSafely(idleNotif);
+            } catch (Throwable ignored) {}
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } catch (Throwable ignored) {}
             sServiceRunning = false;
             stopSelf();
             return START_NOT_STICKY;
         }
 
-        updateMediaSessionState(cur);
-        Notification notif = buildMediaNotification(cur);
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-            } else {
-                startForeground(NOTIFICATION_ID, notif);
-            }
+            ensureChannel();
+            updateMediaSessionState(cur);
+            Notification notif = buildMediaNotification(cur);
+            promoteToForegroundSafely(notif);
         } catch (Throwable e) {
+            sServiceRunning = false;
             stopSelf();
         }
         return START_NOT_STICKY;
@@ -731,6 +893,9 @@ public class KoraMediaPlaybackService extends Service {
     @Override
     public void onDestroy() {
         sServiceRunning = false;
+        if (sActiveService == this) {
+            sActiveService = null;
+        }
         if (mediaSession != null) {
             try {
                 mediaSession.setActive(false);

@@ -1,5 +1,6 @@
 package com.korastudio.app;
 
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
@@ -472,19 +473,48 @@ public final class KoraMediaVaultManager {
     }
 
     public static File resolveVaultItemDir(Context ctx, String itemId) {
-        if (ctx == null || itemId == null || itemId.trim().isEmpty()) return null;
-        String cleanId = sanitizeId(itemId);
-        if (cleanId.isEmpty()) return null;
-        File ronaDir = getRonaVaultMediaDir(ctx);
-        if (ronaDir != null) {
-            File cand = new File(ronaDir, cleanId);
-            if (cand.isDirectory()) return cand;
+        if (ctx == null || itemId == null) return null;
+        String rawTrimmed = itemId.trim();
+        if (rawTrimmed.isEmpty()
+            || ".".equals(rawTrimmed)
+            || "..".equals(rawTrimmed)
+            || rawTrimmed.indexOf('/') >= 0
+            || rawTrimmed.indexOf('\\') >= 0
+            || rawTrimmed.indexOf('\0') >= 0) {
+            return null;
         }
-        File legacyDir = getLegacyKoraVaultMediaDir(ctx);
-        if (legacyDir != null) {
-            File cand = new File(legacyDir, cleanId);
-            if (cand.isDirectory()) return cand;
+        File internalBase = ctx.getFilesDir();
+        File[] candidateRoots = new File[] {
+            getRonaVaultMediaDir(ctx),
+            getLegacyKoraVaultMediaDir(ctx),
+            internalBase != null ? new File(new File(internalBase, WebUiBrowserActivity.RONA_VAULT_DIR), WebUiBrowserActivity.KORA_VAULT_MEDIA_SUBDIR) : null,
+            internalBase != null ? new File(new File(internalBase, WebUiBrowserActivity.LEGACY_KORA_VAULT_DIR), WebUiBrowserActivity.KORA_VAULT_MEDIA_SUBDIR) : null
+        };
+        // 1. Exact directory match (supports Korean/Japanese/spaces/brackets copied via PC MTP)
+        for (File root : candidateRoots) {
+            File matched = resolveChildDirStrictlyInsideRoot(root, rawTrimmed);
+            if (matched != null) return matched;
         }
+        // 2. Fallback to ASCII-sanitized legacy ID
+        String cleanId = sanitizeId(rawTrimmed);
+        if (!cleanId.isEmpty() && !cleanId.equals(rawTrimmed)) {
+            for (File root : candidateRoots) {
+                File matched = resolveChildDirStrictlyInsideRoot(root, cleanId);
+                if (matched != null) return matched;
+            }
+        }
+        return null;
+    }
+
+    private static File resolveChildDirStrictlyInsideRoot(File root, String childName) {
+        if (root == null || !root.isDirectory() || childName == null || childName.isEmpty()) return null;
+        try {
+            String rootPrefix = root.getCanonicalPath() + File.separator;
+            File cand = new File(root, childName);
+            if (cand.isDirectory() && cand.getCanonicalPath().startsWith(rootPrefix)) {
+                return cand;
+            }
+        } catch (Throwable ignored) {}
         return null;
     }
 
@@ -864,16 +894,18 @@ public final class KoraMediaVaultManager {
         if (ctx == null || mediaFile == null || !mediaFile.isFile()) {
             throw new IOException("재생할 미디어 파일을 찾을 수 없습니다.");
         }
+        File canonicalMedia = mediaFile.getCanonicalFile();
         String authority = ctx.getPackageName() + ".fileprovider";
-        Uri contentUri = FileProvider.getUriForFile(ctx, authority, mediaFile);
-        String mime = guessMediaMimeType(mediaFile.getName());
+        Uri contentUri = FileProvider.getUriForFile(ctx, authority, canonicalMedia);
+        String mime = guessMediaMimeType(canonicalMedia.getName());
 
         Intent viewIntent = new Intent(Intent.ACTION_VIEW);
         viewIntent.setDataAndType(contentUri, mime);
+        viewIntent.setClipData(ClipData.newRawUri("", contentUri));
         viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
 
         Intent chooser = Intent.createChooser(viewIntent, "외부 미디어 플레이어로 열기");
-        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
         ctx.startActivity(chooser);
         return contentUri;
     }
