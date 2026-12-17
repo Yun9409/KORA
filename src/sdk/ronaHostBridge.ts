@@ -197,6 +197,7 @@ const ALL_CAPABILITIES: RonaPermission[] = [
   'fs',
   'encoding',
   'games',
+  'media',
 ];
 
 function toRonaMemory(node: LtmMemoryNode): RonaMemoryEntry {
@@ -1901,6 +1902,296 @@ export function createRonaHostBridge(
             boxes,
             usedEngine: s.activeLlmRuntime,
           });
+          return;
+        }
+
+        // ==================== Media Vault & LibVLC Player ====================
+
+        case 'media.listVault': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ items: [], vaultPath: 'rona_vault/media' });
+            return;
+          }
+          sendOk(await KoraOnDevice.listMediaVault());
+          return;
+        }
+
+        case 'media.importZip': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('비공개 ZIP 미디어 보관함 가져오기는 Android 앱 환경에서 지원됩니다.');
+          }
+          const charset = typeof params.charset === 'string' ? params.charset : 'auto';
+          const res = await KoraOnDevice.importMediaVaultZip({ charset });
+          if (res?.cancelled) {
+            sendOk(null);
+            return;
+          }
+          sendOk(res);
+          return;
+        }
+
+        case 'media.pickFiles': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('미디어 파일 가져오기는 Android 앱 환경에서 지원됩니다.');
+          }
+          const res = await KoraOnDevice.pickMediaVaultFiles({
+            multiple: params.multiple !== false,
+            title: typeof params.title === 'string' ? params.title : undefined,
+          });
+          if (res?.cancelled) {
+            sendOk(null);
+            return;
+          }
+          sendOk(res);
+          return;
+        }
+
+        case 'media.deleteItem': {
+          const id = typeof params.id === 'string' ? params.id : '';
+          if (!id) throw new Error('삭제할 미디어 항목 ID가 필요합니다.');
+          if (!isNativeAndroidApp()) {
+            sendOk({ ok: false });
+            return;
+          }
+          sendOk(await KoraOnDevice.deleteMediaVaultItem({ id }));
+          return;
+        }
+
+        case 'media.deleteSourceZip': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ ok: false, deleted: false, message: 'Android 앱 환경에서만 지원됩니다.' });
+            return;
+          }
+          sendOk(
+            await KoraOnDevice.deleteMediaSourceZip({
+              sourceZipToken:
+                typeof params.sourceZipToken === 'string' ? params.sourceZipToken : undefined,
+              sourceZipPath:
+                typeof params.sourceZipPath === 'string' ? params.sourceZipPath : undefined,
+            })
+          );
+          return;
+        }
+
+        case 'media.getStreamUrl': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('HTTP Range 미디어 스트리밍은 Android 앱 환경에서 지원됩니다.');
+          }
+          sendOk(
+            await KoraOnDevice.getMediaStreamUrl({
+              itemId: String(params.itemId || ''),
+              trackIndex: typeof params.trackIndex === 'number' ? params.trackIndex : 0,
+              relPath: typeof params.relPath === 'string' ? params.relPath : undefined,
+            })
+          );
+          return;
+        }
+
+        case 'media.openPlayer': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('전용 LibVLC 미디어 플레이어는 Android 앱 환경에서 실행됩니다.');
+          }
+          sendOk(
+            await KoraOnDevice.openMediaPlayer({
+              itemId: typeof params.itemId === 'string' ? params.itemId : undefined,
+              trackIndex: typeof params.trackIndex === 'number' ? params.trackIndex : undefined,
+              playlistId: typeof params.playlistId === 'string' ? params.playlistId : undefined,
+              startPositionMs:
+                typeof params.startPositionMs === 'number' ? params.startPositionMs : undefined,
+              backgroundPlay:
+                typeof params.backgroundPlay === 'boolean' ? params.backgroundPlay : undefined,
+              koSubtitle:
+                typeof params.koSubtitle === 'boolean' ? params.koSubtitle : undefined,
+            })
+          );
+          return;
+        }
+
+        case 'media.openExternalPlayer': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('FileProvider 외부 플레이어 호출은 Android 앱 환경에서 지원됩니다.');
+          }
+          sendOk(
+            await KoraOnDevice.openExternalMediaPlayer({
+              itemId: String(params.itemId || ''),
+              trackIndex: typeof params.trackIndex === 'number' ? params.trackIndex : 0,
+              relPath: typeof params.relPath === 'string' ? params.relPath : undefined,
+            })
+          );
+          return;
+        }
+
+        case 'media.getPlaybackState': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ active: false, backgroundServiceRunning: false });
+            return;
+          }
+          sendOk(await KoraOnDevice.getMediaPlaybackState());
+          return;
+        }
+
+        case 'media.controlPlayback': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ active: false, backgroundServiceRunning: false });
+            return;
+          }
+          const action =
+            params.action === 'play' ||
+            params.action === 'pause' ||
+            params.action === 'toggle' ||
+            params.action === 'seek_delta' ||
+            params.action === 'next' ||
+            params.action === 'prev' ||
+            params.action === 'stop'
+              ? params.action
+              : 'toggle';
+          sendOk(
+            await KoraOnDevice.controlMediaPlayback({
+              action,
+              deltaMs: typeof params.deltaMs === 'number' ? params.deltaMs : undefined,
+            })
+          );
+          return;
+        }
+
+        case 'media.getPlaylists': {
+          if (!isNativeAndroidApp()) {
+            const webPl = (await ronaStorageGet(options.packId, '__media_playlists_v1', 'shared')) as unknown;
+            sendOk(Array.isArray(webPl) ? webPl : []);
+            return;
+          }
+          const res = await KoraOnDevice.getMediaPlaylists();
+          sendOk(Array.isArray(res?.playlists) ? res.playlists : []);
+          return;
+        }
+
+        case 'media.savePlaylists': {
+          const playlists = Array.isArray(params.playlists)
+            ? (params.playlists as Array<Record<string, unknown>>)
+            : [];
+          if (!isNativeAndroidApp()) {
+            await ronaStorageSet(options.packId, '__media_playlists_v1', playlists, 'shared');
+            sendOk(playlists);
+            return;
+          }
+          const res = await KoraOnDevice.saveMediaPlaylists({ playlists });
+          sendOk(Array.isArray(res?.playlists) ? res.playlists : playlists);
+          return;
+        }
+
+        case 'media.getSettings': {
+          const webFallbackSettings = {
+            koSubtitleEnabled: false,
+            sourceLanguage: 'auto',
+            lookAheadSec: 12,
+            translationEngine: 'translategemma',
+            translationContextSize: 768,
+            translateGemmaModelPath: '',
+            uncensoredGgufModelPath: '',
+            remoteApiBaseUrl: '',
+            remoteApiKey: '',
+            remoteApiModel: '',
+            doubleTapSeekSec: 10,
+            longPressSpeed: 2.0,
+            seekSensitivity: 1.0,
+            verticalSensitivity: 1.0,
+            subtitleFontSizeSp: 18,
+            subtitleBottomMarginDp: 48,
+            backgroundPlayForAudio: true,
+            backgroundPlayForVideo: false,
+            autoRestoreMainLlmOnExit: false,
+          };
+          if (!isNativeAndroidApp()) {
+            const saved = (await ronaStorageGet(options.packId, '__media_settings_v1', 'shared')) as Record<string, unknown> | null;
+            sendOk({ ...webFallbackSettings, ...(saved || {}) });
+            return;
+          }
+          sendOk(await KoraOnDevice.getMediaSettings());
+          return;
+        }
+
+        case 'media.saveSettings': {
+          const patch =
+            params.patch && typeof params.patch === 'object'
+              ? (params.patch as Record<string, unknown>)
+              : {};
+          if (!isNativeAndroidApp()) {
+            const prev = (await ronaStorageGet(options.packId, '__media_settings_v1', 'shared')) as Record<string, unknown> | null;
+            const merged = { ...(prev || {}), ...patch };
+            await ronaStorageSet(options.packId, '__media_settings_v1', merged, 'shared');
+            sendOk(merged);
+            return;
+          }
+          sendOk(await KoraOnDevice.saveMediaSettings({ patch }));
+          return;
+        }
+
+        case 'media.getSubtitleStatus': {
+          if (!isNativeAndroidApp()) {
+            sendOk({
+              asrReady: false,
+              asrModelDir: 'rona_vault/asr_models/sensevoice-small',
+              asrModelName: 'SenseVoice-small (int8)',
+              translateGemmaReady: false,
+              translateGemmaCandidates: [],
+              ggufCandidates: [],
+              aiCoreAvailable: false,
+            });
+            return;
+          }
+          sendOk(await KoraOnDevice.getMediaSubtitleStatus());
+          return;
+        }
+
+        case 'media.downloadAsrModel': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('SenseVoice-small 온디바이스 모델 다운로드는 Android 앱 환경에서 지원됩니다.');
+          }
+          const controller = new AbortController();
+          activeControllers.set(req.requestId, { controller, label: 'SenseVoice-small 다운로드 중…' });
+          updateActivity();
+          let listenerHandle: { remove: () => Promise<void> } | null = null;
+          const onAbort = () => {
+            void KoraOnDevice.cancelMediaAsrModelDownload().catch(() => undefined);
+          };
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          try {
+            if (typeof KoraOnDevice.addListener === 'function') {
+              listenerHandle = await KoraOnDevice.addListener('mediaAsrDownloadProgress', (ev) => {
+                postToIframe({
+                  __ronaStreamChunk: true,
+                  requestId: req.requestId,
+                  chunk: ev,
+                });
+              });
+            }
+            const status = await KoraOnDevice.downloadMediaAsrModel();
+            if (controller.signal.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+            sendOk(status);
+          } finally {
+            controller.signal.removeEventListener('abort', onAbort);
+            if (listenerHandle) {
+              await listenerHandle.remove().catch(() => undefined);
+            }
+            activeControllers.delete(req.requestId);
+            updateActivity();
+          }
+          return;
+        }
+
+        case 'media.clearSubtitleCache': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ ok: false, deletedCount: 0 });
+            return;
+          }
+          sendOk(
+            await KoraOnDevice.clearMediaSubtitleCache({
+              itemId: String(params.itemId || ''),
+              trackIndex: typeof params.trackIndex === 'number' ? params.trackIndex : undefined,
+            })
+          );
           return;
         }
 

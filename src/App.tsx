@@ -109,6 +109,11 @@ const RpgMakerPlayerView = lazy(() =>
 const LocaleEmulatorView = lazy(() =>
   import('./components/LocaleEmulatorView').then((m) => ({ default: m.LocaleEmulatorView }))
 );
+const MediaPlayerFallbackView = lazy(() =>
+  import('./components/MediaPlayerFallbackView').then((m) => ({
+    default: m.MediaPlayerFallbackView,
+  }))
+);
 const AiCoreHubView = lazy(() =>
   import('./components/AiCoreHubView').then((m) => ({ default: m.AiCoreHubView }))
 );
@@ -344,6 +349,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   workshop: '공방',
   rpgmaker: '게임',
   locale: '언어 복구',
+  media: '미디어',
   models: '설정',
   model_hub: '모델 허브',
   aicore: 'AI Core',
@@ -1784,6 +1790,9 @@ export default function App() {
         case 'builtin_locale':
           navigateToTab('locale');
           return;
+        case 'builtin_media':
+          navigateToTab('media');
+          return;
         case 'custom_endpoint':
           if (pack.openInNativeBrowser && isNativeAndroidApp() && pack.endpointUrl) {
             try {
@@ -1885,6 +1894,13 @@ export default function App() {
     const mod = getActiveSlotOverrideModule('encoding-fix');
     if (!mod) return null;
     if (slotLoadBypass['encoding-fix'] === `${mod.moduleId}@${mod.activeVersion}`) return null;
+    return mod;
+  }, [installedRonaModules, slotLoadBypass]);
+
+  const activeMediaSlotMod = useMemo(() => {
+    const mod = getActiveSlotOverrideModule('media-player');
+    if (!mod) return null;
+    if (slotLoadBypass['media-player'] === `${mod.moduleId}@${mod.activeVersion}`) return null;
     return mod;
   }, [installedRonaModules, slotLoadBypass]);
 
@@ -2352,6 +2368,7 @@ export default function App() {
     workshop: t('app.workshop'),
     rpgmaker: t('app.rpgmaker'),
     locale: t('app.locale'),
+    media: t('app.media'),
     models: t('app.settings'),
     model_hub: '모델 허브',
     aicore: 'AI Core',
@@ -3004,6 +3021,47 @@ export default function App() {
               ) : (
                 <LocaleEmulatorView
                   onOpenRpgMaker={() => navigateToTab('rpgmaker')}
+                />
+              ))}
+
+            {activeTab === 'media' &&
+              (activeMediaSlotMod ? (
+                <CustomPackRunner
+                  pack={buildCartridgeFromRonaModule(activeMediaSlotMod)}
+                  settings={settings}
+                  models={models}
+                  characters={characters}
+                  activeCharId={activeCharId}
+                  sessionsByChar={sessionsByChar}
+                  activeSessionByChar={activeSessionByChar}
+                  personas={personas}
+                  activePersonaId={activePersonaId}
+                  ltmMemories={ltmMemories}
+                  onUpsertLtmMemories={handleUpsertModuleLtm}
+                  onDeleteLtmMemories={handleDeleteModuleLtm}
+                  onUpdateSettings={updateSettings}
+                  onOpenModelHub={openModelHubWithContext}
+                  onNavigate={(target) => navigateToTab(target)}
+                  onOpenMiniApp={handleOpenMiniAppById}
+                  slotOverride={{
+                    slot: 'media-player',
+                    moduleId: activeMediaSlotMod.moduleId,
+                    version: activeMediaSlotMod.activeVersion,
+                    onFallbackToBuiltin: (disableModule) => {
+                      if (disableModule) {
+                        setRonaModuleEnabled(activeMediaSlotMod.moduleId, false);
+                      } else {
+                        setSlotLoadBypass((prev) => ({
+                          ...prev,
+                          'media-player': `${activeMediaSlotMod.moduleId}@${activeMediaSlotMod.activeVersion}`,
+                        }));
+                      }
+                    },
+                  }}
+                />
+              ) : (
+                <MediaPlayerFallbackView
+                  onOpenVaultModal={() => setVaultOpen(true)}
                 />
               ))}
 

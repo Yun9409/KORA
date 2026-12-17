@@ -228,6 +228,10 @@ public class MainActivity extends BridgeActivity {
                     if (rpgMaker != null) {
                         return rpgMaker;
                     }
+                    WebResourceResponse vaultMedia = KoraMediaVaultManager.tryServeWebViewMediaRequest(MainActivity.this, request);
+                    if (vaultMedia != null) {
+                        return vaultMedia;
+                    }
                     WebResourceResponse risuOta = tryServeRisuOtaFile(request);
                     if (risuOta != null) {
                         return risuOta;

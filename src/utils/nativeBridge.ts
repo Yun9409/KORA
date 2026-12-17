@@ -1181,6 +1181,76 @@ export interface KoraOnDevicePlugin {
   setAppLocale(options: {
     language: string;
   }): Promise<{ ok: boolean; language: string }>;
+  listMediaVault(): Promise<{
+    items: Array<Record<string, unknown>>;
+    vaultPath: string;
+    legacyVaultPath?: string;
+  }>;
+  importMediaVaultZip(options?: {
+    charset?: string;
+  }): Promise<Record<string, unknown>>;
+  pickMediaVaultFiles(options?: {
+    multiple?: boolean;
+    title?: string;
+  }): Promise<Record<string, unknown>>;
+  deleteMediaVaultItem(options: { id: string }): Promise<{ ok: boolean }>;
+  deleteMediaSourceZip(options: {
+    sourceZipToken?: string;
+    sourceZipPath?: string;
+  }): Promise<{ ok: boolean; deleted: boolean; message: string }>;
+  getMediaStreamUrl(options: {
+    itemId: string;
+    trackIndex?: number;
+    relPath?: string;
+  }): Promise<{
+    url: string;
+    webViewUrl: string;
+    mimeType: string;
+    sizeBytes: number;
+    rangeSupported: boolean;
+  }>;
+  openMediaPlayer(options: {
+    itemId?: string;
+    trackIndex?: number;
+    playlistId?: string;
+    startPositionMs?: number;
+    backgroundPlay?: boolean;
+    koSubtitle?: boolean;
+  }): Promise<{ ok: boolean }>;
+  openExternalMediaPlayer(options: {
+    itemId: string;
+    trackIndex?: number;
+    relPath?: string;
+  }): Promise<{ ok: boolean; uri?: string }>;
+  getMediaPlaybackState(): Promise<Record<string, unknown>>;
+  controlMediaPlayback(options: {
+    action: 'play' | 'pause' | 'toggle' | 'seek_delta' | 'next' | 'prev' | 'stop';
+    deltaMs?: number;
+  }): Promise<Record<string, unknown>>;
+  getMediaPlaylists(): Promise<{ playlists: Array<Record<string, unknown>> }>;
+  saveMediaPlaylists(options: {
+    playlists: Array<Record<string, unknown>>;
+  }): Promise<{ playlists: Array<Record<string, unknown>> }>;
+  getMediaSettings(): Promise<Record<string, unknown>>;
+  saveMediaSettings(options: {
+    patch: Record<string, unknown>;
+  }): Promise<Record<string, unknown>>;
+  getMediaSubtitleStatus(): Promise<Record<string, unknown>>;
+  downloadMediaAsrModel(): Promise<Record<string, unknown>>;
+  cancelMediaAsrModelDownload(): Promise<{ ok: boolean }>;
+  clearMediaSubtitleCache(options: {
+    itemId: string;
+    trackIndex?: number;
+  }): Promise<{ ok: boolean; deletedCount: number }>;
+  addListener?(
+    eventName: 'mediaAsrDownloadProgress',
+    listenerFunc: (event: {
+      phase: string;
+      percent: number;
+      downloadedMB?: number;
+      totalMB?: number;
+    }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
   addListener?(
     eventName: 'liteRtChunk',
     listenerFunc: (event: { requestId?: string; delta?: string; replace?: boolean; text?: string }) => void

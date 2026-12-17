@@ -10,6 +10,7 @@ export type AppTab =
   | 'workshop'
   | 'rpgmaker'
   | 'locale'
+  | 'media'
   | 'models'
   | 'model_hub'
   | 'aicore'

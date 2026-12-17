@@ -216,6 +216,19 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     createdAt: 'builtin',
   },
   {
+    id: 'pack-media',
+    name: '미디어',
+    subtitle: '비공개 미디어 보관함 · 실시간 자막',
+    version: 'builtin',
+    author: 'Rona',
+    kind: 'builtin_media',
+    icon: 'film',
+    accent: '#F43F5E',
+    mounted: true,
+    builtin: true,
+    createdAt: 'builtin',
+  },
+  {
     id: 'pack-chat',
     name: '채팅',
     subtitle: '가벼운 1:1 대화',
@@ -543,6 +556,7 @@ const VALID_ICONS: CartridgeIconKey[] = [
   'wand',
   'gamepad',
   'languages',
+  'film',
 ];
 
 function resolveSafeCustomPackId(rawId: unknown, prefix = 'pack-custom'): string {

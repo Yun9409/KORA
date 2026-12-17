@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="apk_updates" path="updates/" />
+    <external-files-path name="rona_vault_media" path="rona_vault/media/" />
+    <external-files-path name="kora_vault_media" path="kora_vault/media/" />
+    <files-path name="internal_rona_vault_media" path="rona_vault/media/" />
+    <files-path name="internal_kora_vault_media" path="kora_vault/media/" />
+    <external-path name="external_storage_root" path="." />
 </paths>

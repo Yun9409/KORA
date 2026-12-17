@@ -260,6 +260,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean llamaSupportsDraftMaxFlag = false;
     private volatile boolean llamaSupportsDraftMinFlag = false;
     private volatile boolean llamaSupportsDraftModelFlag = false;
+    private volatile boolean llamaSupportsSlotSavePathFlag = false;
     private volatile String localLlmApiToken = "";
 
     // Embedded stable-diffusion.cpp (sd-server) process state
@@ -4280,6 +4281,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaSupportsDraftModelFlag = helpOut.contains("--model-draft")
                     || helpOut.contains("-md ")
                     || helpOut.contains("-md,");
+                llamaSupportsSlotSavePathFlag = helpOut.contains("--slot-save-path");
                 llamaCapsProbed = true;
             }
         } catch (Exception ignored) {
@@ -4421,6 +4423,13 @@ public class KoraOnDevicePlugin extends Plugin {
         if (llamaSupportsApiKeyFlag) {
             cmd.add("--api-key");
             cmd.add(getOrCreateLocalLlmApiToken());
+        }
+        if (llamaSupportsSlotSavePathFlag && !hasCliFlag(extraArgs, "--slot-save-path")) {
+            File slotSaveDir = getLlamaSlotSnapshotDir();
+            if (slotSaveDir != null) {
+                cmd.add("--slot-save-path");
+                cmd.add(slotSaveDir.getAbsolutePath());
+            }
         }
         if (llamaSupportsReasoningFormatFlag && ("deepseek".equalsIgnoreCase(reasoningFormat) || "none".equalsIgnoreCase(reasoningFormat))) {
             cmd.add("--reasoning-format");
@@ -16566,10 +16575,23 @@ public class KoraOnDevicePlugin extends Plugin {
         if (lastIo != null) throw lastIo;
     }
 
+    private static final long MAX_MEDIA_VAULT_ARCHIVE_BYTES = 32L * 1024L * 1024L * 1024L; // 32 GB
+
     private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir, String preferredCharset) throws IOException {
+        unzipArchiveStreamWithLimit(ctx, uri, destDir, preferredCharset, MAX_RPG_GAME_ARCHIVE_BYTES, "게임");
+    }
+
+    private void unzipArchiveStreamWithLimit(
+        Context ctx,
+        Uri uri,
+        File destDir,
+        String preferredCharset,
+        long maxArchiveBytes,
+        String archiveLabel
+    ) throws IOException {
         Charset[] charsets = buildZipCandidateCharsets(preferredCharset);
 
-        // 0. Check archive size against generous 5 GB ceiling & detect unsupported .7z/.rar early
+        // 0. Check archive size against ceiling & detect unsupported .7z/.rar early
         File directFile = null;
         try {
             String resolved = resolveRealPathFromUri(ctx, uri, queryDisplayName(ctx, uri));
@@ -16582,9 +16604,10 @@ public class KoraOnDevicePlugin extends Plugin {
         } catch (Throwable ignored) {}
 
         long archiveBytes = directFile != null ? directFile.length() : queryDisplaySize(ctx, uri);
-        if (archiveBytes > MAX_RPG_GAME_ARCHIVE_BYTES) {
+        if (archiveBytes > maxArchiveBytes) {
             double sizeGb = archiveBytes / (1024.0 * 1024.0 * 1024.0);
-            throw new IOException(String.format(Locale.US, "게임 압축 파일 용량(%.2f GB)이 최대 허용 용량(5 GB)을 초과합니다. 압축을 풀어 [폴더 추가]로 등록해 주세요.", sizeGb));
+            double limitGb = maxArchiveBytes / (1024.0 * 1024.0 * 1024.0);
+            throw new IOException(String.format(Locale.US, "%s 압축 파일 용량(%.2f GB)이 최대 허용 용량(%.0f GB)을 초과합니다.", archiveLabel, sizeGb, limitGb));
         }
 
         // Quick magic byte check for .7z / .rar before doing any heavy work
@@ -16652,8 +16675,9 @@ public class KoraOnDevicePlugin extends Plugin {
                         int n;
                         while ((n = rawIn.read(copyBuf)) > 0) {
                             copied += n;
-                            if (copied > MAX_RPG_GAME_ARCHIVE_BYTES) {
-                                throw new IOException("게임 압축 파일 용량이 최대 허용 용량(5 GB)을 초과합니다.");
+                            if (copied > maxArchiveBytes) {
+                                double limitGb = maxArchiveBytes / (1024.0 * 1024.0 * 1024.0);
+                                throw new IOException(String.format(Locale.US, "%s 압축 파일 용량이 최대 허용 용량(%.0f GB)을 초과합니다.", archiveLabel, limitGb));
                             }
                             fos.write(copyBuf, 0, n);
                         }
@@ -18465,6 +18489,812 @@ public class KoraOnDevicePlugin extends Plugin {
         } else {
             openTask.run();
         }
+    }
+
+    // ==================== 9. RONA Media Vault, LibVLC Player & Auto-Swap Subtitle Bridge ====================
+
+    private volatile String pendingMediaZipCharset = "auto";
+    private volatile String pendingMediaPickTitle = "";
+    private final AtomicBoolean activeMediaAsrDownloadCancel = new AtomicBoolean(false);
+
+    // Saved Main LLM state during Subtitle Auto-Swap
+    private volatile boolean mediaSubtitleSwapActive = false;
+    private volatile String mediaSubtitleSwapModelName = "";
+    private volatile String savedMainLlmModelPath = "";
+    private volatile String savedMainLlmMmprojPath = "";
+    private volatile int savedMainLlmPort = 8080;
+    private volatile int savedMainLlmCtx = 4096;
+    private volatile boolean savedMainSlot0SnapshotReady = false;
+    private static final String MAIN_SLOT0_SNAPSHOT_FILE = "main_rp_slot0.bin";
+
+    private File getLlamaSlotSnapshotDir() {
+        Context ctx = getContext();
+        if (ctx == null) return null;
+        File dir = new File(ctx.getFilesDir(), "llama_slot_snapshots");
+        if (!dir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        return dir.isDirectory() ? dir : null;
+    }
+
+    private boolean postLlamaSlotAction(int port, int slotId, String action, String filename) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("http://127.0.0.1:" + port + "/slots/" + slotId + "?action=" + action);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4_000);
+            conn.setReadTimeout(25_000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            String token = getOrCreateLocalLlmApiToken();
+            if (token != null && !token.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
+            JSONObject body = new JSONObject();
+            body.put("filename", filename);
+            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(bytes);
+                os.flush();
+            }
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 300;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    static String prepareMediaSubtitleLlmSwapStatic(Context ctx, File targetGguf, int requestedCtx) {
+        WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
+        KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
+        if (plugin == null) {
+            return "네이티브 온디바이스 엔진 플러그인이 아직 초기화되지 않았습니다.";
+        }
+        return plugin.prepareMediaSubtitleLlmSwapInternal(ctx, targetGguf, requestedCtx);
+    }
+
+    static void releaseMediaSubtitleLlmSwapStatic(boolean restoreMainLlm) {
+        WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
+        KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
+        if (plugin != null) {
+            plugin.releaseMediaSubtitleLlmSwapInternal(restoreMainLlm);
+        }
+    }
+
+    static String getLocalLlamaCompletionsUrlStatic() {
+        WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
+        KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
+        if (plugin == null || plugin.llamaProcess == null || !plugin.llamaProcess.isAlive()) {
+            return "";
+        }
+        return "http://127.0.0.1:" + plugin.llamaPort + "/v1/chat/completions";
+    }
+
+    static String getLocalLlamaBearerTokenStatic() {
+        WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
+        KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
+        return plugin != null ? plugin.getOrCreateLocalLlmApiToken() : "";
+    }
+
+    static boolean isAiCoreAvailableStatic() {
+        WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
+        KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
+        if (plugin == null) return false;
+        try {
+            KoraAiCoreBridge.StatusInfo st = plugin.aiCoreBridge.checkStatus();
+            return st != null && "AVAILABLE".equalsIgnoreCase(st.status);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static String translateViaAiCoreLightweightStatic(String prompt) {
+        WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
+        KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
+        if (plugin == null || prompt == null || prompt.trim().isEmpty()) return "";
+        try {
+            JSArray msgs = new JSArray();
+            JSObject userMsg = new JSObject();
+            userMsg.put("role", "user");
+            userMsg.put("content", prompt);
+            msgs.put(userMsg);
+            KoraAiCoreBridge.GenerateResult res = plugin.aiCoreBridge.generateStream(
+                "",
+                msgs,
+                0.2,
+                20,
+                0.9,
+                -1,
+                160,
+                null
+            );
+            return res != null && res.text != null ? res.text.trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    static String getActiveMediaSwapModelNameStatic() {
+        WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
+        KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
+        return (plugin != null && plugin.mediaSubtitleSwapActive) ? plugin.mediaSubtitleSwapModelName : "";
+    }
+
+    static boolean hasSavedMainSlotSnapshotStatic() {
+        WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
+        KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
+        return plugin != null && plugin.savedMainSlot0SnapshotReady;
+    }
+
+    private String prepareMediaSubtitleLlmSwapInternal(Context ctx, File targetGguf, int requestedCtx) {
+        if (targetGguf == null || !targetGguf.isFile() || !targetGguf.canRead()) {
+            return "번역 GGUF 모델 파일에 접근할 수 없습니다.";
+        }
+        File llamaBin = getNativeBinary("libllama_server.so");
+        if (!llamaBin.exists() || !llamaBin.canExecute()) {
+            return "내장 llama.cpp 바이너리(libllama_server.so)를 찾을 수 없습니다.";
+        }
+        final int fixedSubCtx = Math.max(512, Math.min(1024, requestedCtx));
+
+        synchronized (engineSwitchLock) {
+            try {
+                // Already running the exact target subtitle model within fixed n_ctx budget
+                if (llamaProcess != null
+                    && llamaProcess.isAlive()
+                    && canonicalPathOrAbs(targetGguf).equals(canonicalPathOrAbs(new File(llamaLoadedPath)))
+                    && llamaLoadedContextSize >= 512
+                    && llamaLoadedContextSize <= 1024) {
+                    mediaSubtitleSwapActive = true;
+                    mediaSubtitleSwapModelName = targetGguf.getName();
+                    return null;
+                }
+
+                // 1. Safely snapshot main LLM /slots/0 KV cache before unloading
+                if (llamaProcess != null && llamaProcess.isAlive() && !mediaSubtitleSwapActive && !llamaLoadedPath.isEmpty()) {
+                    savedMainLlmModelPath = llamaLoadedPath;
+                    savedMainLlmMmprojPath = llamaLoadedMmprojPath;
+                    savedMainLlmPort = llamaPort > 0 ? llamaPort : 8080;
+                    savedMainLlmCtx = llamaLoadedContextSize > 0 ? llamaLoadedContextSize : 4096;
+                    File slotDir = getLlamaSlotSnapshotDir();
+                    if (slotDir != null) {
+                        File oldSnap = new File(slotDir, MAIN_SLOT0_SNAPSHOT_FILE);
+                        if (oldSnap.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            oldSnap.delete();
+                        }
+                        boolean savedOk = postLlamaSlotAction(llamaPort, 0, "save", MAIN_SLOT0_SNAPSHOT_FILE);
+                        savedMainSlot0SnapshotReady = savedOk && new File(slotDir, MAIN_SLOT0_SNAPSHOT_FILE).isFile();
+                    }
+                }
+
+                // 2. Unload competing local engines (exclude SD if idle/separate, reclaim RAM cleanly)
+                ensureAllLocalEnginesUnloadedInternal("mediaSubtitleAutoSwap", true, true, ctx, true);
+
+                // 3. Auto-load lightweight subtitle GGUF (TranslateGemma 4B Q4_K_M/Q4_0 or local GGUF)
+                //    RAM budget ~3.5~4GB, fixed n_ctx 512~1024, thinking disabled, mmap=true, mlock=false
+                probeLlamaCapabilities(llamaBin);
+                llamaActiveReasoningBudget = 0;
+                int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
+                int effThreads = detectPerformanceCoreCount();
+                int effThreadsBatch = Math.max(effThreads, Math.min(6, availCores));
+                int port = savedMainLlmPort > 0 ? savedMainLlmPort : 8080;
+
+                String err = launchLlamaAttempt(
+                    llamaBin,
+                    targetGguf,
+                    null,
+                    null,
+                    port,
+                    fixedSubCtx,
+                    effThreads,
+                    effThreadsBatch,
+                    256,
+                    128,
+                    "auto",
+                    "f16",
+                    "f16",
+                    "off",
+                    true,
+                    false,
+                    true,
+                    true,
+                    "auto",
+                    "",
+                    0.0,
+                    0.0,
+                    "auto",
+                    true,
+                    false,
+                    75_000L,
+                    1,
+                    1,
+                    "none",
+                    false,
+                    false,
+                    false,
+                    Collections.emptyList()
+                );
+
+                if (err != null) {
+                    stopLlamaInternal();
+                    // Pure CPU mmap rescue within 3.5~4GB RAM budget
+                    err = launchLlamaAttempt(
+                        llamaBin,
+                        targetGguf,
+                        null,
+                        null,
+                        port,
+                        fixedSubCtx,
+                        effThreads,
+                        effThreadsBatch,
+                        256,
+                        128,
+                        "0",
+                        "f16",
+                        "f16",
+                        "off",
+                        true,
+                        false,
+                        true,
+                        true,
+                        "auto",
+                        "",
+                        0.0,
+                        0.0,
+                        "cpu",
+                        true,
+                        false,
+                        75_000L,
+                        1,
+                        1,
+                        "none",
+                        false,
+                        false,
+                        false,
+                        Collections.emptyList()
+                    );
+                }
+
+                if (err != null) {
+                    mediaSubtitleSwapActive = false;
+                    mediaSubtitleSwapModelName = "";
+                    return err;
+                }
+
+                mediaSubtitleSwapActive = true;
+                mediaSubtitleSwapModelName = targetGguf.getName();
+                return null;
+            } catch (Throwable e) {
+                mediaSubtitleSwapActive = false;
+                mediaSubtitleSwapModelName = "";
+                return e.getMessage() != null ? e.getMessage() : "Subtitle LLM swap error";
+            }
+        }
+    }
+
+    private void releaseMediaSubtitleLlmSwapInternal(boolean restoreMainLlm) {
+        synchronized (engineSwitchLock) {
+            if (!mediaSubtitleSwapActive) return;
+            stopLlamaInternal();
+            mediaSubtitleSwapActive = false;
+            mediaSubtitleSwapModelName = "";
+            System.gc();
+
+            if (restoreMainLlm && savedMainLlmModelPath != null && !savedMainLlmModelPath.isEmpty()) {
+                File prevModel = new File(savedMainLlmModelPath);
+                File llamaBin = getNativeBinary("libllama_server.so");
+                if (prevModel.isFile() && llamaBin.isFile()) {
+                    try {
+                        File prevMmproj = (savedMainLlmMmprojPath != null && !savedMainLlmMmprojPath.isEmpty())
+                            ? new File(savedMainLlmMmprojPath)
+                            : null;
+                        if (prevMmproj != null && !prevMmproj.isFile()) prevMmproj = null;
+                        int effThreads = detectPerformanceCoreCount();
+                        int effThreadsBatch = Math.max(effThreads, Math.min(8, Runtime.getRuntime().availableProcessors()));
+                        llamaActiveReasoningBudget = -1;
+                        String restoreErr = launchLlamaAttempt(
+                            llamaBin,
+                            prevModel,
+                            prevMmproj,
+                            null,
+                            savedMainLlmPort,
+                            Math.max(2048, savedMainLlmCtx),
+                            effThreads,
+                            effThreadsBatch,
+                            512,
+                            256,
+                            "auto",
+                            "f16",
+                            "f16",
+                            "off",
+                            true,
+                            false,
+                            true,
+                            true,
+                            "auto",
+                            "",
+                            0.0,
+                            0.0,
+                            "auto",
+                            true,
+                            prevMmproj != null,
+                            90_000L,
+                            1,
+                            1,
+                            "deepseek",
+                            false,
+                            false,
+                            false,
+                            Collections.emptyList()
+                        );
+                        if (restoreErr == null && savedMainSlot0SnapshotReady) {
+                            postLlamaSlotAction(savedMainLlmPort, 0, "restore", MAIN_SLOT0_SNAPSHOT_FILE);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+    }
+
+    @PluginMethod
+    public void listMediaVault(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONObject res = KoraMediaVaultManager.listVaultItems(getContext());
+                call.resolve(new JSObject(res.toString()));
+            } catch (Exception e) {
+                call.reject("미디어 보관함 조회 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void importMediaVaultZip(PluginCall call) {
+        pendingMediaZipCharset = call.getString("charset", "auto");
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(
+            Intent.EXTRA_MIME_TYPES,
+            new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" }
+        );
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        startActivityForResult(call, intent, "handleImportMediaVaultZip");
+    }
+
+    @ActivityCallback
+    private void handleImportMediaVaultZip(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            call.resolve(new JSObject().put("cancelled", true));
+            return;
+        }
+        final Uri uri = result.getData().getData();
+        final String chosenCharset = pendingMediaZipCharset != null ? pendingMediaZipCharset : "auto";
+        IO_EXECUTOR.execute(() -> {
+            final Context ctx = getContext();
+            final String itemId = "med_" + System.currentTimeMillis();
+            final File mediaRoot = KoraMediaVaultManager.getRonaVaultMediaDir(ctx);
+            if (mediaRoot == null) {
+                call.reject("rona_vault/media 경로를 초기화할 수 없습니다.");
+                return;
+            }
+            final File extractDir = new File(mediaRoot, itemId);
+            try {
+                final String rawZipName = queryDisplayName(ctx, uri);
+                final String cleanTitle = (rawZipName != null && !rawZipName.trim().isEmpty())
+                    ? rawZipName.trim().replaceFirst("(?i)\\.zip$", "")
+                    : ("미디어 팩 " + itemId);
+                final String resolvedSourcePath = resolveRealPathFromUri(ctx, uri, rawZipName);
+                final long sourceZipBytes = (resolvedSourcePath != null && new File(resolvedSourcePath).isFile())
+                    ? new File(resolvedSourcePath).length()
+                    : queryDisplaySize(ctx, uri);
+
+                if (!extractDir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    extractDir.mkdirs();
+                }
+                ensureNoMediaFile(extractDir, false);
+                unzipArchiveStreamWithLimit(
+                    ctx,
+                    uri,
+                    extractDir,
+                    chosenCharset,
+                    MAX_MEDIA_VAULT_ARCHIVE_BYTES,
+                    "미디어"
+                );
+                KoraMediaVaultManager.ensureNoMediaRecursive(extractDir);
+
+                final List<File> mediaFiles = KoraMediaVaultManager.collectMediaFilesSorted(extractDir);
+                if (mediaFiles.isEmpty()) {
+                    KoraMediaVaultManager.deleteDirRecursive(extractDir);
+                    call.reject("선택한 ZIP 압축 파일 안에 재생 가능한 영상 또는 오디오 파일이 없습니다.");
+                    return;
+                }
+
+                final JSONObject itemJson = KoraMediaVaultManager.registerImportedMediaFolder(ctx, itemId, extractDir, cleanTitle);
+                final String sourceToken = KoraMediaVaultManager.registerPendingSourceZip(
+                    uri,
+                    resolvedSourcePath,
+                    rawZipName != null ? rawZipName : (cleanTitle + ".zip"),
+                    sourceZipBytes
+                );
+
+                JSONObject ret = new JSONObject();
+                ret.put("item", itemJson);
+                ret.put("extractedCount", mediaFiles.size());
+                ret.put("recoveredCharset", "auto".equalsIgnoreCase(chosenCharset) ? "AUTO (UTF-8/CP949/Shift-JIS)" : chosenCharset);
+                ret.put("recommendDeleteSourceZip", true);
+                ret.put(
+                    "recommendMessage",
+                    "비공개 보관함(rona_vault/media)으로 압축 해제가 완료되었습니다. 저장 공간 확보 및 일반 파일 탐색기 노출 방지를 위해 원본 .zip 파일을 삭제하는 것을 권장합니다."
+                );
+                ret.put("sourceZipName", rawZipName != null ? rawZipName : (cleanTitle + ".zip"));
+                if (resolvedSourcePath != null) ret.put("sourceZipPath", resolvedSourcePath);
+                ret.put("sourceZipToken", sourceToken);
+                ret.put("sourceZipSizeBytes", Math.max(0L, sourceZipBytes));
+                call.resolve(new JSObject(ret.toString()));
+            } catch (Throwable e) {
+                KoraMediaVaultManager.deleteDirRecursive(extractDir);
+                call.reject("미디어 ZIP 가져오기 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void pickMediaVaultFiles(PluginCall call) {
+        final boolean multiple = safeBool(call, "multiple", true);
+        pendingMediaPickTitle = call.getString("title", "");
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "video/*", "audio/*", "application/octet-stream" });
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(call, intent, "handlePickMediaVaultFiles");
+    }
+
+    @ActivityCallback
+    private void handlePickMediaVaultFiles(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.resolve(new JSObject().put("cancelled", true));
+            return;
+        }
+        final List<Uri> pickedUris = new ArrayList<>();
+        Intent data = result.getData();
+        if (data.getClipData() != null) {
+            ClipData cd = data.getClipData();
+            for (int i = 0; i < cd.getItemCount(); i++) {
+                Uri u = cd.getItemAt(i).getUri();
+                if (u != null) pickedUris.add(u);
+            }
+        } else if (data.getData() != null) {
+            pickedUris.add(data.getData());
+        }
+        if (pickedUris.isEmpty()) {
+            call.resolve(new JSObject().put("cancelled", true));
+            return;
+        }
+        final String explicitTitle = pendingMediaPickTitle;
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONObject res = KoraMediaVaultManager.importPickedMediaUris(getContext(), pickedUris, explicitTitle);
+                call.resolve(new JSObject(res.toString()));
+            } catch (Throwable e) {
+                call.reject("미디어 파일 가져오기 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void deleteMediaVaultItem(PluginCall call) {
+        final String id = call.getString("id", "").trim();
+        if (id.isEmpty()) {
+            call.reject("삭제할 미디어 항목 ID가 비어 있습니다.");
+            return;
+        }
+        IO_EXECUTOR.execute(() -> {
+            boolean ok = KoraMediaVaultManager.deleteVaultItem(getContext(), id);
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void deleteMediaSourceZip(PluginCall call) {
+        final String token = call.getString("sourceZipToken", "").trim();
+        final String path = call.getString("sourceZipPath", "").trim();
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONObject res = KoraMediaVaultManager.deletePendingSourceZip(getContext(), token, path);
+                call.resolve(new JSObject(res.toString()));
+            } catch (Exception e) {
+                call.reject("원본 ZIP 삭제 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getMediaStreamUrl(PluginCall call) {
+        final String itemId = call.getString("itemId", "").trim();
+        final int trackIndex = safeInt(call, "trackIndex", 0);
+        final String relPath = call.getString("relPath", "");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                Context ctx = getContext();
+                File target = KoraMediaVaultManager.resolveTrackFile(ctx, itemId, trackIndex, relPath);
+                if (target == null || !target.isFile()) {
+                    call.reject("요청한 미디어 트랙 파일을 찾을 수 없습니다.");
+                    return;
+                }
+                String url = KoraMediaVaultManager.buildLoopbackRangeStreamUrl(ctx, itemId, target);
+                String webViewUrl = KoraMediaVaultManager.buildWebViewRangeUrl(ctx, itemId, target);
+                JSObject ret = new JSObject();
+                ret.put("url", url);
+                ret.put("webViewUrl", webViewUrl);
+                ret.put("mimeType", KoraMediaVaultManager.guessMediaMimeType(target.getName()));
+                ret.put("sizeBytes", target.length());
+                ret.put("rangeSupported", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("HTTP Range 스트림 URL 생성 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openMediaPlayer(PluginCall call) {
+        final String itemId = call.getString("itemId", "").trim();
+        final String playlistId = call.getString("playlistId", "").trim();
+        final int trackIndex = safeInt(call, "trackIndex", -1);
+        final long startPosMs = call.getData().has("startPositionMs")
+            ? call.getData().optLong("startPositionMs", -1L)
+            : -1L;
+        final boolean hasBgOverride = call.getData().has("backgroundPlay");
+        final boolean bgPlay = safeBool(call, "backgroundPlay", false);
+        final boolean hasKoSubOverride = call.getData().has("koSubtitle");
+        final boolean koSubtitle = safeBool(call, "koSubtitle", false);
+
+        if (itemId.isEmpty() && playlistId.isEmpty()) {
+            call.reject("재생할 미디어 항목 ID 또는 재생목록 ID가 필요합니다.");
+            return;
+        }
+
+        final Activity act = getActivity();
+        final Context ctx = act != null ? act : getContext();
+        if (ctx == null) {
+            call.reject("컨텍스트를 찾을 수 없습니다.");
+            return;
+        }
+        Runnable launchTask = () -> {
+            try {
+                Intent intent = new Intent(ctx, KoraMediaPlayerActivity.class);
+                if (!itemId.isEmpty()) intent.putExtra(KoraMediaPlayerActivity.EXTRA_ITEM_ID, itemId);
+                if (!playlistId.isEmpty()) intent.putExtra(KoraMediaPlayerActivity.EXTRA_PLAYLIST_ID, playlistId);
+                if (trackIndex >= 0) intent.putExtra(KoraMediaPlayerActivity.EXTRA_TRACK_INDEX, trackIndex);
+                if (startPosMs >= 0L) intent.putExtra(KoraMediaPlayerActivity.EXTRA_START_POS_MS, startPosMs);
+                if (hasBgOverride) {
+                    intent.putExtra(KoraMediaPlayerActivity.EXTRA_HAS_BG_OVERRIDE, true);
+                    intent.putExtra(KoraMediaPlayerActivity.EXTRA_BG_PLAY, bgPlay);
+                }
+                if (hasKoSubOverride) {
+                    intent.putExtra(KoraMediaPlayerActivity.EXTRA_HAS_KO_SUB_OVERRIDE, true);
+                    intent.putExtra(KoraMediaPlayerActivity.EXTRA_KO_SUB, koSubtitle);
+                }
+                if (act == null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                }
+                ctx.startActivity(intent);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("미디어 플레이어 실행 실패: " + e.getMessage());
+            }
+        };
+        if (act != null) {
+            act.runOnUiThread(launchTask);
+        } else {
+            launchTask.run();
+        }
+    }
+
+    @PluginMethod
+    public void openExternalMediaPlayer(PluginCall call) {
+        final String itemId = call.getString("itemId", "").trim();
+        final int trackIndex = safeInt(call, "trackIndex", 0);
+        final String relPath = call.getString("relPath", "");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                Context ctx = getContext();
+                File target = KoraMediaVaultManager.resolveTrackFile(ctx, itemId, trackIndex, relPath);
+                if (target == null || !target.isFile()) {
+                    call.reject("외부 플레이어로 열 미디어 파일을 찾을 수 없습니다.");
+                    return;
+                }
+                Uri contentUri = KoraMediaVaultManager.launchExternalPlayer(ctx, target);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("uri", contentUri != null ? contentUri.toString() : "");
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("외부 플레이어 호출 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getMediaPlaybackState(PluginCall call) {
+        try {
+            JSONObject state = KoraMediaPlaybackService.buildPlaybackStateJson();
+            call.resolve(new JSObject(state.toString()));
+        } catch (Exception e) {
+            call.reject("재생 상태 조회 실패: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void controlMediaPlayback(PluginCall call) {
+        final String action = call.getString("action", "").trim();
+        final long deltaMs = call.getData().optLong("deltaMs", 10_000L);
+        try {
+            Context ctx = getContext();
+            switch (action) {
+                case "play": {
+                    org.videolan.libvlc.MediaPlayer mp = KoraMediaPlaybackService.getMediaPlayer();
+                    if (mp != null && !mp.isReleased() && !mp.isPlaying()) {
+                        KoraMediaPlaybackService.togglePlayPause();
+                    }
+                    break;
+                }
+                case "pause": {
+                    org.videolan.libvlc.MediaPlayer mp = KoraMediaPlaybackService.getMediaPlayer();
+                    if (mp != null && !mp.isReleased() && mp.isPlaying()) {
+                        KoraMediaPlaybackService.togglePlayPause();
+                    }
+                    break;
+                }
+                case "toggle":
+                    KoraMediaPlaybackService.togglePlayPause();
+                    break;
+                case "seek_delta":
+                    KoraMediaPlaybackService.seekDelta(deltaMs);
+                    break;
+                case "next":
+                    KoraMediaPlaybackService.playNext(ctx);
+                    break;
+                case "prev":
+                    KoraMediaPlaybackService.playPreviousOrRewind(ctx);
+                    break;
+                case "stop":
+                    KoraMediaPlaybackService.stopSessionCompletely(ctx);
+                    break;
+                default:
+                    break;
+            }
+            JSONObject state = KoraMediaPlaybackService.buildPlaybackStateJson();
+            call.resolve(new JSObject(state.toString()));
+        } catch (Exception e) {
+            call.reject("재생 제어 실패: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void getMediaPlaylists(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONArray arr = KoraMediaVaultManager.getPlaylists(getContext());
+                JSObject ret = new JSObject();
+                ret.put("playlists", new JSArray(arr.toString()));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("재생목록 조회 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void saveMediaPlaylists(PluginCall call) {
+        final JSArray rawArr = call.getArray("playlists", new JSArray());
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONArray saved = KoraMediaVaultManager.savePlaylists(getContext(), new JSONArray(rawArr.toString()));
+                JSObject ret = new JSObject();
+                ret.put("playlists", new JSArray(saved.toString()));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("재생목록 저장 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getMediaSettings(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONObject s = KoraMediaVaultManager.getSettings(getContext());
+                call.resolve(new JSObject(s.toString()));
+            } catch (Exception e) {
+                call.reject("미디어 설정 조회 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void saveMediaSettings(PluginCall call) {
+        final JSObject patch = call.getObject("patch", new JSObject());
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONObject saved = KoraMediaVaultManager.saveSettingsPatch(getContext(), new JSONObject(patch.toString()));
+                call.resolve(new JSObject(saved.toString()));
+            } catch (Exception e) {
+                call.reject("미디어 설정 저장 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getMediaSubtitleStatus(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONObject st = KoraMediaSubtitleEngine.buildSubtitleEngineStatus(getContext());
+                call.resolve(new JSObject(st.toString()));
+            } catch (Exception e) {
+                call.reject("자막 엔진 상태 조회 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadMediaAsrModel(PluginCall call) {
+        activeMediaAsrDownloadCancel.set(false);
+        IO_EXECUTOR.execute(() -> {
+            try {
+                KoraMediaSubtitleEngine.downloadSenseVoiceSmallModel(
+                    getContext(),
+                    activeMediaAsrDownloadCancel,
+                    (phase, percent, downloadedMb, totalMb) -> {
+                        JSObject ev = new JSObject();
+                        ev.put("phase", phase);
+                        ev.put("percent", percent);
+                        ev.put("downloadedMB", downloadedMb);
+                        ev.put("totalMB", totalMb);
+                        notifyListeners("mediaAsrDownloadProgress", ev);
+                    }
+                );
+                JSONObject st = KoraMediaSubtitleEngine.buildSubtitleEngineStatus(getContext());
+                call.resolve(new JSObject(st.toString()));
+            } catch (Exception e) {
+                call.reject("SenseVoice-small 모델 다운로드 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancelMediaAsrModelDownload(PluginCall call) {
+        activeMediaAsrDownloadCancel.set(true);
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearMediaSubtitleCache(PluginCall call) {
+        final String itemId = call.getString("itemId", "").trim();
+        final int trackIndex = safeInt(call, "trackIndex", -1);
+        IO_EXECUTOR.execute(() -> {
+            int deleted = KoraMediaVaultManager.clearSubtitleCache(getContext(), itemId, trackIndex);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("deletedCount", deleted);
+            call.resolve(ret);
+        });
     }
 
     @Override

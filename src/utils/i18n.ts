@@ -76,6 +76,7 @@ export type I18nKey =
   | 'app.workshop'
   | 'app.rpgmaker'
   | 'app.locale'
+  | 'app.media'
   | 'app.presets'
   | 'app.settings'
   | 'app.pack'
@@ -160,6 +161,7 @@ const TRANSLATIONS: Record<AppLanguage, Record<I18nKey, string>> = {
     'app.workshop': '공방',
     'app.rpgmaker': '게임',
     'app.locale': '언어 복구',
+    'app.media': '미디어',
     'app.presets': '프리셋',
     'app.settings': '설정',
     'app.pack': '앱',
@@ -243,6 +245,7 @@ const TRANSLATIONS: Record<AppLanguage, Record<I18nKey, string>> = {
     'app.workshop': 'Workshop',
     'app.rpgmaker': 'Games',
     'app.locale': 'Locale',
+    'app.media': 'Media',
     'app.presets': 'Presets',
     'app.settings': 'Settings',
     'app.pack': 'App',
@@ -326,6 +329,7 @@ const TRANSLATIONS: Record<AppLanguage, Record<I18nKey, string>> = {
     'app.workshop': '工房',
     'app.rpgmaker': 'ゲーム',
     'app.locale': '文字修復',
+    'app.media': 'メディア',
     'app.presets': 'プリセット',
     'app.settings': '設定',
     'app.pack': 'アプリ',
@@ -409,6 +413,7 @@ const TRANSLATIONS: Record<AppLanguage, Record<I18nKey, string>> = {
     'app.workshop': '工坊',
     'app.rpgmaker': '游戏',
     'app.locale': '乱码修复',
+    'app.media': '媒体',
     'app.presets': '预设',
     'app.settings': '设置',
     'app.pack': '应用',
@@ -492,6 +497,7 @@ const TRANSLATIONS: Record<AppLanguage, Record<I18nKey, string>> = {
     'app.workshop': 'Atelier',
     'app.rpgmaker': 'Jeux',
     'app.locale': 'Locale',
+    'app.media': 'Médias',
     'app.presets': 'Préréglages',
     'app.settings': 'Paramètres',
     'app.pack': 'Module',

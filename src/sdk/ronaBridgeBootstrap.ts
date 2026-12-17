@@ -459,6 +459,70 @@ export function buildRonaBootstrapScript(options: {
       translateDialogue: function (opts) { return sendRpc('games.translateDialogue', opts || {}); },
       translateScreen: function (opts) { return sendRpc('games.translateScreen', opts || {}); }
     },
+    media: {
+      listVault: function () { return sendRpc('media.listVault'); },
+      importZip: function (opts) {
+        var clean = Object.assign({}, opts || {});
+        var sig = clean.signal;
+        delete clean.signal;
+        return sendRpc('media.importZip', clean, sig);
+      },
+      pickFiles: function (opts) { return sendRpc('media.pickFiles', opts || {}); },
+      deleteItem: function (id) { return sendRpc('media.deleteItem', { id: id }); },
+      deleteSourceZip: function (opts) { return sendRpc('media.deleteSourceZip', opts || {}); },
+      getStreamUrl: function (opts) { return sendRpc('media.getStreamUrl', opts || {}); },
+      openPlayer: function (opts) { return sendRpc('media.openPlayer', opts || {}); },
+      openExternalPlayer: function (opts) { return sendRpc('media.openExternalPlayer', opts || {}); },
+      getPlaybackState: function () { return sendRpc('media.getPlaybackState'); },
+      controlPlayback: function (opts) { return sendRpc('media.controlPlayback', opts || {}); },
+      getPlaylists: function () { return sendRpc('media.getPlaylists'); },
+      savePlaylists: function (playlists) { return sendRpc('media.savePlaylists', { playlists: playlists || [] }); },
+      getSettings: function () { return sendRpc('media.getSettings'); },
+      saveSettings: function (patch) { return sendRpc('media.saveSettings', { patch: patch || {} }); },
+      getSubtitleStatus: function () { return sendRpc('media.getSubtitleStatus'); },
+      downloadAsrModel: function (opts) {
+        var clean = Object.assign({}, opts || {});
+        var sig = clean.signal;
+        var onProgress = typeof clean.onProgress === 'function' ? clean.onProgress : null;
+        delete clean.signal;
+        delete clean.onProgress;
+        if (sig && sig.aborted) {
+          return Promise.reject(new DOMException('Aborted', 'AbortError'));
+        }
+        var requestId = nextId('asr');
+        if (onProgress) {
+          activeProgressHandlers.set(requestId, onProgress);
+        }
+        return new Promise(function (resolve, reject) {
+          var onAbort = function () {
+            pendingRpc.delete(requestId);
+            activeProgressHandlers.delete(requestId);
+            postToHost({ __ronaAbort: true, requestId: requestId });
+            reject(new DOMException('Aborted', 'AbortError'));
+          };
+          if (sig) sig.addEventListener('abort', onAbort, { once: true });
+          pendingRpc.set(requestId, {
+            resolve: function (val) {
+              if (sig) sig.removeEventListener('abort', onAbort);
+              activeProgressHandlers.delete(requestId);
+              resolve(val);
+            },
+            reject: function (err) {
+              if (sig) sig.removeEventListener('abort', onAbort);
+              activeProgressHandlers.delete(requestId);
+              reject(err);
+            }
+          });
+          postToHost({
+            __ronaRpc: true,
+            requestId: requestId,
+            method: 'media.downloadAsrModel',
+            params: clean
+          });
+        });
+      },
+      clearSubtitleCache: function (opts) { return sendRpc('media.clearSubtitleCache', opts || {}); }
+    },
     audio: {
       speak: function (text, opts) { return sendRpc('audio.speak', Object.assign({ text: text }, opts || {})); },
       stopSpeaking: function () { return sendRpc('audio.stopSpeaking'); },

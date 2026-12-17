@@ -62,6 +62,8 @@ export function getWorkspaceBadgeMeta(
       return { bg: '#188038', meta: '플레이어' };
     case 'builtin_locale':
       return { bg: '#D93025', meta: '인코딩 복구' };
+    case 'builtin_media':
+      return { bg: '#E11D48', meta: '미디어 · 자막' };
     default:
       return { bg: fallbackAccent || '#4285F4', meta: '커스텀 앱' };
   }
@@ -101,6 +103,8 @@ export function isCartridgeTabActive(
       return activeTab === 'rpgmaker';
     case 'builtin_locale':
       return activeTab === 'locale';
+    case 'builtin_media':
+      return activeTab === 'media';
     case 'custom_endpoint':
     case 'custom_webapp':
       return activeTab === 'pack' && activePackId === pack.id;

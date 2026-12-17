@@ -210,6 +210,16 @@ export const CartridgeIcon: React.FC<CartridgeIconProps> = ({
         </svg>
       );
 
+    case 'film':
+      // Media Player: Cinema frame with sculpted play prism and sprocket accents
+      return (
+        <svg {...shared}>
+          <rect x="3.2" y="4.8" width="17.6" height="14.4" rx="3" fill="currentColor" fillOpacity="0.18" />
+          <path d="M10.2 9.4l5.2 2.6-5.2 2.6V9.4Z" fill="currentColor" stroke="none" />
+          <path d="M7 5.2v13.6M17 5.2v13.6" opacity="0.55" />
+        </svg>
+      );
+
     case 'message':
       // Lite Chat: Sculpted glass bubble with 3 glowing reply nodes
       return (

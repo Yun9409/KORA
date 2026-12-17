@@ -89,12 +89,14 @@ const SLOT_LABELS: Record<RonaModuleSlot, string> = {
   'encoding-fix': '언어 복구',
   'game-player': '게임',
   lana: 'Lana',
+  'media-player': '미디어',
 };
 
 const BUILTIN_ID_TO_SLOT: Record<string, RonaModuleSlot> = {
   'pack-locale': 'encoding-fix',
   'pack-rpgmaker': 'game-player',
   'pack-sd-studio': 'lana',
+  'pack-media': 'media-player',
 };
 
 export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({

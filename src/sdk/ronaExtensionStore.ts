@@ -238,7 +238,8 @@ function normalizeManifestMode(manifest: RonaExtensionManifest): RonaModuleMode 
   if (
     manifest.slot === 'encoding-fix' ||
     manifest.slot === 'game-player' ||
-    manifest.slot === 'lana'
+    manifest.slot === 'lana' ||
+    manifest.slot === 'media-player'
   ) {
     return 'slot-override';
   }
@@ -249,7 +250,8 @@ function normalizeManifestSlot(manifest: RonaExtensionManifest): RonaModuleSlot 
   if (
     manifest.slot === 'encoding-fix' ||
     manifest.slot === 'game-player' ||
-    manifest.slot === 'lana'
+    manifest.slot === 'lana' ||
+    manifest.slot === 'media-player'
   ) {
     return manifest.slot;
   }

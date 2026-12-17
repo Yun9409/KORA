@@ -61,7 +61,141 @@ jobs:
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "Resolved NDK: $NDK_DIR"
 
+      - name: Detect unchanged native engines & restore prebuilt binaries from kora-latest
+        id: native_skip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BEFORE_SHA: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          SKIP_LLAMA="false"
+          SKIP_SD="false"
+          SKIP_IME="false"
+
+          if [ "$EVENT_NAME" != "schedule" ]; then
+            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+              git fetch --no-tags --depth=1 origin "$BEFORE_SHA" >/dev/null 2>&1 || true
+            else
+              git fetch --no-tags --depth=2 origin "${GITHUB_REF_NAME:-main}" >/dev/null 2>&1 || true
+              BEFORE_SHA="$(git rev-parse HEAD~1 2>/dev/null || true)"
+              export BEFORE_SHA
+            fi
+
+            eval "$(python3 - << 'PY_DETECT_NATIVE'
+          import os, re, subprocess
+
+          before = os.environ.get("BEFORE_SHA", "").strip()
+          has_before = False
+          if before and before != "0" * 40:
+              r = subprocess.run(["git", "cat-file", "-t", before], capture_output=True, text=True)
+              has_before = (r.returncode == 0 and r.stdout.strip() == "commit")
+
+          def extract_step_run(yml_text: str, step_prefix: str) -> str:
+              idx = yml_text.find(f"- name: {step_prefix}")
+              if idx < 0:
+                  return ""
+              rest = yml_text[idx:]
+              run_m = re.search(r"\n        run: \|\n", rest)
+              if not run_m:
+                  return ""
+              body_start = run_m.end()
+              next_step = re.search(r"\n      - name: ", rest[body_start:])
+              body = rest[body_start : body_start + next_step.start()] if next_step else rest[body_start:]
+              return body.strip()
+
+          llama_same = False
+          sd_same = False
+          ime_same = False
+
+          if has_before:
+              ime_diff = subprocess.run(
+                  ["git", "diff", "--quiet", before, "HEAD", "--", "scripts/kora-ime-bridge/"],
+                  capture_output=True,
+              )
+              ime_same = (ime_diff.returncode == 0)
+
+              prev_yml_proc = subprocess.run(
+                  ["git", "show", f"{before}:.github/workflows/build-android-apk.yml"],
+                  capture_output=True,
+                  text=True,
+              )
+              if prev_yml_proc.returncode == 0:
+                  cur_yml = open(".github/workflows/build-android-apk.yml", encoding="utf-8").read()
+                  prev_yml = prev_yml_proc.stdout
+                  cur_llama = extract_step_run(cur_yml, "Cross-compile ARM64 llama.cpp")
+                  prev_llama = extract_step_run(prev_yml, "Cross-compile ARM64 llama.cpp")
+                  cur_sd = extract_step_run(cur_yml, "Cross-compile ARM64 stable-diffusion.cpp")
+                  prev_sd = extract_step_run(prev_yml, "Cross-compile ARM64 stable-diffusion.cpp")
+                  llama_same = bool(cur_llama) and (cur_llama == prev_llama)
+                  sd_same = bool(cur_sd) and (cur_sd == prev_sd)
+
+          print(f"LLAMA_UNCHANGED={'1' if llama_same else '0'}")
+          print(f"SD_UNCHANGED={'1' if sd_same else '0'}")
+          print(f"IME_UNCHANGED={'1' if ime_same else '0'}")
+          PY_DETECT_NATIVE
+            )"
+
+            echo "Native change check: LLAMA_UNCHANGED=${LLAMA_UNCHANGED:-0} SD_UNCHANGED=${SD_UNCHANGED:-0} IME_UNCHANGED=${IME_UNCHANGED:-0}"
+
+            if [ "${LLAMA_UNCHANGED:-0}" = "1" ] || [ "${SD_UNCHANGED:-0}" = "1" ] || [ "${IME_UNCHANGED:-0}" = "1" ]; then
+              rm -rf /tmp/kora-prev
+              mkdir -p /tmp/kora-prev android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
+              gh release download kora-latest -p "KoraStudio-latest.apk" -p "kora-components.json" -D /tmp/kora-prev || true
+              if [ ! -s /tmp/kora-prev/KoraStudio-latest.apk ]; then
+                curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/kora-latest/KoraStudio-latest.apk" -o /tmp/kora-prev/KoraStudio-latest.apk || true
+                curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/kora-latest/kora-components.json" -o /tmp/kora-prev/kora-components.json || true
+              fi
+
+              if [ -s /tmp/kora-prev/KoraStudio-latest.apk ]; then
+                if [ "${LLAMA_UNCHANGED:-0}" = "1" ]; then
+                  unzip -j -o /tmp/kora-prev/KoraStudio-latest.apk "lib/arm64-v8a/libllama_server.so" "lib/arm64-v8a/libggml*.so" -d android/app/src/main/jniLibs/arm64-v8a/ >/dev/null 2>&1 || true
+                  if [ -s android/app/src/main/jniLibs/arm64-v8a/libllama_server.so ]; then
+                    chmod +x android/app/src/main/jniLibs/arm64-v8a/libllama_server.so || true
+                    if [ -s /tmp/kora-prev/kora-components.json ]; then
+                      python3 - << 'PY_RESTORE_LLAMA_META' >> /tmp/kora-versions.env
+          import json
+          try:
+              d = json.load(open("/tmp/kora-prev/kora-components.json", encoding="utf-8"))
+              lc = d.get("llamaCpp") or {}
+              if lc.get("sha"): print(f"LLAMA_SHA={lc['sha']}")
+              if lc.get("shortSha"): print(f"LLAMA_SHORT={lc['shortSha']}")
+              if lc.get("commitDate"): print(f"LLAMA_DATE={lc['commitDate']}")
+          except Exception:
+              pass
+          PY_RESTORE_LLAMA_META
+                    fi
+                    SKIP_LLAMA="true"
+                    echo "Restored prebuilt libllama_server.so (+ HTP skeletons) from kora-latest -> skipping llama.cpp recompile."
+                  fi
+                fi
+
+                if [ "${SD_UNCHANGED:-0}" = "1" ]; then
+                  unzip -j -o /tmp/kora-prev/KoraStudio-latest.apk "lib/arm64-v8a/libsd_server.so" "lib/arm64-v8a/libsd_cli.so" -d android/app/src/main/jniLibs/arm64-v8a/ >/dev/null 2>&1 || true
+                  if [ -s android/app/src/main/jniLibs/arm64-v8a/libsd_server.so ] && [ -s android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so ]; then
+                    chmod +x android/app/src/main/jniLibs/arm64-v8a/libsd_server.so android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so || true
+                    SKIP_SD="true"
+                    echo "Restored prebuilt libsd_server.so & libsd_cli.so from kora-latest -> skipping stable-diffusion.cpp recompile."
+                  fi
+                fi
+
+                if [ "${IME_UNCHANGED:-0}" = "1" ]; then
+                  unzip -j -o /tmp/kora-prev/KoraStudio-latest.apk "assets/kora_ime_bridge64.exe" "assets/kora_ime_bridge.exe" -d android/app/src/main/assets/ >/dev/null 2>&1 || true
+                  if [ -s android/app/src/main/assets/kora_ime_bridge64.exe ] && [ -s android/app/src/main/assets/kora_ime_bridge.exe ]; then
+                    SKIP_IME="true"
+                    echo "Restored prebuilt kora_ime_bridge64.exe & kora_ime_bridge.exe from kora-latest -> skipping Wine IME recompile."
+                  fi
+                fi
+              fi
+              rm -rf /tmp/kora-prev
+            fi
+          fi
+
+          echo "skip_llama=$SKIP_LLAMA" >> "$GITHUB_OUTPUT"
+          echo "skip_sd=$SKIP_SD" >> "$GITHUB_OUTPUT"
+          echo "skip_ime=$SKIP_IME" >> "$GITHUB_OUTPUT"
+
       - name: Install build tools, patchelf, SPIRV-Headers, Vulkan-Headers & glslc
+        if: steps.native_skip.outputs.skip_llama != 'true' || steps.native_skip.outputs.skip_sd != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build zip patchelf libvulkan-dev vulkan-tools glslc glslang-tools spirv-headers || \
@@ -84,6 +218,7 @@ jobs:
           ls -la /tmp/vk-sdk/share/cmake/SPIRV-Headers /tmp/vk-sdk/include/vulkan/vulkan.hpp
 
       - name: Cross-compile ARM64 llama.cpp with Hexagon NPU + Vulkan GPU + CPU (static 16KB-aligned)
+        if: steps.native_skip.outputs.skip_llama != 'true'
         run: |
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
           git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/native-build/llamacpp
@@ -364,6 +499,7 @@ jobs:
           df -h /
 
       - name: Cross-compile ARM64 stable-diffusion.cpp (sd-server & sd-cli) with OpenCL (Adreno) + Vulkan GPU + CPU (static 16KB-aligned)
+        if: steps.native_skip.outputs.skip_sd != 'true'
         run: |
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
           # Build direct Android dlopen/dlsym static OpenCL wrapper (/tmp/sd-ocl-sdk/lib/libOpenCL.a)
@@ -2270,6 +2406,7 @@ jobs:
           fi
 
       - name: Cross-compile Wine IME & Realtime Cheat bridge (64-bit & 32-bit)
+        if: steps.native_skip.outputs.skip_ime != 'true'
         run: |
           sudo apt-get install -y -qq gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
           mkdir -p android/app/src/main/assets
