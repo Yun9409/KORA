@@ -1139,7 +1139,7 @@ jobs:
               "                continue;\n"
               "            if (kind == Kind::TextEncoder) {\n"
               "                if (auto locked = it->second.value.lock()) {\n"
-              "                    if (model_from_value(*locked).model_weights->memory().mode == models::ModelManager::ResidencyMode::Disk)\n"
+              "                    if (model_from_value(*locked).model_weights->memory().mode == ModelManager::ResidencyMode::Disk)\n"
               "                        continue;\n"
               "                }\n"
               "            }\n"
@@ -1147,7 +1147,7 @@ jobs:
               "                oldest = it;\n"
               "        }"
           )
-          if "ModelManager::ResidencyMode::Disk" not in csrc or "kind == Kind::TextEncoder" not in csrc:
+          if "kind == Kind::TextEncoder" not in csrc:
               if evict_old not in csrc:
                   raise RuntimeError(f"Missing Context::evict_idle_resource anchor in {ctx_cpp}")
               ctx_cpp.write_text(csrc.replace(evict_old, evict_new, 1), encoding="utf-8")

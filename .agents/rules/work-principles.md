@@ -16,3 +16,9 @@ description: KORA 프로젝트 작업 원칙 (최소 범위 수정, 사전 계�
    - **Java 중복 메서드 선언**: 네이티브 플러그인 파일 수정 시 동일 이름·시그니처의 헬퍼 메서드가 이미 존재하는지 반드시 확인 후 추가할 것.
    - **Java 미임포트 클래스 사용 (`KoraOnDevicePlugin.java`)**: `HashMap` 등 표준/외부 클래스를 새로 사용할 때 파일 상단 `import` 존재 여부를 반드시 확인하고, 누락 시 `import`를 추가할 것.
    - **Java 수정 시 경량 컴파일 사전 검증 필수**: 최근 반복된 CI 빌드 실패(중복 메서드, 람다 effectively final, 미임포트 클래스)의 공통 원인이 자바 컴파일 미검증이므로, `android/**/*.java` 수정 후에는 반드시 `:app:compileDebugJavaWithJavac` 통과(0 errors)를 확인한 뒤 커밋·푸시할 것.
+   - **인라인 C++ 패치 네임스페이스 미대조 (`build-android-apk.yml` / `stable-diffusion.cpp`)**: 워크플로우 내 C++ 소스 패치 작성 시 `ModelManager` 등 전역 심볼에 임의로 하위 네임스페이스(`models::` 등)를 붙이지 말고, 반드시 대상 `.cpp`/`.h`의 실제 선언 네임스페이스 및 동일 파일 내 기존 사용 구문(예: `ModelManager::ResidencyMode::Disk`)과 1:1 대조한 뒤 커밋할 것.
+
+## 변경 범위 및 빌드 최소화 규칙
+- 명시적으로 변경을 요청하지 않은 파일, 모듈, 네이티브 엔진, 워크플로우 단계는 절대 수정·삭제·리팩토링하지 않는다.
+- 빌드 및 CI 실행 시 변경되지 않은 컴포넌트(예: `llama.cpp`, `stable-diffusion.cpp`, Wine IME, 타 모듈 등)는 재컴파일·재빌드하지 않고 캐시 또는 조건부 스킵(`if` / `paths-filter`)으로 건너뛴다.
+- 수정 범위가 다른 영역에 영향을 줄 가능성이 있으면 먼저 확인을 요청하고, 임의로 변경하지 않는다.
