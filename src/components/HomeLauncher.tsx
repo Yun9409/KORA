@@ -411,16 +411,10 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                       {isLanaTile && !pack.iconDataUrl ? (
                         <div className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-transparent">
                           <img
-                            src="/icons/lana-ribbon-arona.png"
-                            alt=""
-                            draggable={false}
-                            className="block dark:hidden w-full h-full object-contain select-none"
-                          />
-                          <img
                             src="/icons/lana-ribbon-plana.png"
                             alt=""
                             draggable={false}
-                            className="hidden dark:block w-full h-full object-contain select-none"
+                            className="w-full h-full object-contain select-none"
                           />
                         </div>
                       ) : (

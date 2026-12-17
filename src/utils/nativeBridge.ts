@@ -567,6 +567,12 @@ export interface SdServerRuntimeStatus {
   loadedComponents: string;
   stage: string;
   timingSummary?: string;
+  stageTeMs?: number;
+  stageDitMs?: number;
+  stageDitSteps?: number;
+  stageVaeMs?: number;
+  timingCycleDone?: boolean;
+  timingCycleId?: number;
   availRamMb?: number;
   totalRamMb?: number;
   lastLog: string;

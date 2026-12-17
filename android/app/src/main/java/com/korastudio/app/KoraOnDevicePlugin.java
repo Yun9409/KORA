@@ -289,6 +289,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile int sdStageDitSteps = 0;
     private volatile long sdStageVaeMs = 0L;
     private volatile boolean sdTimingCycleDone = false;
+    private volatile long sdTimingCycleId = 0L;
     private volatile String sdLastTimingSummary = "";
     private final Deque<String> sdLogRing = new ArrayDeque<>();
     private final Deque<String> sdProcessRawLines = new ArrayDeque<>();
@@ -5660,6 +5661,12 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("loadedComponents", sdLoadedComponentsSummary != null ? sdLoadedComponentsSummary : "");
         ret.put("stage", alive ? sdCurrentStage : (crashReason != null && !crashReason.isEmpty() ? "error" : "idle"));
         ret.put("timingSummary", sdLastTimingSummary != null ? sdLastTimingSummary : "");
+        ret.put("stageTeMs", sdStageTeMs);
+        ret.put("stageDitMs", sdStageDitMs);
+        ret.put("stageDitSteps", sdStageDitSteps);
+        ret.put("stageVaeMs", sdStageVaeMs);
+        ret.put("timingCycleDone", sdTimingCycleDone);
+        ret.put("timingCycleId", sdTimingCycleId);
         ret.put("availRamMb", sdAvailRamMb);
         ret.put("totalRamMb", sdTotalRamMb);
         ret.put("lastLog", sdLastLogLine != null ? sdLastLogLine : "");
@@ -5907,6 +5914,9 @@ public class KoraOnDevicePlugin extends Plugin {
                             long reuseAvailBytes = reuseMem.kernelAvailBytes > 0L ? reuseMem.kernelAvailBytes : reuseMem.availBytes;
                             sdAvailRamMb = reuseAvailBytes > 0L ? (reuseAvailBytes / (1024L * 1024L)) : sdAvailRamMb;
                             sdTotalRamMb = reuseMem.totalBytes > 0L ? (reuseMem.totalBytes / (1024L * 1024L)) : sdTotalRamMb;
+                            if (sdTimingCycleDone && !"error".equals(sdCurrentStage)) {
+                                sdCurrentStage = "ready";
+                            }
                             JSObject reusedRet = new JSObject();
                             reusedRet.put("ok", true);
                             reusedRet.put("reused", true);
@@ -5993,11 +6003,12 @@ public class KoraOnDevicePlugin extends Plugin {
                     List<String> openClRawStderrLines = new ArrayList<>();
                     for (int mi = 0; mi < modeOrder.size(); mi++) {
                         String candidateMode = modeOrder.get(mi);
+                        int openClCpuThreads = availCores >= 6
+                            ? Math.max(4, Math.min(6, effThreads))
+                            : Math.max(2, Math.min(availCores, effThreads));
                         int modeThreads = requestedThreads > 0
                             ? effThreads
-                            : ("opencl".equals(candidateMode)
-                                ? Math.max(4, Math.min(8, availCores))
-                                : effThreads);
+                            : ("opencl".equals(candidateMode) ? openClCpuThreads : effThreads);
                         launchErr = launchSdServer(
                             sdBin, port, effDisplayName, effModelDir, effLoraDir,
                             effCkpt, effDiff, resHighNoise, resUncond,
@@ -6304,8 +6315,12 @@ public class KoraOnDevicePlugin extends Plugin {
         final boolean ditFitsResident = !isSafeOrCompat
             && primaryDitBytes > 0L
             && (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (primaryDitBytes + residentFloorBytes));
-        final boolean vaeFitsResident = ditFitsResident
-            && (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (primaryDitBytes + vaeWeightBytes + 1_350_000_000L));
+        final boolean vaeHasRoomyAvailRam = rawMemAvailBytes >= (4L * 1024L * 1024L * 1024L)
+            && (vaeWeightBytes <= 0L || vaeWeightBytes <= 600_000_000L);
+        final boolean vaeFitsResident = !isSafeOrCompat
+            && ((ditFitsResident
+                    && (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (primaryDitBytes + vaeWeightBytes + 1_350_000_000L)))
+                || vaeHasRoomyAvailRam);
 
         List<String> compParts = new ArrayList<>();
         if (!checkpointPath.isEmpty()) compParts.add("model=" + new File(checkpointPath).getName());
@@ -6321,7 +6336,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
         // Shared mobile memory & execution safeguards (keep segment prefetch ON; never pass --disable-prefetch)
         cmd.add("--conditioning-cache-size");
-        cmd.add("0");
+        cmd.add("2");
         cmd.add("--batched-cfg");
         cmd.add("off");
         // Enable --mmap on OpenCL and CPU so CPU text encoders (e.g. Qwen 3.5 9B) use reclaimable OS page cache;
@@ -6332,14 +6347,21 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("--mmap");
         }
         if ("on".equalsIgnoreCase(vaeTiling)) {
+            String cliTileSize = (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (4L * 1024L * 1024L * 1024L))
+                ? "768x768"
+                : "512x512";
             cmd.add("--vae-tiling");
             cmd.add("--vae-tile-size");
-            cmd.add("512x512");
+            cmd.add(cliTileSize);
+            cmd.add("--vae-tile-overlap");
+            cmd.add("0.25");
         }
 
         final boolean useParamsEviction = !"off".equalsIgnoreCase(offloadParamsToCpu);
         final String paramsBackendArg = useParamsEviction
-            ? (ditFitsResident ? (vaeFitsResident ? "te=disk" : "te=disk,vae=disk") : "all=disk")
+            ? (ditFitsResident
+                ? (vaeFitsResident ? "te=disk" : "te=disk,vae=disk")
+                : (vaeFitsResident ? "diffusion=disk,te=disk" : "all=disk"))
             : "resident";
         if (useParamsEviction) {
             cmd.add("--params-backend");
@@ -6350,7 +6372,7 @@ public class KoraOnDevicePlugin extends Plugin {
         // low-rank forward adapter without OpenCL CPY(F32->Q4_0) crashes or 4-bit requantization precision loss.
         String normLoraApplyMode = normalizeSdLoraApplyModeArg(loraApplyMode);
         if (normLoraApplyMode.isEmpty()) {
-            normLoraApplyMode = (useOpenCl || (useParamsEviction && "all=disk".equals(paramsBackendArg))) ? "auto" : "merge";
+            normLoraApplyMode = (useOpenCl || (useParamsEviction && !ditFitsResident)) ? "auto" : "merge";
         }
         cmd.add("--lora-apply-mode");
         cmd.add(normLoraApplyMode);
@@ -6412,7 +6434,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 double userVramGiB = Math.max(1.0, Math.min(12.0, vramBudgetMb / 1024.0));
                 cmd.add("--max-vram");
                 cmd.add(String.format(Locale.US, "%.2f", userVramGiB));
-            } else if (useParamsEviction && "all=disk".equals(paramsBackendArg)) {
+            } else if (useParamsEviction && !ditFitsResident) {
                 double streamVramGiB = (totalGiB >= 11.0 && availGiB >= 5.0) ? 4.0 : 2.75;
                 cmd.add("--max-vram");
                 cmd.add(String.format(Locale.US, "%.2f", streamVramGiB));
@@ -6685,7 +6707,7 @@ public class KoraOnDevicePlugin extends Plugin {
         );
         final String diagLine2 = String.format(
             Locale.US,
-            "[KORA-SD-ARGS] backend=%s | params-backend=%s | auto-fit=%s | lora-apply-mode=%s | mmap=%s | threads=%d | attn=%s%s",
+            "[KORA-SD-ARGS] backend=%s | params-backend=%s | auto-fit=%s | lora-apply-mode=%s | mmap=%s | threads=%d | attn=%s | ccache=2%s",
             resolvedBackendArg,
             paramsBackendArg,
             effAutoFitArg,
@@ -6924,6 +6946,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         sdStageVaeMs = 0L;
                         sdTimingCycleDone = false;
                         sdLastTimingSummary = "";
+                        sdTimingCycleId++;
                     }
                     sdStageTeMs += teVal;
                 }
@@ -6936,6 +6959,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         sdStageVaeMs = 0L;
                         sdTimingCycleDone = false;
                         sdLastTimingSummary = "";
+                        sdTimingCycleId++;
                     }
                     sdStageDitMs += ditVal;
                     long stepsVal = parseKoraStageMetricLong(line, "steps=");
@@ -6961,6 +6985,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         vaeSec
                     );
                     sdLastTimingSummary = summary;
+                    sdCurrentStage = "ready";
                     synchronized (sdLogRing) {
                         if (sdLogRing.size() >= 100) sdLogRing.removeFirst();
                         sdLogRing.addLast("[KORA-SD-TIME] " + summary);
@@ -6988,16 +7013,15 @@ public class KoraOnDevicePlugin extends Plugin {
             } else if (lower.contains("sampling completed") || lower.contains("decode_first_stage") || lower.contains("vae decode") || lower.contains("decoding latent")) {
                 sdCurrentStage = "vae_decode";
             } else if (lower.contains("generating image:")) {
-                if (sdTimingCycleDone) {
-                    sdStageTeMs = 0L;
-                    sdStageDitMs = 0L;
-                    sdStageDitSteps = 0;
-                    sdStageVaeMs = 0L;
-                    sdTimingCycleDone = false;
-                    sdLastTimingSummary = "";
-                }
-                sdCurrentStage = "sampling";
-            } else if (lower.contains("get_learned_condition") || lower.contains("conditioning") || lower.contains("prompt encoding")) {
+                sdStageTeMs = 0L;
+                sdStageDitMs = 0L;
+                sdStageDitSteps = 0;
+                sdStageVaeMs = 0L;
+                sdTimingCycleDone = false;
+                sdLastTimingSummary = "";
+                sdTimingCycleId++;
+                sdCurrentStage = "conditioning";
+            } else if (lower.contains("get_learned_condition") || lower.contains("conditioning") || lower.contains("prompt encoding") || lower.contains("encode_prompt") || lower.contains("conditioning cache hit")) {
                 sdCurrentStage = "conditioning";
             } else if (lower.contains("loading ") || lower.contains("new_sd_ctx")) {
                 sdCurrentStage = "loading";

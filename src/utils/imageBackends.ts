@@ -3436,7 +3436,9 @@ function buildSdCppImgGenPayload(options: {
   const autoTileAbovePixels = !hasRoomyRam
     ? 512 * 512
     : isImg2Img
-      ? 640 * 640
+      ? totalRamMb && totalRamMb >= 10240
+        ? 1024 * 1024
+        : 640 * 640
       : totalRamMb && totalRamMb >= 10240
         ? 1536 * 1536
         : 1024 * 1024;
@@ -3457,18 +3459,27 @@ function buildSdCppImgGenPayload(options: {
     typeof vt.relSizeX === 'number' && Number.isFinite(vt.relSizeX) && vt.relSizeX > 0;
   const hasCustomRelY =
     typeof vt.relSizeY === 'number' && Number.isFinite(vt.relSizeY) && vt.relSizeY > 0;
+  const defaultTileSize =
+    hasRoomyRam ||
+    (totalRamMb &&
+      totalRamMb >= 10240 &&
+      (availRamMb === undefined || availRamMb <= 0 || availRamMb >= 2560))
+      ? 768
+      : 512;
   if (hasCustomTileX) {
     vaeTilingParams.tile_size_w = Math.round(vt.tileSizeX!);
   } else if (vaeTilingEnabled && !hasCustomRelX) {
-    vaeTilingParams.tile_size_w = 512;
+    vaeTilingParams.tile_size_w = defaultTileSize;
   }
   if (hasCustomTileY) {
     vaeTilingParams.tile_size_h = Math.round(vt.tileSizeY!);
   } else if (vaeTilingEnabled && !hasCustomRelY) {
-    vaeTilingParams.tile_size_h = 512;
+    vaeTilingParams.tile_size_h = defaultTileSize;
   }
   if (typeof vt.targetOverlap === 'number' && Number.isFinite(vt.targetOverlap) && vt.targetOverlap > 0) {
     vaeTilingParams.target_overlap = vt.targetOverlap;
+  } else if (vaeTilingEnabled) {
+    vaeTilingParams.target_overlap = 0.25;
   }
   if (hasCustomRelX) {
     vaeTilingParams.rel_size_w = vt.relSizeX;
@@ -3713,6 +3724,7 @@ async function generateViaNativeSdCpp(options: {
     serverReused = false,
   } = options;
 
+  const fnEnterWallMs = Date.now();
   const selectedModel = getSelectedSdModelConfig(settings);
   const sdStudio = resolveSdStudioSettings(settings.sdStudio);
   const showPreview = sdStudio.showDiffusionProcess ?? true;
@@ -3747,6 +3759,12 @@ async function generateViaNativeSdCpp(options: {
   });
 
   await drainResidualNativeSdCppJob(rootBase, token, extraHeaders, params.signal);
+
+  const preSubmitStatus = isNativeLoopback
+    ? await KoraOnDevice.getSdServerStatus().catch(() => null)
+    : null;
+  const preSubmitCycleId =
+    typeof preSubmitStatus?.timingCycleId === 'number' ? preSubmitStatus.timingCycleId : -1;
 
   params.onProgress?.({
     phase: '내장 SD 서버에 생성 작업 등록 중...',
@@ -3822,10 +3840,12 @@ async function generateViaNativeSdCpp(options: {
   let lastSamplingTotal = expectedSamplingSteps;
   let hasEnteredSampling = false;
   const jobWallStartMs = Date.now();
+  const basePrepMs = prepMs + Math.max(0, jobWallStartMs - fnEnterWallMs);
   let lastForwardProgressMs = jobWallStartMs;
   let lastProgressKey = '';
   let consecutiveNativeErrorTicks = 0;
   let prepDoneWallMs = 0;
+  let teStartWallMs = 0;
   const OPENCL_KERNEL_LOAD_TIMEOUT_MS = 75_000;
   const PREPARE_STALL_TIMEOUT_MS = 180_000;
   let samplingStartWallMs = 0;
@@ -3991,29 +4011,65 @@ async function generateViaNativeSdCpp(options: {
           }
         }
         const nowWall = Date.now();
+        const isFinalNativeCycle =
+          isNativeLoopback &&
+          typeof nativeStatus?.timingCycleId === 'number' &&
+          nativeStatus.timingCycleId > preSubmitCycleId;
+        const nativeThreeStage =
+          (isFinalNativeCycle ? nativeStatus?.timingSummary?.trim() : '') || '';
+        const finalNativeTeMs =
+          isFinalNativeCycle && typeof nativeStatus?.stageTeMs === 'number'
+            ? Math.max(0, nativeStatus.stageTeMs)
+            : 0;
+        const finalNativeDitMs =
+          isFinalNativeCycle && typeof nativeStatus?.stageDitMs === 'number'
+            ? Math.max(0, nativeStatus.stageDitMs)
+            : 0;
+        const finalNativeVaeMs =
+          isFinalNativeCycle && typeof nativeStatus?.stageVaeMs === 'number'
+            ? Math.max(0, nativeStatus.stageVaeMs)
+            : 0;
+        const nativeExecSumMs = finalNativeTeMs + finalNativeDitMs + finalNativeVaeMs;
+        const totalJobWallMs = Math.max(0, nowWall - jobWallStartMs);
+        const teAnchorWallMs =
+          teStartWallMs > 0
+            ? teStartWallMs
+            : prepDoneWallMs > jobWallStartMs
+              ? prepDoneWallMs
+              : jobWallStartMs;
         const fallbackTeMs =
-          polledTeMs > 0
-            ? polledTeMs
-            : samplingStartWallMs > jobWallStartMs
-              ? samplingStartWallMs - jobWallStartMs
-              : 0;
+          finalNativeTeMs > 0
+            ? finalNativeTeMs
+            : polledTeMs > 0
+              ? polledTeMs
+              : samplingStartWallMs > teAnchorWallMs
+                ? samplingStartWallMs - teAnchorWallMs
+                : 0;
         const fallbackDitMs =
-          polledDitMs > 0
-            ? polledDitMs
-            : samplingStartWallMs > 0
-              ? (postSamplingStartWallMs > samplingStartWallMs ? postSamplingStartWallMs : nowWall) -
-                samplingStartWallMs
-              : 0;
+          finalNativeDitMs > 0
+            ? finalNativeDitMs
+            : polledDitMs > 0
+              ? polledDitMs
+              : samplingStartWallMs > 0
+                ? (postSamplingStartWallMs > samplingStartWallMs ? postSamplingStartWallMs : nowWall) -
+                  samplingStartWallMs
+                : 0;
         const fallbackVaeMs =
-          polledVaeMs > 0
-            ? polledVaeMs
-            : postSamplingStartWallMs > 0
-              ? Math.max(100, nowWall - postSamplingStartWallMs)
+          finalNativeVaeMs > 0
+            ? finalNativeVaeMs
+            : polledVaeMs > 0
+              ? polledVaeMs
+              : postSamplingStartWallMs > 0
+                ? Math.max(100, nowWall - postSamplingStartWallMs)
+                : 0;
+        const jobPrepMs =
+          nativeThreeStage && nativeExecSumMs > 0
+            ? Math.max(0, totalJobWallMs - nativeExecSumMs)
+            : prepDoneWallMs > jobWallStartMs
+              ? prepDoneWallMs - jobWallStartMs
               : 0;
-        const effectivePrepMs =
-          prepMs + (prepDoneWallMs > jobWallStartMs ? prepDoneWallMs - jobWallStartMs : 0);
+        const effectivePrepMs = basePrepMs + jobPrepMs;
         const prepLabel = `준비/로드 ${(Math.max(0, effectivePrepMs) / 1000).toFixed(1)}s${serverReused ? '(재사용)' : ''}`;
-        const nativeThreeStage = nativeStatus?.timingSummary?.trim() || '';
         const timingSummary = nativeThreeStage
           ? nativeThreeStage.startsWith('준비/로드')
             ? nativeThreeStage
@@ -4109,15 +4165,47 @@ async function generateViaNativeSdCpp(options: {
         lastProgressKey = progressKey;
         lastForwardProgressMs = Date.now();
       }
+      const isCurrentNativeCycle =
+        !isNativeLoopback ||
+        (typeof nativeStatus?.timingCycleId === 'number' &&
+          nativeStatus.timingCycleId > preSubmitCycleId);
+      const nativeStageForJob = isCurrentNativeCycle
+        ? (nativeStatus?.stage || '').toLowerCase()
+        : '';
+      const nativeTeMsForJob =
+        isCurrentNativeCycle &&
+        typeof nativeStatus?.stageTeMs === 'number' &&
+        nativeStatus.stageTeMs > 0
+          ? nativeStatus.stageTeMs
+          : 0;
+
       const isPreSamplingStage =
         !hasEnteredSampling &&
         (stage === 'queued' ||
           stage === 'waiting' ||
           stage === 'loading' ||
           stage === 'preparing' ||
-          stage === 'executing');
-      if (!isPreSamplingStage && prepDoneWallMs === 0) {
+          stage === 'executing' ||
+          stage === 'conditioning');
+      const hasJobEnteredConditioning =
+        hasEnteredSampling ||
+        stage === 'conditioning' ||
+        stage === 'executing' ||
+        nativeStageForJob === 'conditioning' ||
+        nativeStageForJob === 'sampling' ||
+        nativeStageForJob === 'vae_decode' ||
+        nativeTeMsForJob > 0;
+      const isPrepLoadingPhase =
+        !hasJobEnteredConditioning &&
+        (stage === 'queued' ||
+          stage === 'waiting' ||
+          stage === 'loading' ||
+          stage === 'preparing');
+      if (!isPrepLoadingPhase && prepDoneWallMs === 0) {
         prepDoneWallMs = Date.now();
+      }
+      if (hasJobEnteredConditioning && !hasEnteredSampling && teStartWallMs === 0) {
+        teStartWallMs = prepDoneWallMs > 0 ? prepDoneWallMs : Date.now();
       }
       if (isPreSamplingStage) {
         const stalledMs = Date.now() - lastForwardProgressMs;
@@ -4232,24 +4320,35 @@ async function generateViaNativeSdCpp(options: {
         }
       }
 
-      const phaseText = formatSdCppStagePhase(stage, detail, rawCompleted, rawTotal);
+      const displayStage =
+        !hasEnteredSampling &&
+        hasJobEnteredConditioning &&
+        stage !== 'conditioning' &&
+        stage !== 'sampling'
+          ? 'conditioning'
+          : stage;
+      const phaseText = formatSdCppStagePhase(displayStage, detail, rawCompleted, rawTotal);
       const effAccel = nativeStatus?.backend || initialBackendLabel || '';
       const effFallback = nativeStatus?.fallbackReason || initialFallbackReason;
       const effDiag = formatDiagWithPreview(nativeStatus?.diagSummary || initialDiagSummary);
-      const livePrepWaitMs = isPreSamplingStage
+      const livePrepWaitMs = isPrepLoadingPhase
         ? Math.max(0, Date.now() - jobWallStartMs)
         : prepDoneWallMs > jobWallStartMs
           ? prepDoneWallMs - jobWallStartMs
           : 0;
-      const prepSec = (Math.max(0, prepMs + livePrepWaitMs) / 1000).toFixed(1);
+      const prepSec = (Math.max(0, basePrepMs + livePrepWaitMs) / 1000).toFixed(1);
       const reusedTag = serverReused ? '(재사용)' : '';
       const liveTimingParts: string[] = [`준비/로드 ${prepSec}s${reusedTag}`];
       const liveTeMs =
-        polledTeMs > 0
-          ? polledTeMs
-          : samplingStartWallMs > jobWallStartMs
-            ? samplingStartWallMs - (prepDoneWallMs > jobWallStartMs ? prepDoneWallMs : jobWallStartMs)
-            : 0;
+        nativeTeMsForJob > 0
+          ? nativeTeMsForJob
+          : polledTeMs > 0
+            ? polledTeMs
+            : hasEnteredSampling && samplingStartWallMs > 0 && teStartWallMs > 0
+              ? Math.max(0, samplingStartWallMs - teStartWallMs)
+              : hasJobEnteredConditioning && teStartWallMs > 0
+                ? Math.max(0, Date.now() - teStartWallMs)
+                : 0;
       if (liveTeMs > 0) {
         liveTimingParts.push(`TE 인코딩 ${(liveTeMs / 1000).toFixed(1)}s`);
       }
@@ -4320,6 +4419,7 @@ async function generateViaLanaLocalSd(
   settings: EngineSettings,
   params: GenerateImageParams
 ): Promise<GenerateImageResult> {
+  const fnEnterWallMs = Date.now();
   const selectedModel = getSelectedSdModelConfig(settings);
   if (selectedModel?.kind === 'api' && selectedModel.apiEndpoint?.trim()) {
     const endpoint = normalizeUrl(selectedModel.apiEndpoint.trim());
