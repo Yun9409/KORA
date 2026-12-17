@@ -17,6 +17,7 @@ description: KORA 프로젝트 작업 원칙 (최소 범위 수정, 사전 계�
    - **Java 미임포트 클래스 사용 (`KoraOnDevicePlugin.java`)**: `HashMap` 등 표준/외부 클래스를 새로 사용할 때 파일 상단 `import` 존재 여부를 반드시 확인하고, 누락 시 `import`를 추가할 것.
    - **Java 수정 시 경량 컴파일 사전 검증 필수**: 최근 반복된 CI 빌드 실패(중복 메서드, 람다 effectively final, 미임포트 클래스)의 공통 원인이 자바 컴파일 미검증이므로, `android/**/*.java` 수정 후에는 반드시 `:app:compileDebugJavaWithJavac` 통과(0 errors)를 확인한 뒤 커밋·푸시할 것.
    - **인라인 C++ 패치 네임스페이스 미대조 (`build-android-apk.yml` / `stable-diffusion.cpp`)**: 워크플로우 내 C++ 소스 패치 작성 시 `ModelManager` 등 전역 심볼에 임의로 하위 네임스페이스(`models::` 등)를 붙이지 말고, 반드시 대상 `.cpp`/`.h`의 실제 선언 네임스페이스 및 동일 파일 내 기존 사용 구문(예: `ModelManager::ResidencyMode::Disk`)과 1:1 대조한 뒤 커밋할 것.
+   - **ELF64 16KB 정렬 검증 시 `readelf -l` 줄바꿈 파싱 금지 (`build-android-apk.yml`)**: 64비트 ELF에서 GNU `readelf -l`(`-W` 미사용)은 `LOAD` 프로그램 헤더를 두 줄로 줄바꿈해 첫 줄 `$NF`에 `Align` 대신 `PhysAddr`(`0x0000000000000000`)가 출력되므로 `awk '/LOAD/{print $NF}'`로 검증하면 무조건 실패한다. 16KB(`0x4000`) 정렬 검증은 반드시 `readelf -lW` 또는 ELF64 `PT_LOAD.p_align` 바이너리 직접 검사로 수행할 것.
 
 ## 변경 범위 및 빌드 최소화 규칙
 - 명시적으로 변경을 요청하지 않은 파일, 모듈, 네이티브 엔진, 워크플로우 단계는 절대 수정·삭제·리팩토링하지 않는다.

@@ -1748,7 +1748,7 @@ jobs:
             -DSPIRV-Headers_DIR=/opt/vk-sdk/share/cmake/SPIRV-Headers \
             -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-tc.cmake
           cmake --build build-sd-npu --target sd-server sd-cli -j"$(nproc)"
-          for T in $(ninja -C build-sd-npu -t targets all 2>/dev/null | cut -d: -f1 | grep -E '^(ggml-htp|htp-v)' | sort -u); do
+          for T in $(ninja -C build-sd-npu -t targets all 2>/dev/null | cut -d: -f1 | grep -E '^(ggml-htp.*|htp-v[0-9]+)$' | sort -u); do
             echo "Building SD Hexagon DSP skeleton target: $T"
             cmake --build build-sd-npu --target "$T" -j"$(nproc)"
           done
@@ -1808,25 +1808,21 @@ jobs:
 
           echo "=== Verifying stable-diffusion.cpp static ELF dynamic links, 16KB alignment & Hexagon skels ==="
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep NEEDED || true
-          readelf -l android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep -E "LOAD|GNU_RELRO" || true
+          readelf -lW android/app/src/main/jniLibs/arm64-v8a/libsd_server.so | grep -E "LOAD|GNU_RELRO" || true
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so | grep NEEDED || true
-          readelf -l android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so | grep -E "LOAD|GNU_RELRO" || true
+          readelf -lW android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so | grep -E "LOAD|GNU_RELRO" || true
           for ELF in android/app/src/main/jniLibs/arm64-v8a/libsd_server.so android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so; do
             readelf -d "$ELF" | grep -q "libvulkan.so"
             if readelf -d "$ELF" | grep -qE "libc\+\+_shared\.so|libOpenCL\.so|libggml\.so|libggml-hexagon\.so"; then
               echo "ERROR: $ELF has unexpected dynamic library dependency"
               exit 1
             fi
-            BAD_ALIGN=$(readelf -l "$ELF" | awk '/LOAD/{print $NF}' | grep -vE '^0x(4000|8000|[1-9a-f][0-9a-f]{4,})$' || true)
-            if [ -n "$BAD_ALIGN" ]; then
-              echo "ERROR: $ELF PT_LOAD alignment < 16KB (0x4000): $BAD_ALIGN"
-              exit 1
-            fi
+            python3 -c 'import struct,sys; p=sys.argv[1]; f=open(p,"rb"); eh=f.read(64); assert eh[:4]==b"\x7fELF" and eh[4]==2; off,=struct.unpack_from("<Q",eh,32); sz,n=struct.unpack_from("<HH",eh,54); f.seek(off); ph=f.read(sz*n); aligns=[struct.unpack_from("<Q",ph,i*sz+48)[0] for i in range(n) if struct.unpack_from("<I",ph,i*sz)[0]==1]; bad=[hex(a) for a in aligns if a<0x4000]; assert aligns and not bad, f"{p} PT_LOAD align < 16KB (0x4000): {bad}"; print(f"OK {p} PT_LOAD aligns={[hex(a) for a in aligns]}")' "$ELF"
           done
           for SKEL in android/app/src/main/jniLibs/arm64-v8a/libggml-htp-sd-*.so; do
             echo "--- HTP Skel: $(basename "$SKEL") ---"
             readelf -h "$SKEL" | grep -E "Machine:|Type:" || true
-            readelf -l "$SKEL" | grep "LOAD" | head -n 4 || true
+            readelf -lW "$SKEL" | grep "LOAD" | head -n 4 || true
           done
           ls -lh android/app/src/main/jniLibs/arm64-v8a/libsd_*.so android/app/src/main/jniLibs/arm64-v8a/libggml-htp*.so
           echo "Static 16KB Hexagon NPU + OpenCL (Adreno) + Vulkan GPU + CPU sd-server & sd-cli build SUCCEEDED!"
