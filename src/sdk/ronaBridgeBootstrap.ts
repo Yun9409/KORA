@@ -1,16 +1,19 @@
-import { RONA_SDK_VERSION } from './ronaSdkTypes';
+import { RONA_BRIDGE_VERSION, RONA_SDK_VERSION } from './ronaSdkTypes';
 
 /**
  * Builds the self-contained `window.rona` client runtime injected into sandboxed
- * mini-app iframes (`srcDoc`). Zero third-party dependencies.
+ * mini-app & module iframes (`srcDoc`). Zero third-party dependencies.
  */
 export function buildRonaBootstrapScript(options: {
   extensionId: string;
   bundledPaths?: string[];
+  initialTheme?: 'light' | 'dark';
 }): string {
   const extensionIdJson = JSON.stringify(options.extensionId);
   const sdkVersionJson = JSON.stringify(RONA_SDK_VERSION);
+  const bridgeVersionJson = JSON.stringify(RONA_BRIDGE_VERSION);
   const bundledPathsJson = JSON.stringify(options.bundledPaths || []);
+  const initialThemeJson = JSON.stringify(options.initialTheme || 'dark');
 
   return `(function () {
   if (window.__ronaBootstrapped) return;
@@ -18,9 +21,16 @@ export function buildRonaBootstrapScript(options: {
 
   var EXT_ID = ${extensionIdJson};
   var SDK_VERSION = ${sdkVersionJson};
+  var BRIDGE_VERSION = ${bridgeVersionJson};
+  var INITIAL_THEME = ${initialThemeJson};
   var BUNDLED_PATHS = new Set(${bundledPathsJson}.map(function (p) {
     return String(p || '').replace(/^\\.?\\/+/, '').replace(/\\\\/g, '/').toLowerCase();
   }));
+
+  try {
+    if (INITIAL_THEME === 'dark') document.documentElement.classList.add('dark');
+    else document.documentElement.classList.remove('dark');
+  } catch (_) {}
 
   var seq = 0;
   var pendingRpc = new Map();
@@ -228,6 +238,10 @@ export function buildRonaBootstrapScript(options: {
 
     if (d.__ronaEvent === true) {
       if (d.kind === 'theme') {
+        try {
+          if (d.payload === 'dark') document.documentElement.classList.add('dark');
+          else if (d.payload === 'light') document.documentElement.classList.remove('dark');
+        } catch (_) {}
         themeListeners.forEach(function (fn) {
           try { fn(d.payload); } catch (_) {}
         });
@@ -293,8 +307,16 @@ export function buildRonaBootstrapScript(options: {
     }
   });
 
+  window.addEventListener('error', function (ev) {
+    postToHost({
+      __ronaModuleRuntimeError: true,
+      message: (ev && ev.message) ? String(ev.message) : 'Module runtime error'
+    });
+  });
+
   var rona = {
     version: SDK_VERSION,
+    bridgeVersion: BRIDGE_VERSION,
     extensionId: EXT_ID,
     info: {
       get: function () { return sendRpc('info.get'); }
@@ -360,12 +382,18 @@ export function buildRonaBootstrapScript(options: {
           });
         });
       },
-      listBackends: function () { return sendRpc('images.listBackends'); }
+      cancel: function () { return sendRpc('images.cancel'); },
+      listBackends: function () { return sendRpc('images.listBackends'); },
+      getStudioState: function () { return sendRpc('images.getStudioState'); },
+      updateStudioState: function (patch) { return sendRpc('images.updateStudioState', patch || {}); },
+      searchTags: function (query, limit) { return sendRpc('images.searchTags', { query: query || '', limit: limit || 24 }); },
+      testBackend: function (backend) { return sendRpc('images.testBackend', { backend: backend || null }); }
     },
     gallery: {
       list: function (opts) { return sendRpc('gallery.list', opts || {}); },
       save: function (input) { return sendRpc('gallery.save', input || {}); },
-      pick: function (opts) { return sendRpc('gallery.pick', opts || {}); }
+      pick: function (opts) { return sendRpc('gallery.pick', opts || {}); },
+      open: function () { return sendRpc('gallery.open'); }
     },
     memories: {
       list: function (opts) { return sendRpc('memories.list', opts || {}); },
@@ -380,7 +408,56 @@ export function buildRonaBootstrapScript(options: {
     },
     models: {
       list: function () { return sendRpc('models.list'); },
-      getStatus: function () { return sendRpc('models.getStatus'); }
+      getStatus: function () { return sendRpc('models.getStatus'); },
+      listSdVault: function () { return sendRpc('models.listSdVault'); },
+      pickSdFile: function (opts) { return sendRpc('models.pickSdFile', opts || {}); },
+      selectSdModel: function (modelId) { return sendRpc('models.selectSdModel', { modelId: modelId }); },
+      saveSdModel: function (model) { return sendRpc('models.saveSdModel', { model: model || {} }); },
+      deleteSdModel: function (modelId, deleteVaultFile) {
+        return sendRpc('models.deleteSdModel', { modelId: modelId, deleteVaultFile: Boolean(deleteVaultFile) });
+      },
+      saveLoraMeta: function (key, meta) { return sendRpc('models.saveLoraMeta', { key: key, meta: meta || {} }); },
+      convertSdModel: function (opts) { return sendRpc('models.convertSdModel', opts || {}); },
+      stopSdEngine: function () { return sendRpc('models.stopSdEngine'); },
+      openModelHub: function (ctx) { return sendRpc('models.openModelHub', ctx || {}); }
+    },
+    fs: {
+      pickAndPreviewMojibake: function (opts) { return sendRpc('fs.pickAndPreviewMojibake', opts || {}); },
+      repairMojibakeFolder: function (opts) { return sendRpc('fs.repairMojibakeFolder', opts || {}); },
+      requestStoragePermission: function () { return sendRpc('fs.requestStoragePermission'); },
+      hasStoragePermission: function () { return sendRpc('fs.hasStoragePermission'); }
+    },
+    encoding: {
+      getConfig: function () { return sendRpc('encoding.getConfig'); },
+      saveConfig: function (config) { return sendRpc('encoding.saveConfig', { config: config }); },
+      repairText: function (opts) { return sendRpc('encoding.repairText', opts || {}); },
+      listGames: function () { return sendRpc('encoding.listGames'); }
+    },
+    games: {
+      list: function () { return sendRpc('games.list'); },
+      saveLibrary: function (games) { return sendRpc('games.saveLibrary', { games: games || [] }); },
+      getPrefs: function () { return sendRpc('games.getPrefs'); },
+      savePrefs: function (patch) { return sendRpc('games.savePrefs', { patch: patch || {} }); },
+      pickFolder: function () { return sendRpc('games.pickFolder'); },
+      importZip: function (opts) { return sendRpc('games.importZip', opts || {}); },
+      scanDevice: function () { return sendRpc('games.scanDevice'); },
+      registerPath: function (path) { return sendRpc('games.registerPath', { path: path }); },
+      remove: function (id) { return sendRpc('games.remove', { id: id }); },
+      getPcRuntimeStatus: function () { return sendRpc('games.getPcRuntimeStatus'); },
+      installPcRuntime: function () { return sendRpc('games.installPcRuntime'); },
+      openPcRuntimeApp: function (opts) { return sendRpc('games.openPcRuntimeApp', opts || {}); },
+      uninstallPcRuntime: function (packageName) { return sendRpc('games.uninstallPcRuntime', { packageName: packageName }); },
+      startPcImeOverlay: function (opts) { return sendRpc('games.startPcImeOverlay', opts || {}); },
+      requestPcImeOverlayPermission: function () { return sendRpc('games.requestPcImeOverlayPermission'); },
+      launchPcGame: function (opts) { return sendRpc('games.launchPcGame', opts || {}); },
+      updatePcGameConfig: function (opts) { return sendRpc('games.updatePcGameConfig', opts || {}); },
+      readPcGameLaunchLog: function (opts) { return sendRpc('games.readPcGameLaunchLog', opts || {}); },
+      startSession: function (opts) { return sendRpc('games.startSession', opts || {}); },
+      stopSession: function () { return sendRpc('games.stopSession'); },
+      setSessionLayout: function (opts) { return sendRpc('games.setSessionLayout', opts || {}); },
+      sendSessionCommand: function (payload) { return sendRpc('games.sendSessionCommand', { payload: payload || {} }); },
+      translateDialogue: function (opts) { return sendRpc('games.translateDialogue', opts || {}); },
+      translateScreen: function (opts) { return sendRpc('games.translateScreen', opts || {}); }
     },
     audio: {
       speak: function (text, opts) { return sendRpc('audio.speak', Object.assign({ text: text }, opts || {})); },
@@ -418,6 +495,9 @@ export function buildRonaBootstrapScript(options: {
       navigate: function (target) { return sendRpc('ui.navigate', { target: target }); },
       openMiniApp: function (extensionId, launchPayload) {
         return sendRpc('ui.openMiniApp', { extensionId: extensionId, launchPayload: launchPayload });
+      },
+      useBuiltinFallback: function () {
+        return sendRpc('ui.useBuiltinFallback');
       }
     },
     bus: {
@@ -484,6 +564,6 @@ export function buildRonaBootstrapScript(options: {
 
   Object.freeze(rona);
   window.rona = rona;
-  window.RonaSDK = { version: SDK_VERSION };
+  window.RonaSDK = { version: SDK_VERSION, bridgeVersion: BRIDGE_VERSION };
 })();`;
 }

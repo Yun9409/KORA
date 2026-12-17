@@ -8,6 +8,14 @@ import {
   parseKoreanTagCsv,
   saveCustomKoreanTagCsv,
 } from '../data/koreanTagCsv';
+import {
+  cleanSemver,
+  compareSemver,
+  getInstalledRonaModules,
+  installRonaModuleFromOta,
+  refreshOtaModuleCatalog,
+} from '../sdk/ronaExtensionStore';
+import type { RonaOtaModuleCatalogEntry } from '../sdk/ronaSdkTypes';
 
 export const DEFAULT_COMPONENT_MANIFEST_URL =
   'https://github.com/Yun9409/RONA-AI/releases/download/kora-latest/kora-components.json';
@@ -86,20 +94,26 @@ export interface RemoteComponentManifest {
 export type ComponentUpdateState =
   | 'up_to_date'
   | 'updated_ota'
+  | 'ota_available'
   | 'apk_ready'
   | 'upstream_newer'
   | 'error'
   | 'unknown';
 
 export interface ComponentStatusRow {
-  id: 'app' | 'rpgmaker' | 'risu' | 'llama' | 'litert' | 'tags';
+  id: string;
   name: string;
-  category: 'ota' | 'native' | 'data';
+  category: 'ota' | 'native' | 'data' | 'module';
   currentVersion: string;
   latestVersion: string;
   diagnosticVersion?: string;
   state: ComponentUpdateState;
   detail: string;
+  moduleId?: string;
+  moduleInstalled?: boolean;
+  moduleEnabled?: boolean;
+  canOneTapModuleOta?: boolean;
+  otaModuleEntry?: RonaOtaModuleCatalogEntry;
 }
 
 export interface ComponentUpdateSummary {
@@ -252,6 +266,7 @@ export async function runOneClickComponentUpdate(options: {
     remoteManifest,
     upRisuMain,
     upLlama,
+    otaModulesCatalog,
   ] = await Promise.all([
     manifestUrl
       ? fetchJsonSafe<RemoteComponentManifest>(
@@ -261,6 +276,7 @@ export async function runOneClickComponentUpdate(options: {
       : Promise.resolve(null),
     fetchUpstreamHead('kwaroran/RisuAI', 'main'),
     fetchUpstreamHead('ggml-org/llama.cpp', 'master'),
+    refreshOtaModuleCatalog().catch(() => null),
   ]);
   const risuBranch = remoteManifest?.risu?.branch || 'main';
   const upRisu =
@@ -599,6 +615,90 @@ export async function runOneClickComponentUpdate(options: {
       ? '최신 한국어 태그 사전이 영구 저장소에 반영됨'
       : '내장/사용자 커스텀 사전 정상 유지',
   });
+
+  // Row 8+: Independent RONA OTA Modules (`Yun9409/RONA-SDK/ota-modules.json` + local modules)
+  if (otaModulesCatalog && Array.isArray(otaModulesCatalog.modules)) {
+    for (const entry of otaModulesCatalog.modules) {
+      const latestVer = cleanSemver(entry.latestVersion);
+      let installedMod = getInstalledRonaModules().find((m) => m.moduleId === entry.id);
+      let modUpdatedNow = false;
+      let modError: string | null = null;
+
+      if (
+        autoApplyOta &&
+        installedMod &&
+        installedMod.enabled &&
+        entry.downloadUrl &&
+        compareSemver(latestVer, installedMod.activeVersion) > 0
+      ) {
+        try {
+          installedMod = await installRonaModuleFromOta(entry, report);
+          modUpdatedNow = true;
+          actionsDone.push(`${entry.name} 모듈 (v${installedMod.activeVersion}) OTA 갱신`);
+        } catch (err) {
+          modError = err instanceof Error ? err.message : '모듈 OTA 갱신 실패';
+        }
+      }
+
+      const modeLabel =
+        entry.mode === 'slot-override'
+          ? `슬롯 오버라이드 (${entry.slot || '내장 폴백'})`
+          : entry.mode === 'background'
+            ? '백그라운드 서비스'
+            : '워크스페이스 타일';
+
+      if (!installedMod) {
+        rows.push({
+          id: `mod:${entry.id}`,
+          name: `${entry.name} (독립 모듈)`,
+          category: 'module',
+          currentVersion: '내장 기본',
+          latestVersion: `v${latestVer}`,
+          diagnosticVersion: entry.repo,
+          state: entry.downloadUrl ? 'ota_available' : 'unknown',
+          detail: `${modeLabel} · 원탭 OTA 설치 가능 (내장 폴백 보호)`,
+          moduleId: entry.id,
+          moduleInstalled: false,
+          moduleEnabled: false,
+          canOneTapModuleOta: Boolean(entry.downloadUrl),
+          otaModuleEntry: entry,
+        });
+      } else {
+        const hasNewer = compareSemver(latestVer, installedMod.activeVersion) > 0;
+        rows.push({
+          id: `mod:${entry.id}`,
+          name: `${entry.name} (독립 모듈)`,
+          category: 'module',
+          currentVersion: installedMod.enabled
+            ? `v${installedMod.activeVersion}`
+            : `v${installedMod.activeVersion} (내장 사용)`,
+          latestVersion: `v${latestVer}`,
+          diagnosticVersion: `${entry.repo} · 보관 ${installedMod.versions.length}개`,
+          state: modUpdatedNow
+            ? 'updated_ota'
+            : modError
+              ? 'error'
+              : hasNewer
+                ? 'ota_available'
+                : 'up_to_date',
+          detail: modUpdatedNow
+            ? `OTA 자동 갱신 완료 (직전 버전 롤백 보관됨 · rona_vault/modules/${entry.id})`
+            : modError
+              ? `OTA 오류: ${modError}`
+              : hasNewer
+                ? `${modeLabel} · 신규 Release v${latestVer} 업데이트 가능`
+                : installedMod.enabled
+                  ? `${modeLabel} · 최신 모듈 활성 중`
+                  : `${modeLabel} · 비활성화됨 (본체 내장 화면 동작 중)`,
+          moduleId: entry.id,
+          moduleInstalled: true,
+          moduleEnabled: installedMod.enabled,
+          canOneTapModuleOta: hasNewer && Boolean(entry.downloadUrl),
+          otaModuleEntry: entry,
+        });
+      }
+    }
+  }
 
   const needsReload = hasWebOtaApplied || hasRisuOtaApplied;
   let notice = '';

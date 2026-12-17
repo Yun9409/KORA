@@ -12089,6 +12089,477 @@ public class KoraOnDevicePlugin extends Plugin {
         dir.delete();
     }
 
+    // ==================== 5b. RONA Modular Vault (`rona_vault/modules/{moduleId}/{version}/`) ====================
+
+    private static String sanitizeVaultModuleSegment(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.trim().replaceAll("[^a-zA-Z0-9._+-]", "-").replaceAll("^-+|-+$", "");
+        if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned) || cleaned.contains("..")) {
+            return "";
+        }
+        return cleaned.length() > 64 ? cleaned.substring(0, 64) : cleaned;
+    }
+
+    private static String readSmallUtf8File(File f, int maxBytes) throws IOException {
+        if (f == null || !f.isFile()) return "";
+        long len = f.length();
+        if (len <= 0L || len > maxBytes) return "";
+        byte[] buf = new byte[8192];
+        try (FileInputStream fis = new FileInputStream(f);
+             ByteArrayOutputStream baos = new ByteArrayOutputStream((int) Math.min(len, 65536L))) {
+            int n;
+            int total = 0;
+            while ((n = fis.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) return "";
+                baos.write(buf, 0, n);
+            }
+            return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static long readModuleVersionInstalledAt(File verDir) {
+        if (verDir == null || !verDir.isDirectory()) return 0L;
+        File stamp = new File(verDir, ".installed_at");
+        if (stamp.isFile()) {
+            try {
+                String txt = readSmallUtf8File(stamp, 128).trim();
+                if (!txt.isEmpty()) {
+                    return Long.parseLong(txt);
+                }
+            } catch (Throwable ignored) {
+                // Fall back to directory mtime
+            }
+        }
+        return verDir.lastModified();
+    }
+
+    private static File unwrapSingleModuleRoot(File stagingDir) {
+        if (stagingDir == null || !stagingDir.isDirectory()) return stagingDir;
+        if (new File(stagingDir, "manifest.json").isFile()
+                || new File(stagingDir, "rona.json").isFile()
+                || new File(stagingDir, "index.html").isFile()) {
+            return stagingDir;
+        }
+        File[] children = stagingDir.listFiles();
+        if (children == null) return stagingDir;
+        File singleDir = null;
+        int count = 0;
+        for (File c : children) {
+            String name = c.getName();
+            if ("__MACOSX".equals(name) || ".nomedia".equals(name)) continue;
+            count++;
+            if (c.isDirectory()) {
+                singleDir = c;
+            }
+        }
+        return (count == 1 && singleDir != null) ? singleDir : stagingDir;
+    }
+
+    private static String guessModuleFileMime(String path) {
+        String lower = path == null ? "" : path.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
+        if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript";
+        if (lower.endsWith(".css")) return "text/css";
+        if (lower.endsWith(".json")) return "application/json";
+        if (lower.endsWith(".svg")) return "image/svg+xml";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".txt") || lower.endsWith(".csv") || lower.endsWith(".md")) return "text/plain";
+        return "application/octet-stream";
+    }
+
+    private static boolean isInlineModuleTextMime(String mime) {
+        return "text/css".equals(mime)
+            || "application/javascript".equals(mime)
+            || "application/json".equals(mime)
+            || "image/svg+xml".equals(mime)
+            || "text/plain".equals(mime);
+    }
+
+    private void collectModuleFilesForJs(
+        File rootDir,
+        File currentDir,
+        String entryRelPath,
+        JSObject inlineFiles,
+        JSArray bundledPaths
+    ) throws IOException {
+        File[] children = currentDir.listFiles();
+        if (children == null) return;
+        String rootPrefix = rootDir.getCanonicalPath() + File.separator;
+        final int MAX_INLINE_BYTES = 8 * 1024 * 1024;
+        for (File child : children) {
+            String name = child.getName();
+            if (".nomedia".equals(name) || ".installed_at".equals(name) || "__MACOSX".equals(name)) {
+                continue;
+            }
+            if (child.isDirectory()) {
+                collectModuleFilesForJs(rootDir, child, entryRelPath, inlineFiles, bundledPaths);
+                continue;
+            }
+            String canon = child.getCanonicalPath();
+            if (!canon.startsWith(rootPrefix)) continue;
+            String rel = canon.substring(rootPrefix.length()).replace('\\', '/');
+            bundledPaths.put(rel);
+            if (rel.equalsIgnoreCase(entryRelPath)) continue;
+            String mime = guessModuleFileMime(rel);
+            if (isInlineModuleTextMime(mime) && child.length() <= MAX_INLINE_BYTES) {
+                String content = readSmallUtf8File(child, MAX_INLINE_BYTES);
+                JSObject fileObj = new JSObject();
+                fileObj.put("path", rel);
+                fileObj.put("mime", mime);
+                fileObj.put("content", content);
+                inlineFiles.put(rel, fileObj);
+            }
+        }
+    }
+
+    private JSObject buildVaultModuleBundlePayload(String moduleId, String version, File verDir) throws Exception {
+        File manifestFile = new File(verDir, "manifest.json");
+        if (!manifestFile.isFile()) {
+            manifestFile = new File(verDir, "rona.json");
+        }
+        String manifestRaw = manifestFile.isFile() ? readSmallUtf8File(manifestFile, 512 * 1024) : "{}";
+        JSONObject manifestJson = manifestRaw.trim().isEmpty() ? new JSONObject() : new JSONObject(manifestRaw);
+        if (manifestJson.optString("id", "").trim().isEmpty()) {
+            manifestJson.put("id", moduleId);
+        }
+        if (manifestJson.optString("version", "").trim().isEmpty()) {
+            manifestJson.put("version", version);
+        }
+        if (manifestJson.optString("name", "").trim().isEmpty()) {
+            manifestJson.put("name", moduleId);
+        }
+
+        String entryRel = manifestJson.optString("entry", "index.html").trim().replaceFirst("^\\./+", "");
+        if (entryRel.isEmpty()) entryRel = "index.html";
+        File entryFile = new File(verDir, entryRel).getCanonicalFile();
+        String verPrefix = verDir.getCanonicalPath() + File.separator;
+        if (!entryFile.getPath().startsWith(verPrefix) || !entryFile.isFile()) {
+            entryRel = "index.html";
+            entryFile = new File(verDir, "index.html").getCanonicalFile();
+        }
+        String entryHtml = entryFile.isFile() ? readSmallUtf8File(entryFile, 8 * 1024 * 1024) : "";
+
+        String iconDataUrl = "";
+        String iconRef = manifestJson.optString("icon", "").trim().replaceFirst("^\\./+", "");
+        File iconFile = null;
+        if (!iconRef.isEmpty()) {
+            File cand = new File(verDir, iconRef).getCanonicalFile();
+            if (cand.getPath().startsWith(verPrefix) && cand.isFile() && cand.length() <= 2 * 1024 * 1024) {
+                iconFile = cand;
+            }
+        }
+        if (iconFile == null) {
+            for (String defIcon : new String[] { "icon.svg", "icon.png", "icon.webp", "icon.jpg" }) {
+                File cand = new File(verDir, defIcon);
+                if (cand.isFile() && cand.length() <= 2 * 1024 * 1024) {
+                    iconFile = cand;
+                    break;
+                }
+            }
+        }
+        if (iconFile != null) {
+            byte[] iconBytes = new byte[(int) iconFile.length()];
+            try (FileInputStream fis = new FileInputStream(iconFile)) {
+                int off = 0;
+                while (off < iconBytes.length) {
+                    int r = fis.read(iconBytes, off, iconBytes.length - off);
+                    if (r <= 0) break;
+                    off += r;
+                }
+            }
+            String iconMime = guessModuleFileMime(iconFile.getName());
+            iconDataUrl = "data:" + iconMime + ";base64," + Base64.encodeToString(iconBytes, Base64.NO_WRAP);
+        }
+
+        JSObject inlineFiles = new JSObject();
+        JSArray bundledPaths = new JSArray();
+        collectModuleFilesForJs(verDir, verDir, entryRel, inlineFiles, bundledPaths);
+
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("moduleId", moduleId);
+        ret.put("version", version);
+        ret.put("vaultPath", verDir.getAbsolutePath());
+        ret.put("manifestJson", manifestJson.toString());
+        ret.put("entryPath", entryRel);
+        ret.put("entryHtml", entryHtml);
+        ret.put("files", inlineFiles);
+        ret.put("bundledPaths", bundledPaths);
+        if (!iconDataUrl.isEmpty()) {
+            ret.put("iconDataUrl", iconDataUrl);
+        }
+        return ret;
+    }
+
+    private List<File> listSortedModuleVersionDirs(File moduleDir) {
+        List<File> list = new ArrayList<>();
+        if (moduleDir == null || !moduleDir.isDirectory()) return list;
+        File[] children = moduleDir.listFiles();
+        if (children == null) return list;
+        for (File c : children) {
+            if (c.isDirectory() && !c.getName().startsWith(".")) {
+                list.add(c);
+            }
+        }
+        Collections.sort(list, (a, b) -> Long.compare(readModuleVersionInstalledAt(b), readModuleVersionInstalledAt(a)));
+        return list;
+    }
+
+    @PluginMethod
+    public void installRonaModuleZip(PluginCall call) {
+        final String zipUrl = call.getString("zipUrl", "").trim();
+        final String zipBase64 = call.getString("zipBase64", "").trim();
+        final String fallbackId = call.getString("moduleId", "").trim();
+        final String fallbackVer = call.getString("expectedVersion", "").trim();
+        final int keepVersions = Math.max(2, call.getInt("keepVersions", 3));
+
+        if (zipUrl.isEmpty() && zipBase64.isEmpty()) {
+            call.reject("모듈 ZIP URL 또는 파일 데이터가 필요합니다.");
+            return;
+        }
+        if (!zipUrl.isEmpty() && !isTrustedHttpsOtaUrl(zipUrl)) {
+            call.reject("보안상 신뢰된 GitHub HTTPS 모듈 배포 주소만 지원합니다.");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            File zipTemp = null;
+            File stagingDir = new File(getContext().getCacheDir(), "rona_mod_stage_" + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 6));
+            try {
+                zipTemp = new File(getContext().getCacheDir(), "rona_mod_dl_" + System.currentTimeMillis() + ".zip");
+                if (!zipUrl.isEmpty()) {
+                    downloadFileWithProgress(zipUrl, zipTemp, 120000, true);
+                } else {
+                    byte[] decoded = Base64.decode(zipBase64, Base64.DEFAULT);
+                    try (FileOutputStream fos = new FileOutputStream(zipTemp)) {
+                        fos.write(decoded);
+                    }
+                }
+
+                if (!stagingDir.mkdirs() && !stagingDir.isDirectory()) {
+                    throw new IOException("모듈 임시 압축 해제 폴더를 생성할 수 없습니다.");
+                }
+                unzipSafely(zipTemp, stagingDir);
+                File unwrapped = unwrapSingleModuleRoot(stagingDir);
+
+                File manifestFile = new File(unwrapped, "manifest.json");
+                if (!manifestFile.isFile()) {
+                    manifestFile = new File(unwrapped, "rona.json");
+                }
+                JSONObject manifest = new JSONObject();
+                if (manifestFile.isFile()) {
+                    String raw = readSmallUtf8File(manifestFile, 512 * 1024);
+                    if (!raw.trim().isEmpty()) {
+                        manifest = new JSONObject(raw);
+                    }
+                }
+
+                String rawId = manifest.optString("id", "").trim();
+                if (rawId.isEmpty()) rawId = !fallbackId.isEmpty() ? fallbackId : manifest.optString("name", "rona-module");
+                String moduleId = sanitizeVaultModuleSegment(rawId.toLowerCase(Locale.ROOT));
+                if (moduleId.isEmpty()) moduleId = "rona-module-" + System.currentTimeMillis();
+
+                String rawVer = manifest.optString("version", "").trim();
+                if (rawVer.isEmpty()) rawVer = !fallbackVer.isEmpty() ? fallbackVer : "1.0.0";
+                String cleanVer = sanitizeVaultModuleSegment(rawVer.replaceFirst("^[vV]", ""));
+                if (cleanVer.isEmpty()) cleanVer = "1.0.0";
+
+                File modulesRoot = getKoraVaultModulesDir(getContext());
+                if (modulesRoot == null) {
+                    throw new IOException("rona_vault/modules 저장소를 초기화할 수 없습니다.");
+                }
+                WebUiBrowserActivity.ensureNoMediaSilent(modulesRoot);
+
+                File moduleDir = new File(modulesRoot, moduleId);
+                WebUiBrowserActivity.ensureNoMediaSilent(moduleDir);
+
+                File targetVerDir = new File(moduleDir, cleanVer);
+                deleteDirRecursive(targetVerDir);
+                if (!unwrapped.renameTo(targetVerDir)) {
+                    if (!targetVerDir.mkdirs() && !targetVerDir.isDirectory()) {
+                        throw new IOException("모듈 버전 폴더를 생성할 수 없습니다.");
+                    }
+                    copyDirectoryContents(unwrapped, targetVerDir);
+                }
+                WebUiBrowserActivity.ensureNoMediaSilent(targetVerDir);
+
+                File installedStamp = new File(targetVerDir, ".installed_at");
+                try (FileOutputStream fos = new FileOutputStream(installedStamp)) {
+                    fos.write(String.valueOf(System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8));
+                }
+
+                List<File> sortedVers = listSortedModuleVersionDirs(moduleDir);
+                for (int i = keepVersions; i < sortedVers.size(); i++) {
+                    File oldDir = sortedVers.get(i);
+                    if (!oldDir.getName().equals(cleanVer)) {
+                        deleteDirRecursive(oldDir);
+                    }
+                }
+
+                List<File> remainingVers = listSortedModuleVersionDirs(moduleDir);
+                JSArray verArr = new JSArray();
+                for (File vf : remainingVers) {
+                    verArr.put(vf.getName());
+                }
+
+                JSObject payload = buildVaultModuleBundlePayload(moduleId, cleanVer, targetVerDir);
+                payload.put("installedVersions", verArr);
+                call.resolve(payload);
+            } catch (Exception e) {
+                call.reject("모듈 ZIP 설치 실패: " + e.getMessage());
+            } finally {
+                if (zipTemp != null && zipTemp.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    zipTemp.delete();
+                }
+                deleteDirRecursive(stagingDir);
+            }
+        });
+    }
+
+    private void copyDirectoryContents(File srcDir, File dstDir) throws IOException {
+        File[] children = srcDir.listFiles();
+        if (children == null) return;
+        byte[] buf = new byte[16384];
+        for (File child : children) {
+            File target = new File(dstDir, child.getName());
+            if (child.isDirectory()) {
+                if (!target.exists() && !target.mkdirs()) {
+                    throw new IOException("하위 폴더 생성 실패: " + target.getName());
+                }
+                copyDirectoryContents(child, target);
+            } else if (child.isFile()) {
+                try (FileInputStream fis = new FileInputStream(child);
+                     FileOutputStream fos = new FileOutputStream(target)) {
+                    int n;
+                    while ((n = fis.read(buf)) > 0) {
+                        fos.write(buf, 0, n);
+                    }
+                }
+            }
+        }
+    }
+
+    @PluginMethod
+    public void listRonaVaultModules(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File modulesRoot = getKoraVaultModulesDir(getContext());
+                JSArray modulesArr = new JSArray();
+                if (modulesRoot != null && modulesRoot.isDirectory()) {
+                    WebUiBrowserActivity.ensureNoMediaSilent(modulesRoot);
+                    File[] modDirs = modulesRoot.listFiles();
+                    if (modDirs != null) {
+                        for (File modDir : modDirs) {
+                            if (!modDir.isDirectory() || modDir.getName().startsWith(".")) continue;
+                            WebUiBrowserActivity.ensureNoMediaSilent(modDir);
+                            String moduleId = sanitizeVaultModuleSegment(modDir.getName());
+                            if (moduleId.isEmpty()) continue;
+                            List<File> verDirs = listSortedModuleVersionDirs(modDir);
+                            if (verDirs.isEmpty()) continue;
+
+                            JSArray versionsArr = new JSArray();
+                            for (File verDir : verDirs) {
+                                WebUiBrowserActivity.ensureNoMediaSilent(verDir);
+                                File mf = new File(verDir, "manifest.json");
+                                if (!mf.isFile()) mf = new File(verDir, "rona.json");
+                                String mRaw = mf.isFile() ? readSmallUtf8File(mf, 512 * 1024) : "{}";
+                                JSObject vObj = new JSObject();
+                                vObj.put("version", verDir.getName());
+                                vObj.put("vaultPath", verDir.getAbsolutePath());
+                                vObj.put("installedAtMs", readModuleVersionInstalledAt(verDir));
+                                vObj.put("manifestJson", mRaw);
+                                versionsArr.put(vObj);
+                            }
+
+                            JSObject mObj = new JSObject();
+                            mObj.put("moduleId", moduleId);
+                            mObj.put("versions", versionsArr);
+                            modulesArr.put(mObj);
+                        }
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("modules", modulesArr);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("모듈 보관함 목록 조회 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void readRonaVaultModuleBundle(PluginCall call) {
+        final String moduleId = sanitizeVaultModuleSegment(call.getString("moduleId", ""));
+        final String version = sanitizeVaultModuleSegment(call.getString("version", ""));
+        if (moduleId.isEmpty() || version.isEmpty()) {
+            call.reject("유효한 moduleId와 version이 필요합니다.");
+            return;
+        }
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File modulesRoot = getKoraVaultModulesDir(getContext());
+                if (modulesRoot == null) {
+                    call.reject("rona_vault/modules 경로를 찾을 수 없습니다.");
+                    return;
+                }
+                File verDir = new File(new File(modulesRoot, moduleId), version);
+                if (!verDir.isDirectory()) {
+                    call.reject("해당 버전이 rona_vault/modules에 존재하지 않습니다: " + moduleId + "@" + version);
+                    return;
+                }
+                WebUiBrowserActivity.ensureNoMediaSilent(verDir);
+                JSObject payload = buildVaultModuleBundlePayload(moduleId, version, verDir);
+                call.resolve(payload);
+            } catch (Exception e) {
+                call.reject("모듈 번들 로드 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void deleteRonaVaultModule(PluginCall call) {
+        final String moduleId = sanitizeVaultModuleSegment(call.getString("moduleId", ""));
+        final String rawVer = call.getString("version", "");
+        final String version = (rawVer != null && !rawVer.trim().isEmpty())
+            ? sanitizeVaultModuleSegment(rawVer)
+            : "";
+        if (moduleId.isEmpty()) {
+            call.reject("유효한 moduleId가 필요합니다.");
+            return;
+        }
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File modulesRoot = getKoraVaultModulesDir(getContext());
+                boolean deleted = false;
+                if (modulesRoot != null && modulesRoot.isDirectory()) {
+                    File modDir = new File(modulesRoot, moduleId);
+                    if (!version.isEmpty()) {
+                        File verDir = new File(modDir, version);
+                        if (verDir.exists()) {
+                            deleteDirRecursive(verDir);
+                            deleted = true;
+                        }
+                    } else if (modDir.exists()) {
+                        deleteDirRecursive(modDir);
+                        deleted = true;
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("deleted", deleted);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("모듈 삭제 실패: " + e.getMessage());
+            }
+        });
+    }
+
     // ==================== 6. App Locale & WebUI Browser ====================
 
     @PluginMethod
@@ -13805,6 +14276,13 @@ public class KoraOnDevicePlugin extends Plugin {
         );
     }
 
+    private File getKoraVaultModulesDir(Context ctx) {
+        return WebUiBrowserActivity.getKoraVaultSubDir(
+            ctx != null ? ctx : getContext(),
+            WebUiBrowserActivity.KORA_VAULT_MODULES_SUBDIR
+        );
+    }
+
     private File getLegacyKoraVaultGalleryDir(Context ctx) {
         return WebUiBrowserActivity.getLegacyKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
@@ -13988,6 +14466,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     ensureNoMediaFile(getKoraVaultRoot(ctx), false);
                     ensureNoMediaFile(getKoraVaultGalleryDir(ctx), false);
                     ensureNoMediaFile(getKoraVaultLlmModelsDir(ctx), false);
+                    ensureNoMediaFile(getKoraVaultModulesDir(ctx), false);
                     File vaultSdModels = getKoraVaultSdModelsDir(ctx);
                     if (vaultSdModels != null) {
                         ensureNoMediaFile(vaultSdModels, false);

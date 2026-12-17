@@ -8,9 +8,9 @@ import { boundedUnzipBytes } from './fileParsers';
 import {
   deleteRonaExtensionData,
   detectAndParseRonaExtensionZip,
-  saveRonaExtensionAssetsToIdb,
-  saveRonaExtensionToIdb,
+  installRonaModuleFromZipBytes,
 } from '../sdk/ronaExtensionStore';
+import type { RonaInstalledModuleRecord } from '../sdk/ronaSdkTypes';
 import { isSafeHttpUrl, normalizeUrl } from './localBackends';
 
 function isAllowedExternalEndpoint(url: string): boolean {
@@ -569,8 +569,30 @@ function sanitizeAccent(accent?: string): string {
 }
 
 export interface ImportedPackResult {
-  cartridge: KoraCartridge;
+  cartridge?: KoraCartridge;
+  moduleRecord?: RonaInstalledModuleRecord;
   notice: string;
+}
+
+export function buildCartridgeFromRonaModule(record: RonaInstalledModuleRecord): KoraCartridge {
+  return {
+    id: record.packId,
+    name: record.name,
+    subtitle: record.description || `RONA 모듈 · v${record.activeVersion}`,
+    description: record.description,
+    version: record.activeVersion,
+    author: record.repo || 'RONA 모듈',
+    kind: 'custom_webapp',
+    miniAppFormat: 'rona',
+    ronaModuleId: record.moduleId,
+    icon: sanitizeIcon(record.icon || 'sparkles'),
+    accent: sanitizeAccent(record.accent || '#29B6F6'),
+    iconDataUrl: record.iconDataUrl,
+    mounted: record.enabled,
+    builtin: false,
+    entryPath: 'index.html',
+    createdAt: (record.updatedAt || new Date().toISOString()).slice(0, 10),
+  };
 }
 
 /**
@@ -689,37 +711,24 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
           };
         }
 
-        const { externalAssets, ...bundleWithoutExternal } = ronaParsed;
-        await saveRonaExtensionToIdb({
-          ...bundleWithoutExternal,
-          packId: ronaPackId,
-          updatedAt: new Date().toISOString(),
-        });
-        await saveRonaExtensionAssetsToIdb(ronaPackId, externalAssets);
-        if (ronaParsed.entryHtml.length <= 4 * 1024 * 1024) {
-          await saveWebAppBundleToIdb(ronaPackId, ronaParsed.entryHtml);
+        const record = await installRonaModuleFromZipBytes(bytes, baseName);
+        if (record.mode === 'slot-override') {
+          return {
+            moduleRecord: record,
+            notice: `"${record.name}" (v${record.activeVersion}) 슬롯 오버라이드 모듈을 설치·활성화했습니다.`,
+          };
         }
-
-        const cartridge: KoraCartridge = {
-          id: ronaPackId,
-          name: ronaParsed.manifest.name || baseName,
-          subtitle: ronaParsed.manifest.tagline || 'RONA SDK 미니앱',
-          description: ronaParsed.manifest.description,
-          version: ronaParsed.manifest.version || '1.0',
-          author: ronaParsed.manifest.author || 'RONA 확장 팩',
-          kind: 'custom_webapp',
-          miniAppFormat: 'rona',
-          icon: sanitizeIcon(ronaParsed.manifest.icon || 'sparkles'),
-          accent: sanitizeAccent(ronaParsed.manifest.accent || '#29B6F6'),
-          iconDataUrl: ronaParsed.iconDataUrl,
-          mounted: true,
-          builtin: false,
-          entryPath: ronaParsed.entryPath,
-          createdAt: new Date().toISOString().slice(0, 10),
-        };
+        if (record.mode === 'background') {
+          return {
+            moduleRecord: record,
+            notice: `"${record.name}" (v${record.activeVersion}) 백그라운드 서비스 모듈을 설치·실행했습니다.`,
+          };
+        }
+        const cartridge = buildCartridgeFromRonaModule(record);
         return {
           cartridge,
-          notice: `"${cartridge.name}" RONA 미니앱을 장착했습니다.`,
+          moduleRecord: record,
+          notice: `"${cartridge.name}" (v${record.activeVersion}) RONA 모듈을 홈 데크에 장착했습니다.`,
         };
       }
     }

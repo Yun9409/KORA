@@ -1,14 +1,53 @@
-import { strFromU8 } from 'fflate';
-import type { RonaExtensionManifest } from './ronaSdkTypes';
+import { strFromU8, unzipSync } from 'fflate';
+import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
+import {
+  RONA_BRIDGE_VERSION,
+  type RonaExtensionManifest,
+  type RonaInstalledModuleRecord,
+  type RonaInstalledModuleVersion,
+  type RonaModuleMode,
+  type RonaModuleSlot,
+  type RonaOtaModuleCatalog,
+  type RonaOtaModuleCatalogEntry,
+} from './ronaSdkTypes';
 
 const RONA_EXT_IDB_NAME = 'rona_extensions_v1';
-const RONA_EXT_IDB_VERSION = 1;
+const RONA_EXT_IDB_VERSION = 2;
 const STORE_BUNDLES = 'bundles';
 const STORE_ASSETS = 'assets';
 const STORE_KV = 'kv';
 const STORE_BLOBS = 'blobs';
+const STORE_MODULE_VERSIONS = 'module_versions';
 
-const MAX_INLINE_TEXT_ASSET_BYTES = 512 * 1024;
+const MODULES_REGISTRY_STORAGE_KEY = 'rona_installed_modules_registry_v1';
+const OTA_CATALOG_CACHE_STORAGE_KEY = 'rona_ota_catalog_cache_v1';
+const MAX_RETAINED_MODULE_VERSIONS = 3;
+
+export const DEFAULT_OTA_MODULES_CATALOG_URL =
+  'https://raw.githubusercontent.com/Yun9409/RONA-SDK/main/ota-modules.json';
+
+const MAX_INLINE_TEXT_ASSET_BYTES = 8 * 1024 * 1024;
+
+const TRUSTED_MODULE_OTA_HOSTS = new Set<string>([
+  'github.com',
+  'api.github.com',
+  'raw.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+export function isTrustedModuleOtaUrl(rawUrl: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    return TRUSTED_MODULE_OTA_HOSTS.has(host) || host.endsWith('.githubusercontent.com');
+  } catch {
+    return false;
+  }
+}
 
 export interface RonaBundledTextFile {
   path: string;
@@ -66,6 +105,38 @@ interface RonaBlobRecord {
   updatedAt: string;
 }
 
+interface RonaModuleVersionBundleRecord {
+  verKey: string;
+  moduleId: string;
+  version: string;
+  bundle: RonaExtensionBundle;
+  installedAt: string;
+}
+
+export function cleanSemver(raw?: string | null): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^[vV]/, '');
+  return cleaned || '1.0.0';
+}
+
+export function compareSemver(a?: string | null, b?: string | null): number {
+  const pa = cleanSemver(a).split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = cleanSemver(b).split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(3, pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va !== vb) return va > vb ? 1 : -1;
+  }
+  return 0;
+}
+
+export function isBridgeVersionCompatible(minBridgeVersion?: string | null): boolean {
+  if (!minBridgeVersion || !minBridgeVersion.trim()) return true;
+  return compareSemver(RONA_BRIDGE_VERSION, minBridgeVersion) >= 0;
+}
+
 export function guessRonaAssetMime(filePath: string): string {
   const lower = filePath.toLowerCase();
   if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html';
@@ -108,32 +179,35 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function slugifyId(raw: string): string {
-  const ascii = raw
+export function slugifyModuleId(raw: string): string {
+  const ascii = (raw || '')
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
+    .slice(0, 62);
   return ascii || 'rona-app';
 }
 
 function stripNestedRootPrefix(files: Record<string, Uint8Array>): Record<string, Uint8Array> {
   const keys = Object.keys(files).filter((k) => !k.endsWith('/') && !k.startsWith('__MACOSX/'));
   if (keys.length === 0) return {};
-  const firstSegs = new Set(
-    keys.map((k) => {
-      const idx = k.indexOf('/');
-      return idx > 0 ? k.slice(0, idx) : '';
-    })
-  );
-  if (firstSegs.size === 1) {
-    const onlySeg = Array.from(firstSegs)[0];
-    if (onlySeg) {
-      const stripped: Record<string, Uint8Array> = {};
-      for (const k of keys) {
-        stripped[k.slice(onlySeg.length + 1)] = files[k];
+  const hasRootManifestOrIndex = keys.some((k) => /^(manifest\.json|rona\.json|index\.html?)$/i.test(k));
+  if (!hasRootManifestOrIndex) {
+    const firstSegs = new Set(
+      keys.map((k) => {
+        const idx = k.indexOf('/');
+        return idx > 0 ? k.slice(0, idx) : '';
+      })
+    );
+    if (firstSegs.size === 1) {
+      const onlySeg = Array.from(firstSegs)[0];
+      if (onlySeg) {
+        const stripped: Record<string, Uint8Array> = {};
+        for (const k of keys) {
+          stripped[k.slice(onlySeg.length + 1)] = files[k];
+        }
+        return stripped;
       }
-      return stripped;
     }
   }
   const clean: Record<string, Uint8Array> = {};
@@ -151,6 +225,40 @@ function isInlineTextMime(mime: string): boolean {
     mime === 'image/svg+xml' ||
     mime === 'text/plain'
   );
+}
+
+function normalizeManifestMode(manifest: RonaExtensionManifest): RonaModuleMode {
+  if (
+    manifest.mode === 'slot-override' ||
+    manifest.mode === 'workspace-tile' ||
+    manifest.mode === 'background'
+  ) {
+    return manifest.mode;
+  }
+  if (
+    manifest.slot === 'encoding-fix' ||
+    manifest.slot === 'game-player' ||
+    manifest.slot === 'lana'
+  ) {
+    return 'slot-override';
+  }
+  return 'workspace-tile';
+}
+
+function normalizeManifestSlot(manifest: RonaExtensionManifest): RonaModuleSlot | undefined {
+  if (
+    manifest.slot === 'encoding-fix' ||
+    manifest.slot === 'game-player' ||
+    manifest.slot === 'lana'
+  ) {
+    return manifest.slot;
+  }
+  return undefined;
+}
+
+export function resolveModulePackId(moduleId: string): string {
+  const clean = slugifyModuleId(moduleId);
+  return clean.startsWith('pack-rona-') ? clean : `pack-rona-${clean}`;
 }
 
 /**
@@ -184,7 +292,10 @@ export function detectAndParseRonaExtensionZip(
   }
 
   const iconKey =
-    (manifest.icon && fileKeys.find((k) => k.toLowerCase() === manifest.icon!.replace(/^\.\//, '').toLowerCase())) ||
+    (manifest.icon &&
+      fileKeys.find(
+        (k) => k.toLowerCase() === manifest.icon!.replace(/^\.\//, '').toLowerCase()
+      )) ||
     fileKeys.find((k) => /^icon\.(png|jpe?g|webp|svg)$/i.test(k));
   const iconDataUrl = iconKey
     ? `data:${guessRonaAssetMime(iconKey)};base64,${bytesToBase64(normalized[iconKey])}`
@@ -193,7 +304,7 @@ export function detectAndParseRonaExtensionZip(
   if (typeof manifest.entryUrl === 'string' && /^https?:\/\//i.test(manifest.entryUrl.trim())) {
     const url = manifest.entryUrl.trim();
     return {
-      slug: slugifyId(manifest.id || manifest.name || fallbackName),
+      slug: slugifyModuleId(manifest.id || manifest.name || fallbackName),
       manifest,
       entryType: 'url',
       entryPath: manifestKey || 'manifest.json',
@@ -211,7 +322,35 @@ export function detectAndParseRonaExtensionZip(
     fileKeys.find((k) => /^index\.html?$/i.test(k)) ||
     fileKeys.find((k) => /\.html?$/i.test(k));
 
-  if (!htmlKey) return null;
+  if (!htmlKey) {
+    if (normalizeManifestMode(manifest) === 'background') {
+      const jsEntry =
+        (preferredEntry && fileKeys.find((k) => k.toLowerCase() === preferredEntry)) ||
+        fileKeys.find((k) => /^(index|background|worker|main)\.m?js$/i.test(k));
+      if (jsEntry) {
+        const inlineFiles: Record<string, RonaBundledTextFile> = {};
+        for (const key of fileKeys) {
+          const bytes = normalized[key];
+          const mime = guessRonaAssetMime(key);
+          if (isInlineTextMime(mime) && bytes.byteLength <= MAX_INLINE_TEXT_ASSET_BYTES) {
+            inlineFiles[key] = { path: key, mime, content: strFromU8(bytes) };
+          }
+        }
+        return {
+          slug: slugifyModuleId(manifest.id || manifest.name || fallbackName),
+          manifest,
+          entryType: 'html',
+          entryPath: 'index.html',
+          entryHtml: `<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module" src="./${jsEntry}"></script></body></html>`,
+          files: inlineFiles,
+          bundledPaths: fileKeys,
+          iconDataUrl,
+          externalAssets: [],
+        };
+      }
+    }
+    return null;
+  }
   const entryHtml = strFromU8(normalized[htmlKey]);
 
   const inlineFiles: Record<string, RonaBundledTextFile> = {};
@@ -233,7 +372,7 @@ export function detectAndParseRonaExtensionZip(
   }
 
   return {
-    slug: slugifyId(manifest.id || manifest.name || fallbackName),
+    slug: slugifyModuleId(manifest.id || manifest.name || fallbackName),
     manifest,
     entryType: 'html',
     entryPath: htmlKey,
@@ -252,7 +391,7 @@ function resolveRelativePath(baseDir: string, rel: string): string {
 
 /**
  * Injects the RONA SDK bootstrap script into `<head>` (or top of HTML) and inlines
- * local lightweight stylesheets, scripts, and small images for sandboxed `srcDoc` execution.
+ * local stylesheets and scripts for offline sandboxed `srcDoc` execution.
  */
 export function buildRonaSandboxedSrcDoc(
   bundle: Pick<RonaExtensionBundle, 'entryPath' | 'entryHtml' | 'files'>,
@@ -284,7 +423,10 @@ export function buildRonaSandboxedSrcDoc(
     (match, pre: string, src: string, post: string) => {
       const file = lookup(src);
       if (!file) return match;
-      const attrs = `${pre} ${post}`.replace(/\s+/g, ' ').trim();
+      const attrs = `${pre} ${post}`
+        .replace(/\bcrossorigin(?:=["'][^"']*["'])?/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
       const safeCode = file.content.replace(/<\/script>/gi, '<\\/script>');
       return `<script${attrs ? ` ${attrs}` : ''}>\n${safeCode}\n</script>`;
     }
@@ -323,6 +465,10 @@ function openRonaExtensionsDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_BLOBS)) {
         const s = db.createObjectStore(STORE_BLOBS, { keyPath: 'nsKey' });
         s.createIndex('by_ns', 'namespace', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_MODULE_VERSIONS)) {
+        const s = db.createObjectStore(STORE_MODULE_VERSIONS, { keyPath: 'verKey' });
+        s.createIndex('by_module', 'moduleId', { unique: false });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -388,15 +534,47 @@ export async function loadRonaExtensionFromIdb(
 ): Promise<RonaExtensionBundle | null> {
   const db = await openRonaExtensionsDb();
   try {
-    return await new Promise<RonaExtensionBundle | null>((resolve, reject) => {
+    const found = await new Promise<RonaExtensionBundle | null>((resolve, reject) => {
       const tx = db.transaction(STORE_BUNDLES, 'readonly');
       const req = tx.objectStore(STORE_BUNDLES).get(packId);
       req.onsuccess = () => resolve((req.result as RonaExtensionBundle) || null);
       req.onerror = () => reject(req.error || new Error('RONA 확장 읽기 실패'));
     });
+    if (found) return found;
   } finally {
     db.close();
   }
+
+  // Fallback on Android: hydrate directly from `rona_vault/modules/{moduleId}/{activeVersion}/`
+  const rec = getInstalledRonaModules().find((m) => m.packId === packId);
+  if (rec && isNativeAndroidApp()) {
+    try {
+      const nativeBundle = await KoraOnDevice.readRonaVaultModuleBundle({
+        moduleId: rec.moduleId,
+        version: rec.activeVersion,
+      });
+      if (nativeBundle?.ok && nativeBundle.entryHtml) {
+        const manifest = JSON.parse(nativeBundle.manifestJson || '{}') as RonaExtensionManifest;
+        const hydrated: RonaExtensionBundle = {
+          packId,
+          slug: rec.moduleId,
+          manifest,
+          entryType: 'html',
+          entryPath: nativeBundle.entryPath || 'index.html',
+          entryHtml: nativeBundle.entryHtml,
+          files: nativeBundle.files || {},
+          bundledPaths: nativeBundle.bundledPaths || Object.keys(nativeBundle.files || {}),
+          iconDataUrl: nativeBundle.iconDataUrl,
+          updatedAt: new Date().toISOString(),
+        };
+        await saveRonaExtensionToIdb(hydrated).catch(() => undefined);
+        return hydrated;
+      }
+    } catch {
+      // Return null so slot-override immediately falls back to built-in view
+    }
+  }
+  return null;
 }
 
 export async function loadRonaExtensionAssetFromIdb(
@@ -456,6 +634,751 @@ export async function deleteRonaExtensionData(packId: string): Promise<void> {
     db.close();
   }
 }
+
+async function saveModuleVersionBundleToIdb(
+  moduleId: string,
+  version: string,
+  bundle: RonaExtensionBundle,
+  keepVersions: string[]
+): Promise<void> {
+  const db = await openRonaExtensionsDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_MODULE_VERSIONS, 'readwrite');
+      const store = tx.objectStore(STORE_MODULE_VERSIONS);
+      store.put({
+        verKey: `${moduleId}::${version}`,
+        moduleId,
+        version,
+        bundle,
+        installedAt: new Date().toISOString(),
+      } satisfies RonaModuleVersionBundleRecord);
+
+      if (keepVersions.length > 0) {
+        const keepSet = new Set(keepVersions);
+        const curReq = store.index('by_module').openCursor(IDBKeyRange.only(moduleId));
+        curReq.onsuccess = () => {
+          const cur = curReq.result;
+          if (cur) {
+            const val = cur.value as RonaModuleVersionBundleRecord;
+            if (!keepSet.has(val.version)) {
+              cur.delete();
+            }
+            cur.continue();
+          }
+        };
+      }
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('모듈 버전 저장 실패'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function loadModuleVersionBundleFromIdb(
+  moduleId: string,
+  version: string
+): Promise<RonaExtensionBundle | null> {
+  const db = await openRonaExtensionsDb();
+  try {
+    return await new Promise<RonaExtensionBundle | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_MODULE_VERSIONS, 'readonly');
+      const req = tx.objectStore(STORE_MODULE_VERSIONS).get(`${moduleId}::${version}`);
+      req.onsuccess = () => {
+        const rec = req.result as RonaModuleVersionBundleRecord | undefined;
+        resolve(rec ? rec.bundle : null);
+      };
+      req.onerror = () => reject(req.error || new Error('모듈 버전 읽기 실패'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function deleteAllModuleVersionBundlesFromIdb(moduleId: string): Promise<void> {
+  const db = await openRonaExtensionsDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_MODULE_VERSIONS, 'readwrite');
+      const curReq = tx
+        .objectStore(STORE_MODULE_VERSIONS)
+        .index('by_module')
+        .openCursor(IDBKeyRange.only(moduleId));
+      curReq.onsuccess = () => {
+        const cur = curReq.result;
+        if (cur) {
+          cur.delete();
+          cur.continue();
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('모듈 버전 전체 삭제 실패'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+// ==================== Universal Module Registry & OTA Lifecycle ====================
+
+type ModulesListener = (modules: RonaInstalledModuleRecord[]) => void;
+const modulesListeners = new Set<ModulesListener>();
+let cachedModulesRegistry: RonaInstalledModuleRecord[] | null = null;
+
+function readRegistryFromLocalStorage(): RonaInstalledModuleRecord[] {
+  try {
+    const raw = localStorage.getItem(MODULES_REGISTRY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is RonaInstalledModuleRecord =>
+        Boolean(item && typeof item === 'object' && typeof item.moduleId === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeRegistryToLocalStorage(list: RonaInstalledModuleRecord[]): void {
+  cachedModulesRegistry = list;
+  try {
+    localStorage.setItem(MODULES_REGISTRY_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore quota limits
+  }
+  for (const fn of modulesListeners) {
+    try {
+      fn(list);
+    } catch {
+      // Ignore listener errors
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('rona:modules-changed', { detail: list }));
+  }
+}
+
+export function getInstalledRonaModules(): RonaInstalledModuleRecord[] {
+  if (!cachedModulesRegistry) {
+    cachedModulesRegistry = readRegistryFromLocalStorage();
+  }
+  return cachedModulesRegistry;
+}
+
+export function subscribeRonaModules(listener: ModulesListener): () => void {
+  modulesListeners.add(listener);
+  return () => {
+    modulesListeners.delete(listener);
+  };
+}
+
+export function getActiveSlotOverrideModule(
+  slot: RonaModuleSlot
+): RonaInstalledModuleRecord | null {
+  const all = getInstalledRonaModules();
+  const matches = all.filter(
+    (m) =>
+      m.mode === 'slot-override' &&
+      m.slot === slot &&
+      m.enabled &&
+      Boolean(m.activeVersion) &&
+      isBridgeVersionCompatible(m.minBridgeVersion)
+  );
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  return matches[0];
+}
+
+export function getEnabledBackgroundModules(): RonaInstalledModuleRecord[] {
+  return getInstalledRonaModules().filter(
+    (m) =>
+      m.mode === 'background' &&
+      m.enabled &&
+      Boolean(m.activeVersion) &&
+      isBridgeVersionCompatible(m.minBridgeVersion)
+  );
+}
+
+export function setRonaModuleEnabled(
+  moduleId: string,
+  enabled: boolean
+): RonaInstalledModuleRecord | null {
+  const cleanId = slugifyModuleId(moduleId);
+  const current = getInstalledRonaModules();
+  let updated: RonaInstalledModuleRecord | null = null;
+  const next = current.map((item) => {
+    if (item.moduleId !== cleanId) return item;
+    updated = {
+      ...item,
+      enabled,
+      updatedAt: new Date().toISOString(),
+    };
+    return updated;
+  });
+  if (updated) {
+    writeRegistryToLocalStorage(next);
+  }
+  return updated;
+}
+
+function upsertModuleRecord(
+  manifest: RonaExtensionManifest,
+  moduleId: string,
+  version: string,
+  opts: {
+    iconDataUrl?: string;
+    vaultPath?: string;
+    repo?: string;
+    keepVersionNames?: string[];
+  }
+): RonaInstalledModuleRecord {
+  const current = getInstalledRonaModules();
+  const existing = current.find((m) => m.moduleId === moduleId);
+  const now = new Date().toISOString();
+  const packId = existing?.packId || resolveModulePackId(moduleId);
+  const mode = normalizeManifestMode(manifest);
+  const slot = normalizeManifestSlot(manifest);
+
+  const newVerEntry: RonaInstalledModuleVersion = {
+    version,
+    installedAt: now,
+    vaultPath: opts.vaultPath,
+    manifest,
+  };
+
+  const prevVers = (existing?.versions || []).filter((v) => v.version !== version);
+  let mergedVers = [newVerEntry, ...prevVers];
+  if (opts.keepVersionNames && opts.keepVersionNames.length >= 2) {
+    const allowed = new Set(opts.keepVersionNames);
+    allowed.add(version);
+    mergedVers = mergedVers.filter((v) => allowed.has(v.version));
+  }
+  mergedVers = mergedVers.slice(0, MAX_RETAINED_MODULE_VERSIONS);
+
+  const record: RonaInstalledModuleRecord = {
+    moduleId,
+    packId,
+    name: manifest.name || existing?.name || moduleId,
+    description: manifest.description || manifest.tagline || existing?.description,
+    icon: manifest.icon || existing?.icon,
+    accent: manifest.accent || existing?.accent,
+    iconDataUrl: opts.iconDataUrl ?? existing?.iconDataUrl,
+    mode,
+    slot,
+    repo: manifest.repo || opts.repo || existing?.repo,
+    minBridgeVersion: manifest.minBridgeVersion || existing?.minBridgeVersion,
+    activeVersion: version,
+    enabled: true,
+    versions: mergedVers,
+    updatedAt: now,
+  };
+
+  // If this is a slot-override module, disable any other module overriding the same slot
+  const next = current
+    .filter((m) => m.moduleId !== moduleId)
+    .map((m) =>
+      mode === 'slot-override' && slot && m.mode === 'slot-override' && m.slot === slot
+        ? { ...m, enabled: false }
+        : m
+    );
+  next.unshift(record);
+  writeRegistryToLocalStorage(next);
+  return record;
+}
+
+/**
+ * Installs a RONA module `.zip` from raw bytes (manual `.zip` import or web OTA fetch),
+ * extracting into `rona_vault/modules/{moduleId}/{version}/` on Android and keeping >= 2 versions.
+ */
+export async function installRonaModuleFromZipBytes(
+  zipBytes: Uint8Array,
+  fallbackName: string,
+  opts?: { repo?: string }
+): Promise<RonaInstalledModuleRecord> {
+  const rawEntries = unzipSync(zipBytes);
+  const parsed = detectAndParseRonaExtensionZip(rawEntries, fallbackName);
+  if (!parsed) {
+    throw new Error('유효한 RONA 모듈 ZIP(manifest.json + index.html)이 아닙니다.');
+  }
+
+  const moduleId = slugifyModuleId(parsed.manifest.id || parsed.slug || fallbackName);
+  const version = cleanSemver(parsed.manifest.version || '1.0.0');
+  const manifest: RonaExtensionManifest = {
+    ...parsed.manifest,
+    id: moduleId,
+    version,
+  };
+
+  if (!isBridgeVersionCompatible(manifest.minBridgeVersion)) {
+    throw new Error(
+      `이 모듈은 RONA 브릿지 v${manifest.minBridgeVersion} 이상이 필요합니다 (현재 v${RONA_BRIDGE_VERSION}).`
+    );
+  }
+
+  let vaultPath: string | undefined;
+  let keepVersionNames: string[] | undefined;
+
+  if (isNativeAndroidApp()) {
+    const nativeRes = await KoraOnDevice.installRonaModuleZip({
+      zipBase64: bytesToBase64(zipBytes),
+      moduleId,
+      expectedVersion: version,
+      keepVersions: MAX_RETAINED_MODULE_VERSIONS,
+    });
+    vaultPath = nativeRes.vaultPath;
+    keepVersionNames = nativeRes.installedVersions;
+  }
+
+  const packId = resolveModulePackId(moduleId);
+  const { externalAssets, ...bundleWithoutExternal } = parsed;
+  const bundle: RonaExtensionBundle = {
+    ...bundleWithoutExternal,
+    slug: moduleId,
+    manifest,
+    packId,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await saveRonaExtensionToIdb(bundle);
+  await saveRonaExtensionAssetsToIdb(packId, externalAssets);
+
+  const record = upsertModuleRecord(manifest, moduleId, version, {
+    iconDataUrl: parsed.iconDataUrl,
+    vaultPath,
+    repo: opts?.repo,
+    keepVersionNames,
+  });
+
+  await saveModuleVersionBundleToIdb(
+    moduleId,
+    version,
+    bundle,
+    record.versions.map((v) => v.version)
+  );
+
+  return record;
+}
+
+/**
+ * Downloads and installs a RONA module `.zip` directly from an OTA catalog entry or GitHub Release URL.
+ */
+export async function installRonaModuleFromOta(
+  entry: RonaOtaModuleCatalogEntry,
+  onStep?: (msg: string) => void
+): Promise<RonaInstalledModuleRecord> {
+  const report = onStep || (() => undefined);
+  if (!isTrustedModuleOtaUrl(entry.downloadUrl)) {
+    throw new Error('신뢰된 GitHub HTTPS 모듈 다운로드 URL이 아닙니다.');
+  }
+  if (!isBridgeVersionCompatible(entry.minBridgeVersion)) {
+    throw new Error(
+      `${entry.name} 모듈은 RONA 브릿지 v${entry.minBridgeVersion} 이상이 필요합니다 (현재 v${RONA_BRIDGE_VERSION}).`
+    );
+  }
+
+  report(`${entry.name} (v${cleanSemver(entry.latestVersion)}) OTA 다운로드 및 압축 해제 중...`);
+
+  if (isNativeAndroidApp()) {
+    const res = await KoraOnDevice.installRonaModuleZip({
+      zipUrl: entry.downloadUrl,
+      moduleId: entry.id,
+      expectedVersion: cleanSemver(entry.latestVersion),
+      keepVersions: MAX_RETAINED_MODULE_VERSIONS,
+    });
+    const parsedManifest = JSON.parse(res.manifestJson || '{}') as Partial<RonaExtensionManifest>;
+    const moduleId = slugifyModuleId(res.moduleId || entry.id);
+    const version = cleanSemver(res.version || entry.latestVersion);
+    const manifest: RonaExtensionManifest = {
+      ...parsedManifest,
+      id: moduleId,
+      name: parsedManifest.name || entry.name,
+      version,
+      description: parsedManifest.description || entry.description,
+      mode: parsedManifest.mode || entry.mode,
+      slot: (parsedManifest.slot || entry.slot || undefined) as RonaModuleSlot | undefined,
+      repo: parsedManifest.repo || entry.repo,
+      minBridgeVersion: parsedManifest.minBridgeVersion || entry.minBridgeVersion,
+    };
+
+    const packId = resolveModulePackId(moduleId);
+    const bundle: RonaExtensionBundle = {
+      packId,
+      slug: moduleId,
+      manifest,
+      entryType: 'html',
+      entryPath: res.entryPath || 'index.html',
+      entryHtml: res.entryHtml,
+      files: res.files || {},
+      bundledPaths: res.bundledPaths || Object.keys(res.files || {}),
+      iconDataUrl: res.iconDataUrl,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await saveRonaExtensionToIdb(bundle);
+    const record = upsertModuleRecord(manifest, moduleId, version, {
+      iconDataUrl: res.iconDataUrl,
+      vaultPath: res.vaultPath,
+      repo: entry.repo,
+      keepVersionNames: res.installedVersions,
+    });
+    await saveModuleVersionBundleToIdb(
+      moduleId,
+      version,
+      bundle,
+      record.versions.map((v) => v.version)
+    );
+    return record;
+  }
+
+  // Web / Desktop runtime: try direct HTTPS fetch first, then local dev server trusted proxy if CORS-redirected
+  let zipBytes: Uint8Array | null = null;
+  try {
+    const resp = await fetch(entry.downloadUrl);
+    if (resp.ok) {
+      zipBytes = new Uint8Array(await resp.arrayBuffer());
+    }
+  } catch {
+    // GitHub release 302 redirect may block browser CORS in web preview
+  }
+  if (!zipBytes) {
+    const proxyResp = await fetch(`/api/ota-module-zip?url=${encodeURIComponent(entry.downloadUrl)}`);
+    if (!proxyResp.ok) {
+      throw new Error(`OTA ZIP 다운로드 실패 (HTTP ${proxyResp.status})`);
+    }
+    zipBytes = new Uint8Array(await proxyResp.arrayBuffer());
+  }
+  return installRonaModuleFromZipBytes(zipBytes, entry.name, { repo: entry.repo });
+}
+
+/**
+ * 1-tap rollback to the previous retained version (`rona_vault/modules/{moduleId}/{prevVersion}/` or IDB).
+ */
+export async function rollbackRonaModuleVersion(
+  moduleId: string,
+  targetVersion?: string
+): Promise<RonaInstalledModuleRecord> {
+  const cleanId = slugifyModuleId(moduleId);
+  const current = getInstalledRonaModules();
+  const existing = current.find((m) => m.moduleId === cleanId);
+  if (!existing) {
+    throw new Error('설치된 모듈을 찾을 수 없습니다.');
+  }
+
+  const candidateVer =
+    targetVersion ||
+    existing.versions.find((v) => v.version !== existing.activeVersion)?.version;
+  if (!candidateVer) {
+    throw new Error('되돌릴 이전 버전이 보관되어 있지 않습니다.');
+  }
+
+  let restoredBundle: RonaExtensionBundle | null = null;
+
+  if (isNativeAndroidApp()) {
+    try {
+      const res = await KoraOnDevice.readRonaVaultModuleBundle({
+        moduleId: cleanId,
+        version: candidateVer,
+      });
+      if (res?.ok && res.entryHtml) {
+        const manifest = JSON.parse(res.manifestJson || '{}') as RonaExtensionManifest;
+        restoredBundle = {
+          packId: existing.packId,
+          slug: cleanId,
+          manifest: {
+            ...manifest,
+            id: cleanId,
+            version: candidateVer,
+          },
+          entryType: 'html',
+          entryPath: res.entryPath || 'index.html',
+          entryHtml: res.entryHtml,
+          files: res.files || {},
+          bundledPaths: res.bundledPaths || Object.keys(res.files || {}),
+          iconDataUrl: res.iconDataUrl ?? existing.iconDataUrl,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    } catch {
+      // Fall back to IDB version mirror
+    }
+  }
+
+  if (!restoredBundle) {
+    restoredBundle = await loadModuleVersionBundleFromIdb(cleanId, candidateVer);
+  }
+  if (!restoredBundle) {
+    throw new Error(`보관된 v${candidateVer} 번들을 찾을 수 없습니다.`);
+  }
+
+  await saveRonaExtensionToIdb({
+    ...restoredBundle,
+    packId: existing.packId,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const targetMeta = existing.versions.find((v) => v.version === candidateVer);
+  const updatedRecord: RonaInstalledModuleRecord = {
+    ...existing,
+    activeVersion: candidateVer,
+    enabled: true,
+    name: restoredBundle.manifest.name || existing.name,
+    description:
+      restoredBundle.manifest.description ||
+      restoredBundle.manifest.tagline ||
+      existing.description,
+    minBridgeVersion:
+      restoredBundle.manifest.minBridgeVersion ||
+      targetMeta?.manifest?.minBridgeVersion ||
+      existing.minBridgeVersion,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const next = current.map((m) => (m.moduleId === cleanId ? updatedRecord : m));
+  writeRegistryToLocalStorage(next);
+  return updatedRecord;
+}
+
+export async function uninstallRonaModule(moduleId: string): Promise<void> {
+  const cleanId = slugifyModuleId(moduleId);
+  const current = getInstalledRonaModules();
+  const existing = current.find((m) => m.moduleId === cleanId);
+  const packId = existing?.packId || resolveModulePackId(cleanId);
+
+  if (isNativeAndroidApp()) {
+    await KoraOnDevice.deleteRonaVaultModule({ moduleId: cleanId }).catch(() => undefined);
+  }
+  await deleteRonaExtensionData(packId).catch(() => undefined);
+  await deleteAllModuleVersionBundlesFromIdb(cleanId).catch(() => undefined);
+
+  const next = current.filter((m) => m.moduleId !== cleanId);
+  writeRegistryToLocalStorage(next);
+}
+
+/**
+ * Reconciles `rona_vault/modules/{moduleId}/{version}/` on Android startup so modules persisted
+ * in the private vault remain available even across WebView storage clears.
+ */
+export async function syncRonaModulesFromNativeVault(): Promise<RonaInstalledModuleRecord[]> {
+  if (!isNativeAndroidApp()) return getInstalledRonaModules();
+  try {
+    const res = await KoraOnDevice.listRonaVaultModules();
+    if (!res?.ok || !Array.isArray(res.modules) || res.modules.length === 0) {
+      return getInstalledRonaModules();
+    }
+    const current = [...getInstalledRonaModules()];
+    let changed = false;
+
+    for (const nativeMod of res.modules) {
+      const moduleId = slugifyModuleId(nativeMod.moduleId);
+      if (!moduleId || !Array.isArray(nativeMod.versions) || nativeMod.versions.length === 0) {
+        continue;
+      }
+      const parsedVersions: RonaInstalledModuleVersion[] = nativeMod.versions.map((v) => {
+        let manifest: RonaExtensionManifest = { name: moduleId, version: v.version };
+        try {
+          const m = JSON.parse(v.manifestJson || '{}') as Partial<RonaExtensionManifest>;
+          if (m && typeof m === 'object') {
+            manifest = {
+              ...m,
+              id: moduleId,
+              name: m.name || moduleId,
+              version: cleanSemver(m.version || v.version),
+            };
+          }
+        } catch {
+          // Use fallback
+        }
+        return {
+          version: cleanSemver(v.version),
+          installedAt: new Date(v.installedAtMs || Date.now()).toISOString(),
+          vaultPath: v.vaultPath,
+          manifest,
+        };
+      });
+
+      const idx = current.findIndex((m) => m.moduleId === moduleId);
+      if (idx < 0) {
+        const latest = parsedVersions[0];
+        const mf = latest.manifest;
+        current.push({
+          moduleId,
+          packId: resolveModulePackId(moduleId),
+          name: mf.name || moduleId,
+          description: mf.description || mf.tagline,
+          icon: mf.icon,
+          accent: mf.accent,
+          mode: normalizeManifestMode(mf),
+          slot: normalizeManifestSlot(mf),
+          repo: mf.repo,
+          minBridgeVersion: mf.minBridgeVersion,
+          activeVersion: latest.version,
+          enabled: true,
+          versions: parsedVersions.slice(0, MAX_RETAINED_MODULE_VERSIONS),
+          updatedAt: latest.installedAt,
+        });
+        changed = true;
+      } else {
+        const curRec = current[idx];
+        const validActive = parsedVersions.some((v) => v.version === curRec.activeVersion)
+          ? curRec.activeVersion
+          : parsedVersions[0].version;
+        if (
+          curRec.versions.length !== parsedVersions.length ||
+          curRec.activeVersion !== validActive
+        ) {
+          current[idx] = {
+            ...curRec,
+            activeVersion: validActive,
+            versions: parsedVersions.slice(0, MAX_RETAINED_MODULE_VERSIONS),
+          };
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      writeRegistryToLocalStorage(current);
+    }
+    return current;
+  } catch {
+    return getInstalledRonaModules();
+  }
+}
+
+export function loadCachedOtaModuleCatalog(): RonaOtaModuleCatalog | null {
+  try {
+    const raw = localStorage.getItem(OTA_CATALOG_CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as RonaOtaModuleCatalog;
+    if (!parsed || !Array.isArray(parsed.modules)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 8000): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json, text/plain, */*' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const text = (await res.text()).replace(/^\uFEFF/, '').trim();
+    if (!text || (text[0] !== '{' && text[0] !== '[')) return null;
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeRepoSlug(rawRepo: string): string {
+  return (rawRepo || '')
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * Fetches `ota-modules.json` from `Yun9409/RONA-SDK` and cross-checks each module's
+ * individual GitHub repository latest Release `.zip` so newly published Releases
+ * appear immediately even before or alongside catalog sync.
+ */
+export async function refreshOtaModuleCatalog(
+  catalogUrl = DEFAULT_OTA_MODULES_CATALOG_URL
+): Promise<RonaOtaModuleCatalog> {
+  const targetUrl = isTrustedModuleOtaUrl(catalogUrl)
+    ? catalogUrl
+    : DEFAULT_OTA_MODULES_CATALOG_URL;
+  const bustUrl = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
+
+  const remote = await fetchJsonWithTimeout<RonaOtaModuleCatalog | RonaOtaModuleCatalogEntry[]>(
+    bustUrl,
+    10000
+  );
+
+  let entries: RonaOtaModuleCatalogEntry[] = [];
+  let catalogUpdatedAt = new Date().toISOString();
+
+  if (Array.isArray(remote)) {
+    entries = remote;
+  } else if (remote && Array.isArray(remote.modules)) {
+    entries = remote.modules;
+    catalogUpdatedAt = remote.updatedAt || catalogUpdatedAt;
+  } else {
+    const cached = loadCachedOtaModuleCatalog();
+    if (cached) return cached;
+    throw new Error('OTA 모듈 카탈로그(ota-modules.json)를 불러오지 못했습니다.');
+  }
+
+  const enriched = await Promise.all(
+    entries
+      .filter((e) => Boolean(e && typeof e.id === 'string' && e.id.trim()))
+      .map(async (entry): Promise<RonaOtaModuleCatalogEntry> => {
+        const repoSlug = normalizeRepoSlug(entry.repo);
+        let latestVersion = cleanSemver(entry.latestVersion || '1.0.0');
+        let downloadUrl = (entry.downloadUrl || '').trim();
+        let updatedAt = entry.updatedAt || catalogUpdatedAt;
+
+        if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repoSlug)) {
+          const rel = await fetchJsonWithTimeout<{
+            tag_name?: string;
+            published_at?: string;
+            assets?: Array<{ name?: string; browser_download_url?: string }>;
+          }>(`https://api.github.com/repos/${repoSlug}/releases/latest`, 5000);
+
+          if (rel?.tag_name) {
+            const relVer = cleanSemver(rel.tag_name);
+            const zipAsset = (rel.assets || []).find(
+              (a) =>
+                typeof a.name === 'string' &&
+                a.name.toLowerCase().endsWith('.zip') &&
+                typeof a.browser_download_url === 'string' &&
+                isTrustedModuleOtaUrl(a.browser_download_url)
+            );
+            if (zipAsset?.browser_download_url && compareSemver(relVer, latestVersion) >= 0) {
+              latestVersion = relVer;
+              downloadUrl = zipAsset.browser_download_url;
+              if (rel.published_at) updatedAt = rel.published_at;
+            }
+          }
+        }
+
+        return {
+          ...entry,
+          id: slugifyModuleId(entry.id),
+          repo: repoSlug || entry.repo,
+          latestVersion,
+          downloadUrl,
+          updatedAt,
+        };
+      })
+  );
+
+  const finalCatalog: RonaOtaModuleCatalog = {
+    schemaVersion: '1.0',
+    updatedAt: catalogUpdatedAt,
+    modules: enriched,
+  };
+
+  try {
+    localStorage.setItem(OTA_CATALOG_CACHE_STORAGE_KEY, JSON.stringify(finalCatalog));
+  } catch {
+    // Ignore
+  }
+  return finalCatalog;
+}
+
+// ==================== Scoped KV & Blob Storage ====================
 
 function resolveStorageNamespace(packId: string, scope?: 'app' | 'shared'): string {
   return scope === 'shared' ? 'shared' : `app:${packId}`;

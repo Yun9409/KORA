@@ -111,8 +111,10 @@ import {
   DEFAULT_COMPONENT_MANIFEST_URL,
   inspectInstalledComponents,
   runOneClickComponentUpdate,
+  type ComponentStatusRow,
   type ComponentUpdateSummary,
 } from '../utils/componentUpdater';
+import { installRonaModuleFromOta } from '../sdk/ronaExtensionStore';
 import {
   ensureLocalLlmLoaded,
   getActiveLlamaRuntimeInfo,
@@ -434,6 +436,41 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [showManifestEditor, setShowManifestEditor] = useState(false);
   const [resettingOta, setResettingOta] = useState(false);
   const [installingApk, setInstallingApk] = useState(false);
+  const [installingOtaModId, setInstallingOtaModId] = useState<string | null>(null);
+
+  const handleOneTapModuleOta = async (row: ComponentStatusRow) => {
+    if (!row.otaModuleEntry || installingOtaModId) return;
+    setInstallingOtaModId(row.id);
+    setUpdateError(null);
+    try {
+      const rec = await installRonaModuleFromOta(row.otaModuleEntry);
+      setUpdateSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              notice: `${rec.name} 모듈 (v${rec.activeVersion}) 원탭 OTA 적용 완료`,
+              rows: prev.rows.map((r) =>
+                r.id !== row.id
+                  ? r
+                  : {
+                      ...r,
+                      currentVersion: `v${rec.activeVersion}`,
+                      state: 'updated_ota',
+                      detail: `원탭 OTA 설치 완료 · rona_vault/modules/${rec.moduleId}/${rec.activeVersion}`,
+                      moduleInstalled: true,
+                      moduleEnabled: true,
+                      canOneTapModuleOta: false,
+                    }
+              ),
+            }
+          : prev
+      );
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : '모듈 원탭 OTA 설치 실패');
+    } finally {
+      setInstallingOtaModId(null);
+    }
+  };
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const [liteRtInfo, setLiteRtInfo] = useState<ActiveLiteRtRuntimeInfo | null>(() =>
     getActiveLiteRtRuntimeInfo()
@@ -1816,17 +1853,21 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         ? '업데이트 완료'
                         : row.state === 'up_to_date'
                           ? '최신'
-                          : row.state === 'apk_ready'
-                            ? '신규 APK 준비됨'
-                            : row.state === 'upstream_newer'
-                              ? '외부 업스트림 참고'
-                              : row.state === 'error'
-                                ? '적용 실패'
-                                : '확인 대기';
+                          : row.state === 'ota_available'
+                            ? row.moduleInstalled
+                              ? 'OTA 업데이트 가능'
+                              : 'OTA 설치 가능'
+                            : row.state === 'apk_ready'
+                              ? '신규 APK 준비됨'
+                              : row.state === 'upstream_newer'
+                                ? '외부 업스트림 참고'
+                                : row.state === 'error'
+                                  ? '적용 실패'
+                                  : '확인 대기';
                     const stateColor =
                       row.state === 'updated_ota' || row.state === 'up_to_date'
                         ? 'text-emerald-600 dark:text-emerald-400'
-                        : row.state === 'apk_ready'
+                        : row.state === 'ota_available' || row.state === 'apk_ready'
                           ? 'text-[#3B9EFF]'
                           : row.state === 'upstream_newer'
                             ? 'text-amber-600 dark:text-amber-400'
@@ -1837,7 +1878,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     return (
                       <div
                         key={row.id}
-                        className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                        className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
@@ -1849,7 +1890,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                               : row.detail}
                           </div>
                         </div>
-                        <div className="text-[11px] font-mono tabular-nums flex items-center gap-1.5 shrink-0">
+                        <div className="text-[11px] font-mono tabular-nums flex flex-wrap items-center gap-1.5 shrink-0">
                           <span className="text-slate-600 dark:text-slate-300">
                             {row.currentVersion}
                           </span>
@@ -1865,6 +1906,19 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           <span className={`font-sans font-semibold ${stateColor}`}>
                             {stateLabel}
                           </span>
+                          {row.canOneTapModuleOta && row.otaModuleEntry && (
+                            <button
+                              type="button"
+                              disabled={installingOtaModId === row.id}
+                              onClick={() => void handleOneTapModuleOta(row)}
+                              className="ml-1 px-2.5 py-1 rounded-lg bg-[#3B9EFF] hover:bg-[#2589F5] text-white font-sans font-semibold text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              {installingOtaModId === row.id && (
+                                <RefreshCw className="w-3 h-3 animate-spin" />
+                              )}
+                              <span>{row.moduleInstalled ? 'OTA 업데이트' : 'OTA 설치'}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     );

@@ -1,4 +1,5 @@
-export const RONA_SDK_VERSION = '1.0.0' as const;
+export const RONA_SDK_VERSION = '1.2.0' as const;
+export const RONA_BRIDGE_VERSION = '1.2.0' as const;
 
 export type RonaPermission =
   | 'llm'
@@ -10,7 +11,13 @@ export type RonaPermission =
   | 'audio'
   | 'storage.shared'
   | 'ui'
-  | 'ipc';
+  | 'ipc'
+  | 'fs'
+  | 'encoding'
+  | 'games';
+
+export type RonaModuleMode = 'slot-override' | 'workspace-tile' | 'background';
+export type RonaModuleSlot = 'encoding-fix' | 'game-player' | 'lana';
 
 export interface RonaServiceDescriptor {
   id: string;
@@ -33,15 +40,66 @@ export interface RonaExtensionManifest {
   entryUrl?: string;
   icon?: string;
   accent?: string;
+  mode?: RonaModuleMode;
+  slot?: RonaModuleSlot;
+  repo?: string;
+  minBridgeVersion?: string;
   permissions?: RonaPermission[];
   providers?: Array<Omit<RonaServiceDescriptor, 'extensionId'>>;
+}
+
+export interface RonaOtaModuleCatalogEntry {
+  id: string;
+  name: string;
+  description?: string;
+  icon?: string;
+  accent?: string;
+  slot?: RonaModuleSlot | null;
+  mode: RonaModuleMode;
+  repo: string;
+  latestVersion: string;
+  downloadUrl: string;
+  minBridgeVersion?: string;
+  updatedAt: string;
+}
+
+export interface RonaOtaModuleCatalog {
+  schemaVersion?: '1.0';
+  updatedAt: string;
+  modules: RonaOtaModuleCatalogEntry[];
+}
+
+export interface RonaInstalledModuleVersion {
+  version: string;
+  installedAt: string;
+  vaultPath?: string;
+  manifest: RonaExtensionManifest;
+}
+
+export interface RonaInstalledModuleRecord {
+  moduleId: string;
+  packId: string;
+  name: string;
+  description?: string;
+  icon?: string;
+  accent?: string;
+  iconDataUrl?: string;
+  mode: RonaModuleMode;
+  slot?: RonaModuleSlot;
+  repo?: string;
+  minBridgeVersion?: string;
+  activeVersion: string;
+  enabled: boolean;
+  versions: RonaInstalledModuleVersion[];
+  updatedAt: string;
 }
 
 export type RonaThemeMode = 'light' | 'dark';
 
 export interface RonaHostInfo {
   appName: 'RONA';
-  sdkVersion: typeof RONA_SDK_VERSION;
+  sdkVersion: string;
+  bridgeVersion: string;
   platform: 'android' | 'web';
   theme: RonaThemeMode;
   themeMode: 'system' | 'light' | 'dark';
@@ -95,10 +153,20 @@ export interface RonaLlmVisionRequest {
   signal?: AbortSignal;
 }
 
+export interface RonaLoraInput {
+  id?: string;
+  name: string;
+  path?: string;
+  weight: number;
+  enabled?: boolean;
+  triggerWords?: string[];
+}
+
 export interface RonaImageGenerateRequest {
   prompt: string;
   negativePrompt?: string;
   backend?: 'sd' | 'comfyui' | 'forge' | 'novelai' | 'openrouter' | 'custom_api';
+  modelId?: string;
   width?: number;
   height?: number;
   steps?: number;
@@ -106,6 +174,8 @@ export interface RonaImageGenerateRequest {
   seed?: number;
   sampler?: string;
   scheduler?: string;
+  clipSkip?: number;
+  loras?: RonaLoraInput[];
   initImageDataUrl?: string;
   denoisingStrength?: number;
   saveToGallery?: boolean;
@@ -119,6 +189,7 @@ export interface RonaImageProgress {
   totalSteps?: number;
   percent?: number;
   previewDataUrl?: string;
+  elapsedMs?: number;
 }
 
 export interface RonaImageGenerateResponse {
@@ -128,6 +199,7 @@ export interface RonaImageGenerateResponse {
   backend: string;
   galleryItemId?: string;
   timingSummary?: string;
+  elapsedMs?: number;
 }
 
 export interface RonaImageBackendInfo {
@@ -136,6 +208,70 @@ export interface RonaImageBackendInfo {
   active: boolean;
   kind: 'local' | 'remote';
   models?: Array<{ id: string; name: string; kind: string }>;
+}
+
+export interface RonaStudioPreset {
+  id: string;
+  name: string;
+  positivePrefix?: string;
+  negativePrompt?: string;
+  width?: number;
+  height?: number;
+  steps?: number;
+  cfgScale?: number;
+  sampler?: string;
+  scheduler?: string;
+}
+
+export interface RonaSdModelSummary {
+  id: string;
+  name: string;
+  kind: string;
+  downloaded?: boolean;
+  checkpointPath?: string;
+  ditModelPath?: string;
+  vaePath?: string;
+  t5xxlPath?: string;
+  clipLPath?: string;
+  clipGPath?: string;
+  llmPath?: string;
+  weightType?: string;
+  backend?: string;
+  vramBudgetMb?: number;
+  tags?: string[];
+}
+
+export interface RonaSdStudioSnapshot {
+  imageBackend: string;
+  selectedModelId: string;
+  sdModelName: string;
+  width: number;
+  height: number;
+  steps: number;
+  cfgScale: number;
+  sampler: string;
+  scheduler: string;
+  seed: number;
+  negativePrompt: string;
+  denoisingStrength: number;
+  activeLoras: RonaLoraInput[];
+  models: RonaSdModelSummary[];
+  vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string }>;
+  loraMetadata: Record<string, { triggerWords?: string[]; preferredWeight?: number; baseModel?: string }>;
+  backendAccelerator?: string;
+  vramBudgetMb?: number;
+  vaeTiling?: string;
+  flashAttn?: string;
+  offloadParamsToCpu?: string;
+  keepClipOnCpu?: string;
+  keepVaeOnCpu?: string;
+}
+
+export interface RonaTagSuggestion {
+  tag: string;
+  ko: string;
+  category?: number;
+  count?: number;
 }
 
 export interface RonaGalleryItem {
@@ -231,6 +367,7 @@ export interface RonaModelDescriptor {
   active: boolean;
   downloaded?: boolean;
   tags?: string[];
+  filePath?: string;
 }
 
 export interface RonaEngineStatusSnapshot {
@@ -240,9 +377,15 @@ export interface RonaEngineStatusSnapshot {
   llmRunning?: boolean;
   sdRunning?: boolean;
   sdActiveBackend?: string;
+  sdLoadedModel?: string;
+  sdStage?: string;
+  sdTimingSummary?: string;
   hasLlamaBinary?: boolean;
   hasSdBinary?: boolean;
   hasLiteRt?: boolean;
+  freeRamGB?: number;
+  totalRamGB?: number;
+  freeStorageGB?: number;
 }
 
 export interface RonaTtsVoice {
@@ -267,10 +410,86 @@ export type RonaNavigationTarget =
   | 'workshop'
   | 'model_hub'
   | 'aicore'
-  | 'settings';
+  | 'settings'
+  | 'rpgmaker'
+  | 'locale'
+  | 'presets'
+  | 'agents'
+  | 'group'
+  | 'webui';
+
+export type RonaLocaleCharset = 'MS932' | 'GBK' | 'Big5' | 'EUC-KR' | 'UTF-8';
+
+export interface RonaLocaleProfile {
+  id: string;
+  name: string;
+  description: string;
+  locale: string;
+  timezone: string;
+  tzOffsetMinutes: number;
+  charset: RonaLocaleCharset;
+  fontFallback: 'jp' | 'sc' | 'tc' | 'kr' | 'en';
+  spoofNavigator: boolean;
+  spoofTimezone: boolean;
+  transcodeFiles: boolean;
+  builtin?: boolean;
+}
+
+export interface RonaLocaleConfig {
+  enabled: boolean;
+  defaultProfileId: string;
+  gameOverrides: Record<string, string>;
+  profiles: RonaLocaleProfile[];
+}
+
+export interface RonaMojibakeRepairResult {
+  ok: boolean;
+  folderPath: string;
+  scannedCount: number;
+  repairedCount: number;
+  samples: Array<{ before: string; after: string }>;
+}
+
+export interface RonaGameEntry {
+  id: string;
+  title: string;
+  engine: string;
+  locale?: string;
+  source?: 'native' | 'web';
+  rootPath?: string;
+  managedCopy?: boolean;
+  launchUrl?: string;
+  coverDataUrl?: string;
+  addedAt: number;
+  lastPlayedAt?: number;
+  exists?: boolean;
+  exePath?: string;
+  pcExeCandidates?: string[];
+  pcContainerId?: number;
+  pcScreenSize?: string;
+  pcOverrideContainerConfig?: boolean;
+  pcExecArgs?: string;
+  pcLaunchMode?: 'wrapper' | 'direct_exe';
+}
+
+export interface RonaPcRuntimeInfo {
+  installed: boolean;
+  packageName: string;
+  versionName: string;
+  displayName: string;
+  directLaunchSupported: boolean;
+  downloadUrl: string;
+  releasesUrl?: string;
+  recommendedVersion: string;
+  approxSizeMb: number;
+  imeOverlayGranted?: boolean;
+  pcGamesRootPath?: string;
+  imeBridgeDirPath?: string;
+}
 
 export interface RonaSdk {
-  readonly version: typeof RONA_SDK_VERSION;
+  readonly version: string;
+  readonly bridgeVersion: string;
   readonly extensionId: string;
   info: {
     get: () => Promise<RonaHostInfo>;
@@ -283,12 +502,18 @@ export interface RonaSdk {
   };
   images: {
     generate: (req: RonaImageGenerateRequest) => Promise<RonaImageGenerateResponse>;
+    cancel: () => Promise<void>;
     listBackends: () => Promise<RonaImageBackendInfo[]>;
+    getStudioState: () => Promise<RonaSdStudioSnapshot>;
+    updateStudioState: (patch: Record<string, unknown>) => Promise<RonaSdStudioSnapshot>;
+    searchTags: (query: string, limit?: number) => Promise<RonaTagSuggestion[]>;
+    testBackend: (backend?: string) => Promise<{ ok: boolean; message: string; models?: string[] }>;
   };
   gallery: {
     list: (opts?: { limit?: number; offset?: number }) => Promise<RonaGalleryItem[]>;
     save: (input: RonaGallerySaveInput) => Promise<{ id: string; width: number; height: number }>;
     pick: (opts?: { title?: string; subtitle?: string }) => Promise<RonaGalleryItem | null>;
+    open: () => Promise<void>;
   };
   memories: {
     list: (opts?: { sessionId?: string; limit?: number }) => Promise<RonaMemoryEntry[]>;
@@ -307,6 +532,109 @@ export interface RonaSdk {
   models: {
     list: () => Promise<RonaModelDescriptor[]>;
     getStatus: () => Promise<RonaEngineStatusSnapshot>;
+    listSdVault: () => Promise<{
+      models: RonaSdModelSummary[];
+      selectedModelId: string;
+      vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string }>;
+      loraMetadata: Record<string, { triggerWords?: string[]; preferredWeight?: number; baseModel?: string }>;
+    }>;
+    pickSdFile: (opts?: {
+      category?: 'checkpoints' | 'loras' | 'vae' | 'encoders';
+      multiple?: boolean;
+    }) => Promise<{
+      picked: Array<{
+        path: string;
+        name: string;
+        sizeBytes: number;
+        category: string;
+        extractedTriggers?: string[];
+        extractedBaseModel?: string;
+      }>;
+    }>;
+    selectSdModel: (modelId: string) => Promise<RonaSdStudioSnapshot>;
+    saveSdModel: (model: Record<string, unknown>) => Promise<RonaSdStudioSnapshot>;
+    deleteSdModel: (modelId: string, deleteVaultFile?: boolean) => Promise<RonaSdStudioSnapshot>;
+    saveLoraMeta: (
+      key: string,
+      meta: { triggerWords?: string[]; preferredWeight?: number; baseModel?: string }
+    ) => Promise<void>;
+    convertSdModel: (opts: {
+      modelPath: string;
+      weightType?: string;
+    }) => Promise<{ ok: boolean; outputPath: string; weightType: string }>;
+    stopSdEngine: () => Promise<void>;
+    openModelHub: (ctx?: { tab?: string; mode?: string; hfFilter?: string }) => Promise<void>;
+  };
+  fs: {
+    pickAndPreviewMojibake: (opts: { sourceCharset: string }) => Promise<RonaMojibakeRepairResult>;
+    repairMojibakeFolder: (opts: {
+      path: string;
+      sourceCharset: string;
+      dryRun?: boolean;
+    }) => Promise<RonaMojibakeRepairResult>;
+    requestStoragePermission: () => Promise<{ granted: boolean; openedSettings?: boolean }>;
+    hasStoragePermission: () => Promise<boolean>;
+  };
+  encoding: {
+    getConfig: () => Promise<RonaLocaleConfig>;
+    saveConfig: (config: RonaLocaleConfig) => Promise<RonaLocaleConfig>;
+    repairText: (opts: {
+      text: string;
+      sourceCharset: RonaLocaleCharset;
+    }) => Promise<{ before: string; after: string; changed: boolean }>;
+    listGames: () => Promise<RonaGameEntry[]>;
+  };
+  games: {
+    list: () => Promise<RonaGameEntry[]>;
+    saveLibrary: (games: RonaGameEntry[]) => Promise<void>;
+    getPrefs: () => Promise<Record<string, unknown>>;
+    savePrefs: (patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    pickFolder: () => Promise<RonaGameEntry | null>;
+    importZip: (opts?: { charset?: string }) => Promise<RonaGameEntry | null>;
+    scanDevice: () => Promise<{ games: RonaGameEntry[]; addedCount: number; hasAllFilesAccess: boolean }>;
+    registerPath: (path: string) => Promise<RonaGameEntry>;
+    remove: (id: string) => Promise<{ ok: boolean }>;
+    getPcRuntimeStatus: () => Promise<RonaPcRuntimeInfo | null>;
+    installPcRuntime: () => Promise<{ ok: boolean; needsInstallPermission?: boolean; openedReleases?: boolean }>;
+    openPcRuntimeApp: (opts?: { packageName?: string; startOverlay?: boolean }) => Promise<{ ok: boolean }>;
+    uninstallPcRuntime: (packageName: string) => Promise<{ ok: boolean }>;
+    startPcImeOverlay: (opts?: { stop?: boolean }) => Promise<{ ok: boolean; active: boolean; permissionNeeded?: boolean }>;
+    requestPcImeOverlayPermission: () => Promise<{ granted: boolean; openedSettings?: boolean }>;
+    launchPcGame: (opts: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    updatePcGameConfig: (opts: Record<string, unknown>) => Promise<RonaGameEntry>;
+    readPcGameLaunchLog: (opts: { exePath?: string; rootPath?: string }) => Promise<{
+      ok: boolean;
+      exists: boolean;
+      path: string;
+      content: string;
+    }>;
+    startSession: (opts: {
+      gameId: string;
+      directTouch?: boolean;
+      orientation?: 'landscape' | 'portrait' | 'auto';
+    }) => Promise<{ ok: boolean; launchUrl: string; title: string; engine: string }>;
+    stopSession: () => Promise<void>;
+    setSessionLayout: (opts: {
+      directTouch?: boolean;
+      topInsetPx?: number;
+      bottomInsetPx?: number;
+      orientation?: 'landscape' | 'portrait' | 'auto';
+      immersive?: boolean;
+    }) => Promise<void>;
+    sendSessionCommand: (payload: Record<string, unknown>) => Promise<void>;
+    translateDialogue: (opts: {
+      speaker?: string;
+      text: string;
+      choices?: string[];
+      targetLang?: string;
+    }) => Promise<{ translated: string; choices: string[]; usedEngine: string }>;
+    translateScreen: (opts: {
+      imageDataUrl: string;
+      targetLang?: string;
+    }) => Promise<{
+      boxes: Array<{ x: number; y: number; w: number; h: number; original?: string; translated: string }>;
+      usedEngine: string;
+    }>;
   };
   audio: {
     speak: (
@@ -341,6 +669,7 @@ export interface RonaSdk {
     onThemeChange: (handler: (theme: RonaThemeMode) => void) => () => void;
     navigate: (target: RonaNavigationTarget) => Promise<void>;
     openMiniApp: (extensionId: string, launchPayload?: unknown) => Promise<boolean>;
+    useBuiltinFallback: () => Promise<void>;
   };
   bus: {
     emit: (topic: string, payload?: unknown) => Promise<void>;

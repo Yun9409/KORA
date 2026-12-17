@@ -58,6 +58,8 @@ export interface KoraCartridge {
   entryPath?: string;
   /** Distinguishes standard KORA packs from RONA SDK web mini-apps (`.zip` with `manifest.json` / `index.html`) */
   miniAppFormat?: 'kora' | 'rona';
+  /** Associated universal RONA module ID (`rona_vault/modules/{moduleId}/{version}/`) when managed by OTA/module loader */
+  ronaModuleId?: string;
   /** Optional square icon data URI */
   iconDataUrl?: string;
   /** Optional long-form description */

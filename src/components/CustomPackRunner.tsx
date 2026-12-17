@@ -1,5 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Globe, Images, RefreshCw, Square } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ExternalLink, Globe, Images, RefreshCw, RotateCcw, Square } from 'lucide-react';
+import {
+  exportActiveKoreanTagCsv,
+  loadActiveKoreanTagDictionary,
+} from '../data/koreanTagCsv';
 import { buildRonaBootstrapScript } from '../sdk/ronaBridgeBootstrap';
 import {
   buildRonaSandboxedSrcDoc,
@@ -8,26 +12,45 @@ import {
 } from '../sdk/ronaExtensionStore';
 import {
   createRonaHostBridge,
+  type RonaGameStageSessionLayout,
   type RonaHostBridgeController,
 } from '../sdk/ronaHostBridge';
-import type { RonaGalleryItem, RonaNavigationTarget } from '../sdk/ronaSdkTypes';
+import type {
+  RonaGalleryItem,
+  RonaInstalledModuleRecord,
+  RonaModuleSlot,
+  RonaNavigationTarget,
+} from '../sdk/ronaSdkTypes';
 import type { KoraCartridge } from '../types/cartridge';
 import type {
   CharacterCard,
   EngineSettings,
   LocalModel,
   LtmMemoryNode,
+  RpgMakerGameEntry,
   UserPersona,
 } from '../types/studio';
 import { loadWebAppBundleFromIdb } from '../utils/cartridgeStore';
+import { resolveEffectiveTheme } from '../utils/i18n';
 import { isSafeHttpUrl, normalizeUrl } from '../utils/localBackends';
 import {
-  exportActiveKoreanTagCsv,
-  loadActiveKoreanTagDictionary,
-} from '../data/koreanTagCsv';
+  loadLocaleEmulatorConfig,
+  resolveEffectiveLocaleProfile,
+} from '../utils/localeEmulatorStore';
+import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
-import { resolveEffectiveTheme } from '../utils/i18n';
+import {
+  createWebVirtualRunner,
+  type WebVirtualRunnerSession,
+} from '../utils/rpgMakerStore';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
+
+export interface SlotOverrideContext {
+  slot: RonaModuleSlot;
+  moduleId: string;
+  version: string;
+  onFallbackToBuiltin: (disableModule?: boolean, reason?: string) => void;
+}
 
 interface CustomPackRunnerProps {
   pack: KoraCartridge;
@@ -54,8 +77,12 @@ interface CustomPackRunnerProps {
   ltmMemories?: LtmMemoryNode[];
   onUpsertLtmMemories?: (nodes: LtmMemoryNode[]) => void;
   onDeleteLtmMemories?: (ids: string[]) => void;
+  onUpdateSettings?: (patch: Partial<EngineSettings>) => void;
+  onOpenModelHub?: (ctx?: ModelHubLaunchContext) => void;
   onNavigate?: (target: RonaNavigationTarget) => void;
   onOpenMiniApp?: (extensionId: string) => boolean;
+  onImmersiveChange?: (active: boolean) => void;
+  slotOverride?: SlotOverrideContext;
 }
 
 export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
@@ -71,11 +98,17 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   ltmMemories = [],
   onUpsertLtmMemories,
   onDeleteLtmMemories,
+  onUpdateSettings,
+  onOpenModelHub,
   onNavigate,
   onOpenMiniApp,
+  onImmersiveChange,
+  slotOverride,
 }) => {
   const isNative = isNativeAndroidApp();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const gameStageIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const webGameSessionRef = useRef<WebVirtualRunnerSession | null>(null);
   const bundleRef = useRef<RonaExtensionBundle | null>(null);
   const bridgeRef = useRef<RonaHostBridgeController | null>(null);
   const galleryPickerResolveRef = useRef<((item: RonaGalleryItem | null) => void) | null>(null);
@@ -89,6 +122,14 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     active: false,
     label: '',
   });
+  const [gameStage, setGameStage] = useState<{
+    game: RpgMakerGameEntry;
+    src: string;
+    allowSameOrigin: boolean;
+    directTouch: boolean;
+    topInsetPx: number;
+    bottomInsetPx: number;
+  } | null>(null);
   const [galleryPickerReq, setGalleryPickerReq] = useState<{
     title?: string;
     subtitle?: string;
@@ -98,6 +139,34 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     tone: 'info' | 'success' | 'warning' | 'error';
   } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const slotOverrideRef = useRef(slotOverride);
+  slotOverrideRef.current = slotOverride;
+  const onImmersiveRef = useRef(onImmersiveChange);
+  onImmersiveRef.current = onImmersiveChange;
+
+  const cleanupGameStage = useCallback(() => {
+    if (webGameSessionRef.current) {
+      try {
+        webGameSessionRef.current.revoke();
+      } catch {
+        // Ignore
+      }
+      webGameSessionRef.current = null;
+    }
+    setGameStage(null);
+    onImmersiveRef.current?.(false);
+    if (isNativeAndroidApp()) {
+      void KoraOnDevice.setImmersiveMode({ enabled: false }).catch(() => undefined);
+      void KoraOnDevice.setScreenOrientation({ orientation: 'auto' }).catch(() => undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupGameStage();
+    };
+  }, [cleanupGameStage]);
 
   const rawNormalizedUrl = pack.endpointUrl ? normalizeUrl(pack.endpointUrl) : '';
   const normalizedUrl = (() => {
@@ -115,11 +184,12 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   useEffect(() => {
     setContextCharId('');
     setGalleryPickerReq(null);
+    cleanupGameStage();
     if (galleryPickerResolveRef.current) {
       galleryPickerResolveRef.current(null);
       galleryPickerResolveRef.current = null;
     }
-  }, [pack.id]);
+  }, [pack.id, cleanupGameStage]);
 
   useEffect(() => {
     return () => {
@@ -128,6 +198,8 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       }
     };
   }, []);
+
+  const effectiveTheme = resolveEffectiveTheme(settings.theme);
 
   useEffect(() => {
     if (pack.kind !== 'custom_webapp') {
@@ -165,6 +237,13 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       }
       if (!active) return;
       if (!extBundle?.entryHtml) {
+        if (slotOverrideRef.current) {
+          slotOverrideRef.current.onFallbackToBuiltin(
+            false,
+            '모듈 번들을 불러올 수 없어 내장 기본 화면으로 자동 복귀했습니다.'
+          );
+          return;
+        }
         setErrorMsg('확장 팩 데이터를 찾을 수 없습니다. 앱 관리에서 다시 불러와 주세요.');
         return;
       }
@@ -172,15 +251,22 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       const bootstrap = buildRonaBootstrapScript({
         extensionId: pack.id,
         bundledPaths: extBundle.bundledPaths || Object.keys(extBundle.files || {}),
+        initialTheme: resolveEffectiveTheme(settingsRef.current.theme),
       });
       setHtmlDoc(buildRonaSandboxedSrcDoc(extBundle, bootstrap));
     };
 
     loadApp()
       .catch((err) => {
-        if (active) {
-          setErrorMsg(err instanceof Error ? err.message : '팩 로드 중 오류가 발생했습니다.');
+        if (!active) return;
+        if (slotOverrideRef.current) {
+          slotOverrideRef.current.onFallbackToBuiltin(
+            false,
+            err instanceof Error ? err.message : '모듈 로드 실패로 내장 화면으로 복귀했습니다.'
+          );
+          return;
         }
+        setErrorMsg(err instanceof Error ? err.message : '팩 로드 중 오류가 발생했습니다.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -188,7 +274,17 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     return () => {
       active = false;
     };
-  }, [pack.id, pack.kind, pack.name, pack.subtitle, pack.description, pack.version, pack.author, pack.entryPath, reloadNonce]);
+  }, [
+    pack.id,
+    pack.kind,
+    pack.name,
+    pack.subtitle,
+    pack.description,
+    pack.version,
+    pack.author,
+    pack.entryPath,
+    reloadNonce,
+  ]);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -214,10 +310,96 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   onUpsertLtmRef.current = onUpsertLtmMemories;
   const onDeleteLtmRef = useRef(onDeleteLtmMemories);
   onDeleteLtmRef.current = onDeleteLtmMemories;
+  const onUpdateSettingsRef = useRef(onUpdateSettings);
+  onUpdateSettingsRef.current = onUpdateSettings;
+  const onOpenModelHubRef = useRef(onOpenModelHub);
+  onOpenModelHubRef.current = onOpenModelHub;
   const onNavigateRef = useRef(onNavigate);
   onNavigateRef.current = onNavigate;
   const onOpenMiniAppRef = useRef(onOpenMiniApp);
   onOpenMiniAppRef.current = onOpenMiniApp;
+  const gameStageRef = useRef(gameStage);
+  gameStageRef.current = gameStage;
+
+  // Relay `kora-rpgmaker-bridge.js` messages from host game stage iframe to `rona-mod-game`
+  useEffect(() => {
+    if (!gameStage) return;
+    const onGameMsg = (ev: MessageEvent) => {
+      const expectedWin = gameStageIframeRef.current?.contentWindow;
+      if (!expectedWin || ev.source !== expectedWin) return;
+      const data = ev.data as Record<string, unknown> | undefined;
+      if (!data || typeof data !== 'object' || !data.__koraRpgBridge) return;
+
+      if (data.type === 'kora-rpg-web-asset-req') {
+        const reqId = String(data.reqId || '');
+        const relPath = String(data.path || '');
+        const session = webGameSessionRef.current;
+        if (!session || !reqId || !relPath) {
+          expectedWin.postMessage(
+            { __koraRpgBridge: true, type: 'kora-rpg-web-asset-res', reqId, ok: false, mimeType: '' },
+            '*'
+          );
+          return;
+        }
+        void session
+          .readAsset(relPath)
+          .then((res) => {
+            const win = gameStageIframeRef.current?.contentWindow;
+            if (!win || win !== expectedWin) return;
+            if (res?.buffer) {
+              win.postMessage(
+                {
+                  __koraRpgBridge: true,
+                  type: 'kora-rpg-web-asset-res',
+                  reqId,
+                  ok: true,
+                  mimeType: res.mimeType || 'application/octet-stream',
+                  buffer: res.buffer,
+                },
+                '*',
+                [res.buffer]
+              );
+            } else {
+              win.postMessage(
+                { __koraRpgBridge: true, type: 'kora-rpg-web-asset-res', reqId, ok: false, mimeType: '' },
+                '*'
+              );
+            }
+          })
+          .catch(() => {
+            const win = gameStageIframeRef.current?.contentWindow;
+            if (win === expectedWin) {
+              win.postMessage(
+                { __koraRpgBridge: true, type: 'kora-rpg-web-asset-res', reqId, ok: false, mimeType: '' },
+                '*'
+              );
+            }
+          });
+        return;
+      }
+
+      if (data.type === 'kora-rpg-web-storage') {
+        const curGame = gameStageRef.current?.game;
+        if (!curGame?.id) return;
+        const prefix = `kora_web_rpg_save_${curGame.id}:`;
+        const op = String(data.op || '');
+        try {
+          if (op === 'set' && typeof data.key === 'string' && typeof data.value === 'string') {
+            window.localStorage.setItem(prefix + data.key, data.value);
+          } else if (op === 'remove' && typeof data.key === 'string') {
+            window.localStorage.removeItem(prefix + data.key);
+          }
+        } catch {
+          // Ignore quota errors
+        }
+        return;
+      }
+
+      bridgeRef.current?.emitGameEvent(data);
+    };
+    window.addEventListener('message', onGameMsg);
+    return () => window.removeEventListener('message', onGameMsg);
+  }, [gameStage]);
 
   // RONA SDK (`window.rona`) Host Bridge
   useEffect(() => {
@@ -243,6 +425,8 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       getLtmMemories: () => ltmMemoriesRef.current,
       onUpsertLtmMemories: (nodes) => onUpsertLtmRef.current?.(nodes),
       onDeleteLtmMemories: (ids) => onDeleteLtmRef.current?.(ids),
+      onUpdateSettings: (patch) => onUpdateSettingsRef.current?.(patch),
+      onOpenModelHub: (ctx) => onOpenModelHubRef.current?.(ctx),
       onPickGalleryImage: (opts) =>
         new Promise<RonaGalleryItem | null>((resolve) => {
           if (galleryPickerResolveRef.current) {
@@ -266,6 +450,75 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       },
       onNavigate: (target) => onNavigateRef.current?.(target),
       onOpenMiniApp: (extensionId) => onOpenMiniAppRef.current?.(extensionId) ?? false,
+      onUseBuiltinFallback: () => {
+        slotOverrideRef.current?.onFallbackToBuiltin(true);
+      },
+      onStartGameSession: async (game: RpgMakerGameEntry, layout: RonaGameStageSessionLayout) => {
+        cleanupGameStage();
+        let src = game.launchUrl || `/rpgmaker/${game.id}/index.html`;
+        let allowSameOrigin = true;
+        if (game.source === 'web_idb') {
+          const localeCfg = await loadLocaleEmulatorConfig();
+          const profile = resolveEffectiveLocaleProfile(localeCfg, game.id);
+          const session = await createWebVirtualRunner(game.id, profile, game.engine);
+          webGameSessionRef.current = session;
+          src = session.srcUrl;
+          allowSameOrigin = false;
+        }
+        setGameStage({
+          game,
+          src,
+          allowSameOrigin,
+          directTouch: Boolean(layout.directTouch),
+          topInsetPx: 48,
+          bottomInsetPx: 0,
+        });
+        onImmersiveRef.current?.(true);
+        if (isNativeAndroidApp()) {
+          void KoraOnDevice.setImmersiveMode({ enabled: true }).catch(() => undefined);
+          if (layout.orientation) {
+            void KoraOnDevice.setScreenOrientation({ orientation: layout.orientation }).catch(
+              () => undefined
+            );
+          }
+        }
+        return { ok: true, launchUrl: src, title: game.title, engine: game.engine };
+      },
+      onStopGameSession: async () => {
+        cleanupGameStage();
+      },
+      onUpdateGameSessionLayout: async (layout) => {
+        setGameStage((prev) =>
+          prev
+            ? {
+                ...prev,
+                directTouch: layout.directTouch ?? prev.directTouch,
+                topInsetPx: layout.topInsetPx ?? prev.topInsetPx,
+                bottomInsetPx: layout.bottomInsetPx ?? prev.bottomInsetPx,
+              }
+            : null
+        );
+        if (typeof layout.immersive === 'boolean') {
+          onImmersiveRef.current?.(layout.immersive);
+          if (isNativeAndroidApp()) {
+            void KoraOnDevice.setImmersiveMode({ enabled: layout.immersive }).catch(() => undefined);
+          }
+        }
+        if (layout.orientation && isNativeAndroidApp()) {
+          void KoraOnDevice.setScreenOrientation({ orientation: layout.orientation }).catch(
+            () => undefined
+          );
+        }
+      },
+      onSendGameSessionCommand: async (payload) => {
+        const win = gameStageIframeRef.current?.contentWindow;
+        if (!win) return;
+        try {
+          win.postMessage({ __koraRpgBridge: true, ...payload }, '*');
+        } catch {
+          // Ignore detached stage
+        }
+      },
       onActivityChange: (act) => setBridgeActivity(act),
     });
     bridgeRef.current = controller;
@@ -278,9 +531,8 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       }
       setBridgeActivity({ active: false, label: '' });
     };
-  }, [pack.id, pack.kind, reloadNonce]);
+  }, [pack.id, pack.kind, reloadNonce, cleanupGameStage]);
 
-  const effectiveTheme = resolveEffectiveTheme(settings.theme);
   useEffect(() => {
     bridgeRef.current?.notifyThemeChanged(effectiveTheme);
   }, [effectiveTheme]);
@@ -319,6 +571,16 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         <div className="kora-surface max-w-md w-full rounded-2xl p-5 space-y-3">
           <h2 className="text-sm font-bold text-slate-900 dark:text-white">{pack.name}</h2>
           <p className="text-xs text-rose-500 leading-relaxed">{errorMsg}</p>
+          {slotOverride && (
+            <button
+              type="button"
+              onClick={() => slotOverride.onFallbackToBuiltin(true)}
+              className="kora-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              내장 기본 화면 사용
+            </button>
+          )}
         </div>
       </div>
     );
@@ -326,99 +588,158 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
 
   return (
     <div className="kora-studio-canvas relative flex-1 flex flex-col min-h-0 w-full overflow-hidden">
-      {/* Slim Utility Bar */}
-      <div className="kora-header shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <Globe className="w-3.5 h-3.5 text-[var(--kora-accent)] shrink-0" />
-          <span className="text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
-            {pack.kind === 'custom_endpoint' ? normalizedUrl : pack.subtitle}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {pack.kind === 'custom_webapp' && (
+      {/* Slim Utility Bar (hidden during immersive game session) */}
+      {!gameStage && (
+        <div className="kora-header shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <Globe className="w-3.5 h-3.5 text-[var(--kora-accent)] shrink-0" />
+            <span className="text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
+              {slotOverride
+                ? `${pack.name} · 모듈 v${slotOverride.version}`
+                : pack.kind === 'custom_endpoint'
+                  ? normalizedUrl
+                  : pack.subtitle}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {slotOverride && (
+              <button
+                type="button"
+                onClick={() => slotOverride.onFallbackToBuiltin(true)}
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1 whitespace-nowrap"
+                title="이 모듈을 비활성화하고 본체 내장 기본 화면으로 전환"
+              >
+                <RotateCcw className="w-3 h-3 shrink-0" />
+                <span>내장 기본 화면</span>
+              </button>
+            )}
+            {pack.kind === 'custom_webapp' && (
+              <button
+                type="button"
+                onClick={() => setGalleryPickerReq({})}
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                title="RONA 통합 갤러리 열기"
+              >
+                <Images className="w-3.5 h-3.5 text-[var(--kora-accent)] shrink-0" />
+                <span className="hidden sm:inline">갤러리</span>
+              </button>
+            )}
+            {pack.kind === 'custom_webapp' && bridgeActivity.active && (
+              <button
+                type="button"
+                onClick={() => bridgeRef.current?.abortAll()}
+                className="kora-press h-8 px-2.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                title="진행 중인 RONA SDK 요청 중단"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span className="max-w-[120px] truncate">{bridgeActivity.label || '중단'}</span>
+              </button>
+            )}
+            {pack.kind === 'custom_webapp' && !slotOverride && characters.length > 0 && (
+              <select
+                aria-label="미니앱 실행 컨텍스트"
+                value={contextCharId}
+                onChange={(e) => {
+                  setContextCharId(e.target.value);
+                  setReloadNonce((n) => n + 1);
+                }}
+                className="kora-input h-8 max-w-[140px] px-2 rounded-lg text-xs text-slate-700 dark:text-slate-200"
+              >
+                <option value="">독립 실행</option>
+                {characters.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {pack.kind === 'custom_endpoint' && isNative && normalizedUrl && (
+              <button
+                type="button"
+                onClick={() => void handleOpenNativeBrowser()}
+                className="kora-btn-primary h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                전용 브라우저
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setGalleryPickerReq({})}
-              className="kora-btn-glass h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
-              title="RONA 통합 갤러리 열기"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="kora-btn-glass h-8 w-8 rounded-lg text-slate-600 dark:text-slate-200 flex items-center justify-center"
+              aria-label="새로고침"
             >
-              <Images className="w-3.5 h-3.5 text-[var(--kora-accent)] shrink-0" />
-              <span className="hidden sm:inline">갤러리</span>
+              <RefreshCw className="w-3.5 h-3.5" />
             </button>
-          )}
-          {pack.kind === 'custom_webapp' && bridgeActivity.active && (
-            <button
-              type="button"
-              onClick={() => bridgeRef.current?.abortAll()}
-              className="kora-press h-8 px-2.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-              title="진행 중인 RONA SDK 요청 중단"
-            >
-              <Square className="w-3 h-3 fill-current" />
-              <span className="max-w-[120px] truncate">{bridgeActivity.label || '중단'}</span>
-            </button>
-          )}
-          {pack.kind === 'custom_webapp' && characters.length > 0 && (
-            <select
-              aria-label="미니앱 실행 컨텍스트"
-              value={contextCharId}
-              onChange={(e) => {
-                setContextCharId(e.target.value);
-                setReloadNonce((n) => n + 1);
-              }}
-              className="kora-input h-8 max-w-[140px] px-2 rounded-lg text-xs text-slate-700 dark:text-slate-200"
-            >
-              <option value="">독립 실행</option>
-              {characters.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          )}
-          {pack.kind === 'custom_endpoint' && isNative && normalizedUrl && (
-            <button
-              type="button"
-              onClick={() => void handleOpenNativeBrowser()}
-              className="kora-btn-primary h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              전용 브라우저
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setReloadNonce((n) => n + 1)}
-            className="kora-btn-glass h-8 w-8 rounded-lg text-slate-600 dark:text-slate-200 flex items-center justify-center"
-            aria-label="새로고침"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {pack.kind === 'custom_webapp' && htmlDoc ? (
-        <iframe
-          ref={iframeRef}
-          key={`${pack.id}-${reloadNonce}`}
-          srcDoc={htmlDoc}
-          title={pack.name}
-          sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-popups"
-          className="flex-1 w-full h-full border-0 bg-white dark:bg-[#0B0C0F]"
-        />
-      ) : normalizedUrl ? (
-        <iframe
-          key={`${pack.id}-${normalizedUrl}-${reloadNonce}`}
-          src={normalizedUrl}
-          title={pack.name}
-          sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups"
-          allow="clipboard-read; clipboard-write; fullscreen"
-          className="flex-1 w-full h-full border-0 bg-[#0B0C0F]"
-        />
-      ) : (
-        <div className="flex-1 flex items-center justify-center p-6 text-xs text-rose-500">
-          허용되지 않는 엔드포인트 URL입니다. (http:// 또는 https:// 외부 주소만 지원)
+          </div>
         </div>
       )}
+
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+        {gameStage && (
+          <iframe
+            ref={gameStageIframeRef}
+            key={`game-stage-${gameStage.game.id}`}
+            src={gameStage.src}
+            title={gameStage.game.title}
+            sandbox={
+              gameStage.allowSameOrigin
+                ? 'allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-modals'
+                : 'allow-scripts allow-forms allow-pointer-lock allow-modals'
+            }
+            allow="autoplay; fullscreen; gamepad"
+            className="absolute inset-0 w-full h-full border-0 bg-black block z-0"
+          />
+        )}
+
+        {pack.kind === 'custom_webapp' && htmlDoc ? (
+          <iframe
+            ref={iframeRef}
+            key={`${pack.id}-${reloadNonce}`}
+            srcDoc={htmlDoc}
+            title={pack.name}
+            sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-popups"
+            style={
+              gameStage
+                ? gameStage.directTouch
+                  ? {
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: `${Math.max(44, gameStage.topInsetPx)}px`,
+                      background: 'transparent',
+                      zIndex: 10,
+                    }
+                  : {
+                      position: 'absolute',
+                      inset: 0,
+                      background: 'transparent',
+                      zIndex: 10,
+                    }
+                : undefined
+            }
+            className={
+              gameStage
+                ? 'w-full border-0'
+                : 'w-full h-full border-0 bg-white dark:bg-[#0B0C0F]'
+            }
+          />
+        ) : normalizedUrl ? (
+          <iframe
+            key={`${pack.id}-${normalizedUrl}-${reloadNonce}`}
+            src={normalizedUrl}
+            title={pack.name}
+            sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups"
+            allow="clipboard-read; clipboard-write; fullscreen"
+            className="w-full h-full border-0 bg-[#0B0C0F]"
+          />
+        ) : (
+          <div className="flex-1 flex items-center justify-center p-6 text-xs text-rose-500">
+            허용되지 않는 엔드포인트 URL입니다. (http:// 또는 https:// 외부 주소만 지원)
+          </div>
+        )}
+      </div>
 
       {toastMsg && (
         <div className="pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4">
@@ -466,11 +787,146 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
           }}
           title={galleryPickerReq?.title || 'RONA 갤러리에서 이미지 선택'}
           subtitle={
-            galleryPickerReq?.subtitle || `${pack.name} 미니앱으로 선택한 이미지를 전달합니다`
+            galleryPickerReq?.subtitle || `${pack.name} 모듈로 선택한 이미지를 전달합니다`
           }
           settings={settings}
         />
       )}
+    </div>
+  );
+};
+
+// ==================== Background Service Modules Host (`"mode": "background"`) ====================
+
+const SingleBackgroundModuleFrame: React.FC<{
+  record: RonaInstalledModuleRecord;
+  settings: EngineSettings;
+  models: LocalModel[];
+  characters: CharacterCard[];
+  activeCharId: string;
+  personas: UserPersona[];
+  activePersonaId: string;
+  ltmMemories: LtmMemoryNode[];
+  onUpsertLtmMemories?: (nodes: LtmMemoryNode[]) => void;
+  onDeleteLtmMemories?: (ids: string[]) => void;
+}> = ({
+  record,
+  settings,
+  models,
+  characters,
+  activeCharId,
+  personas,
+  activePersonaId,
+  ltmMemories,
+  onUpsertLtmMemories,
+  onDeleteLtmMemories,
+}) => {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const bundleRef = useRef<RonaExtensionBundle | null>(null);
+  const [htmlDoc, setHtmlDoc] = useState<string | null>(null);
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+  const charsRef = useRef(characters);
+  charsRef.current = characters;
+  const activeCharRef = useRef(activeCharId);
+  activeCharRef.current = activeCharId;
+  const personasRef = useRef(personas);
+  personasRef.current = personas;
+  const activePersonaRef = useRef(activePersonaId);
+  activePersonaRef.current = activePersonaId;
+  const ltmRef = useRef(ltmMemories);
+  ltmRef.current = ltmMemories;
+
+  useEffect(() => {
+    let active = true;
+    loadRonaExtensionFromIdb(record.packId)
+      .then((bundle) => {
+        if (!active || !bundle?.entryHtml) return;
+        bundleRef.current = bundle;
+        const bootstrap = buildRonaBootstrapScript({
+          extensionId: record.packId,
+          bundledPaths: bundle.bundledPaths || Object.keys(bundle.files || {}),
+          initialTheme: resolveEffectiveTheme(settingsRef.current.theme),
+        });
+        setHtmlDoc(buildRonaSandboxedSrcDoc(bundle, bootstrap));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [record.packId, record.activeVersion]);
+
+  useEffect(() => {
+    const controller = createRonaHostBridge({
+      packId: record.packId,
+      getIframeWindow: () => iframeRef.current?.contentWindow || null,
+      getBundle: () => bundleRef.current,
+      getSettings: () => settingsRef.current,
+      getModels: () => modelsRef.current,
+      getCharacters: () => charsRef.current,
+      getActiveCharId: () => activeCharRef.current,
+      getContextualSelection: () => ({ characterId: activeCharRef.current || null, sessionId: null }),
+      getSessionsByChar: () => ({}),
+      getPersonas: () => personasRef.current,
+      getActivePersonaId: () => activePersonaRef.current,
+      getLtmMemories: () => ltmRef.current,
+      onUpsertLtmMemories,
+      onDeleteLtmMemories,
+    });
+    window.addEventListener('message', controller.handleMessage);
+    return () => {
+      window.removeEventListener('message', controller.handleMessage);
+      controller.dispose();
+    };
+  }, [record.packId, record.activeVersion, onUpsertLtmMemories, onDeleteLtmMemories]);
+
+  if (!htmlDoc) return null;
+  return (
+    <iframe
+      ref={iframeRef}
+      srcDoc={htmlDoc}
+      title={`bg-${record.moduleId}`}
+      sandbox="allow-scripts"
+      aria-hidden="true"
+      className="hidden w-0 h-0 border-0 pointer-events-none"
+    />
+  );
+};
+
+export const RonaBackgroundModulesHost: React.FC<{
+  modules: RonaInstalledModuleRecord[];
+  settings: EngineSettings;
+  models: LocalModel[];
+  characters: CharacterCard[];
+  activeCharId: string;
+  personas: UserPersona[];
+  activePersonaId: string;
+  ltmMemories: LtmMemoryNode[];
+  onUpsertLtmMemories?: (nodes: LtmMemoryNode[]) => void;
+  onDeleteLtmMemories?: (ids: string[]) => void;
+}> = (props) => {
+  const bgModules = props.modules.filter((m) => m.mode === 'background' && m.enabled);
+  if (bgModules.length === 0) return null;
+  return (
+    <div aria-hidden="true" className="hidden">
+      {bgModules.map((mod) => (
+        <SingleBackgroundModuleFrame
+          key={`${mod.moduleId}-${mod.activeVersion}`}
+          record={mod}
+          settings={props.settings}
+          models={props.models}
+          characters={props.characters}
+          activeCharId={props.activeCharId}
+          personas={props.personas}
+          activePersonaId={props.activePersonaId}
+          ltmMemories={props.ltmMemories}
+          onUpsertLtmMemories={props.onUpsertLtmMemories}
+          onDeleteLtmMemories={props.onDeleteLtmMemories}
+        />
+      ))}
     </div>
   );
 };

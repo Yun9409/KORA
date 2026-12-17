@@ -98,6 +98,11 @@ const CartridgeVaultModal = lazy(() =>
 const CustomPackRunner = lazy(() =>
   import('./components/CustomPackRunner').then((m) => ({ default: m.CustomPackRunner }))
 );
+const RonaBackgroundModulesHost = lazy(() =>
+  import('./components/CustomPackRunner').then((m) => ({
+    default: m.RonaBackgroundModulesHost,
+  }))
+);
 const RpgMakerPlayerView = lazy(() =>
   import('./components/RpgMakerPlayerView').then((m) => ({ default: m.RpgMakerPlayerView }))
 );
@@ -117,11 +122,20 @@ const ModelHubView = lazy(() =>
   import('./components/ModelHubPanel').then((m) => ({ default: m.ModelHubView }))
 );
 import {
+  buildCartridgeFromRonaModule,
   deleteWebAppBundleFromIdb,
   loadCartridges,
   loadCartridgesAsync,
   saveCartridges,
 } from './utils/cartridgeStore';
+import {
+  getActiveSlotOverrideModule,
+  getInstalledRonaModules,
+  setRonaModuleEnabled,
+  subscribeRonaModules,
+  syncRonaModulesFromNativeVault,
+} from './sdk/ronaExtensionStore';
+import type { RonaInstalledModuleRecord, RonaModuleSlot } from './sdk/ronaSdkTypes';
 import {
   flushAllPendingPersistedWrites,
   idbGetMany,
@@ -389,6 +403,10 @@ export default function App() {
   const [homeLaunching, setHomeLaunching] = useState(false);
 
   const [cartridges, setCartridges] = useState<KoraCartridge[]>(() => loadCartridges());
+  const [installedRonaModules, setInstalledRonaModules] = useState<RonaInstalledModuleRecord[]>(
+    () => getInstalledRonaModules()
+  );
+  const [slotLoadBypass, setSlotLoadBypass] = useState<Partial<Record<RonaModuleSlot, string>>>({});
   const [storageHydrated, setStorageHydrated] = useState(false);
   const [risuVisited, setRisuVisited] = useState(false);
   const [pendingRisuCardImport, setPendingRisuCardImport] =
@@ -422,8 +440,54 @@ export default function App() {
     installGlobalPersistenceLifecycle();
     if (isNativeAndroidApp()) {
       document.documentElement.dataset.nativeAndroid = 'true';
+      void syncRonaModulesFromNativeVault();
     }
+    return subscribeRonaModules((nextMods) => {
+      setInstalledRonaModules(nextMods);
+      setSlotLoadBypass({});
+    });
   }, []);
+
+  // Automatically sync dynamic `"mode": "workspace-tile"` OTA modules into Home launcher cartridges
+  useEffect(() => {
+    const tileMods = installedRonaModules.filter((m) => m.mode === 'workspace-tile');
+    const validModIds = new Set(installedRonaModules.map((m) => m.moduleId));
+    setCartridges((prev) => {
+      let changed = false;
+      const next = prev
+        .filter((c) => {
+          if (c.ronaModuleId && !validModIds.has(c.ronaModuleId)) {
+            changed = true;
+            return false;
+          }
+          return true;
+        })
+        .map((c) => {
+          if (!c.ronaModuleId) return c;
+          const mod = tileMods.find((m) => m.moduleId === c.ronaModuleId);
+          if (!mod) return c;
+          if (c.version !== mod.activeVersion || c.mounted !== mod.enabled || c.name !== mod.name) {
+            changed = true;
+            return {
+              ...c,
+              name: mod.name,
+              version: mod.activeVersion,
+              mounted: mod.enabled,
+              subtitle: mod.description || c.subtitle,
+              iconDataUrl: mod.iconDataUrl ?? c.iconDataUrl,
+            };
+          }
+          return c;
+        });
+      for (const mod of tileMods) {
+        if (!next.some((c) => c.id === mod.packId || c.ronaModuleId === mod.moduleId)) {
+          changed = true;
+          next.push(buildCartridgeFromRonaModule(mod));
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [installedRonaModules]);
 
   // Auto-sync newly generated WebUI images & refresh system font whenever returning from native Activity
   useEffect(() => {
@@ -1803,6 +1867,53 @@ export default function App() {
     [activePackId, navigateToTab]
   );
 
+  const activeLanaSlotMod = useMemo(() => {
+    const mod = getActiveSlotOverrideModule('lana');
+    if (!mod) return null;
+    if (slotLoadBypass.lana === `${mod.moduleId}@${mod.activeVersion}`) return null;
+    return mod;
+  }, [installedRonaModules, slotLoadBypass.lana]);
+
+  const activeGameSlotMod = useMemo(() => {
+    const mod = getActiveSlotOverrideModule('game-player');
+    if (!mod) return null;
+    if (slotLoadBypass['game-player'] === `${mod.moduleId}@${mod.activeVersion}`) return null;
+    return mod;
+  }, [installedRonaModules, slotLoadBypass]);
+
+  const activeEncodingSlotMod = useMemo(() => {
+    const mod = getActiveSlotOverrideModule('encoding-fix');
+    if (!mod) return null;
+    if (slotLoadBypass['encoding-fix'] === `${mod.moduleId}@${mod.activeVersion}`) return null;
+    return mod;
+  }, [installedRonaModules, slotLoadBypass]);
+
+  const handleUpsertModuleLtm = useCallback((nodes: LtmMemoryNode[]) => {
+    setLtmMemories((prev) => {
+      const byId = new Map(prev.map((m) => [m.id, m]));
+      for (const n of nodes) byId.set(n.id, n);
+      return Array.from(byId.values());
+    });
+  }, []);
+
+  const handleDeleteModuleLtm = useCallback((ids: string[]) => {
+    const idSet = new Set(ids);
+    setLtmMemories((prev) => prev.filter((m) => !idSet.has(m.id)));
+  }, []);
+
+  const handleOpenMiniAppById = useCallback(
+    (extensionId: string) => {
+      const found = cartridges.find(
+        (c) => (c.id === extensionId || c.ronaModuleId === extensionId) && c.kind === 'custom_webapp'
+      );
+      if (!found) return false;
+      setActivePackId(found.id);
+      navigateToTab('pack');
+      return true;
+    },
+    [cartridges, navigateToTab]
+  );
+
   const activeCustomPack = useMemo(
     () => cartridges.find((c) => c.id === activePackId) || null,
     [cartridges, activePackId]
@@ -2691,20 +2802,55 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'sd_studio' && (
-              <SdStudioView
-                settings={settings}
-                models={models}
-                activeCharacter={
-                  characters.find((c) => c.id === activeCharId) || characters[0] || null
-                }
-                onUpdateSettings={updateSettings}
-                onBack={() => stepBackNavigation('ui')}
-                onOpenGallery={() => navigateToTab('image')}
-                onOpenSettings={() => navigateToTab('settings')}
-                onOpenModelHub={openModelHubWithContext}
-              />
-            )}
+            {activeTab === 'sd_studio' &&
+              (activeLanaSlotMod ? (
+                <CustomPackRunner
+                  pack={buildCartridgeFromRonaModule(activeLanaSlotMod)}
+                  settings={settings}
+                  models={models}
+                  characters={characters}
+                  activeCharId={activeCharId}
+                  sessionsByChar={sessionsByChar}
+                  activeSessionByChar={activeSessionByChar}
+                  personas={personas}
+                  activePersonaId={activePersonaId}
+                  ltmMemories={ltmMemories}
+                  onUpsertLtmMemories={handleUpsertModuleLtm}
+                  onDeleteLtmMemories={handleDeleteModuleLtm}
+                  onUpdateSettings={updateSettings}
+                  onOpenModelHub={openModelHubWithContext}
+                  onNavigate={(target) => navigateToTab(target)}
+                  onOpenMiniApp={handleOpenMiniAppById}
+                  slotOverride={{
+                    slot: 'lana',
+                    moduleId: activeLanaSlotMod.moduleId,
+                    version: activeLanaSlotMod.activeVersion,
+                    onFallbackToBuiltin: (disableModule) => {
+                      if (disableModule) {
+                        setRonaModuleEnabled(activeLanaSlotMod.moduleId, false);
+                      } else {
+                        setSlotLoadBypass((prev) => ({
+                          ...prev,
+                          lana: `${activeLanaSlotMod.moduleId}@${activeLanaSlotMod.activeVersion}`,
+                        }));
+                      }
+                    },
+                  }}
+                />
+              ) : (
+                <SdStudioView
+                  settings={settings}
+                  models={models}
+                  activeCharacter={
+                    characters.find((c) => c.id === activeCharId) || characters[0] || null
+                  }
+                  onUpdateSettings={updateSettings}
+                  onBack={() => stepBackNavigation('ui')}
+                  onOpenGallery={() => navigateToTab('image')}
+                  onOpenSettings={() => navigateToTab('settings')}
+                  onOpenModelHub={openModelHubWithContext}
+                />
+              ))}
 
             {activeTab === 'webui' && (
               <WebUiBrowserPanel
@@ -2774,20 +2920,92 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'rpgmaker' && (
-              <RpgMakerPlayerView
-                settings={settings}
-                models={models}
-                onOpenLocaleEmulator={() => navigateToTab('locale')}
-                onImmersiveChange={setImmersiveGameActive}
-              />
-            )}
+            {activeTab === 'rpgmaker' &&
+              (activeGameSlotMod ? (
+                <CustomPackRunner
+                  pack={buildCartridgeFromRonaModule(activeGameSlotMod)}
+                  settings={settings}
+                  models={models}
+                  characters={characters}
+                  activeCharId={activeCharId}
+                  sessionsByChar={sessionsByChar}
+                  activeSessionByChar={activeSessionByChar}
+                  personas={personas}
+                  activePersonaId={activePersonaId}
+                  ltmMemories={ltmMemories}
+                  onUpsertLtmMemories={handleUpsertModuleLtm}
+                  onDeleteLtmMemories={handleDeleteModuleLtm}
+                  onUpdateSettings={updateSettings}
+                  onOpenModelHub={openModelHubWithContext}
+                  onNavigate={(target) => navigateToTab(target)}
+                  onOpenMiniApp={handleOpenMiniAppById}
+                  onImmersiveChange={setImmersiveGameActive}
+                  slotOverride={{
+                    slot: 'game-player',
+                    moduleId: activeGameSlotMod.moduleId,
+                    version: activeGameSlotMod.activeVersion,
+                    onFallbackToBuiltin: (disableModule) => {
+                      setImmersiveGameActive(false);
+                      if (disableModule) {
+                        setRonaModuleEnabled(activeGameSlotMod.moduleId, false);
+                      } else {
+                        setSlotLoadBypass((prev) => ({
+                          ...prev,
+                          'game-player': `${activeGameSlotMod.moduleId}@${activeGameSlotMod.activeVersion}`,
+                        }));
+                      }
+                    },
+                  }}
+                />
+              ) : (
+                <RpgMakerPlayerView
+                  settings={settings}
+                  models={models}
+                  onOpenLocaleEmulator={() => navigateToTab('locale')}
+                  onImmersiveChange={setImmersiveGameActive}
+                />
+              ))}
 
-            {activeTab === 'locale' && (
-              <LocaleEmulatorView
-                onOpenRpgMaker={() => navigateToTab('rpgmaker')}
-              />
-            )}
+            {activeTab === 'locale' &&
+              (activeEncodingSlotMod ? (
+                <CustomPackRunner
+                  pack={buildCartridgeFromRonaModule(activeEncodingSlotMod)}
+                  settings={settings}
+                  models={models}
+                  characters={characters}
+                  activeCharId={activeCharId}
+                  sessionsByChar={sessionsByChar}
+                  activeSessionByChar={activeSessionByChar}
+                  personas={personas}
+                  activePersonaId={activePersonaId}
+                  ltmMemories={ltmMemories}
+                  onUpsertLtmMemories={handleUpsertModuleLtm}
+                  onDeleteLtmMemories={handleDeleteModuleLtm}
+                  onUpdateSettings={updateSettings}
+                  onOpenModelHub={openModelHubWithContext}
+                  onNavigate={(target) => navigateToTab(target)}
+                  onOpenMiniApp={handleOpenMiniAppById}
+                  slotOverride={{
+                    slot: 'encoding-fix',
+                    moduleId: activeEncodingSlotMod.moduleId,
+                    version: activeEncodingSlotMod.activeVersion,
+                    onFallbackToBuiltin: (disableModule) => {
+                      if (disableModule) {
+                        setRonaModuleEnabled(activeEncodingSlotMod.moduleId, false);
+                      } else {
+                        setSlotLoadBypass((prev) => ({
+                          ...prev,
+                          'encoding-fix': `${activeEncodingSlotMod.moduleId}@${activeEncodingSlotMod.activeVersion}`,
+                        }));
+                      }
+                    },
+                  }}
+                />
+              ) : (
+                <LocaleEmulatorView
+                  onOpenRpgMaker={() => navigateToTab('rpgmaker')}
+                />
+              ))}
 
             {activeTab === 'aicore' && (
               <AiCoreHubView
@@ -2862,27 +3080,12 @@ export default function App() {
                 personas={personas}
                 activePersonaId={activePersonaId}
                 ltmMemories={ltmMemories}
-                onUpsertLtmMemories={(nodes) =>
-                  setLtmMemories((prev) => {
-                    const byId = new Map(prev.map((m) => [m.id, m]));
-                    for (const n of nodes) byId.set(n.id, n);
-                    return Array.from(byId.values());
-                  })
-                }
-                onDeleteLtmMemories={(ids) => {
-                  const idSet = new Set(ids);
-                  setLtmMemories((prev) => prev.filter((m) => !idSet.has(m.id)));
-                }}
+                onUpsertLtmMemories={handleUpsertModuleLtm}
+                onDeleteLtmMemories={handleDeleteModuleLtm}
+                onUpdateSettings={updateSettings}
+                onOpenModelHub={openModelHubWithContext}
                 onNavigate={(target) => navigateToTab(target)}
-                onOpenMiniApp={(extensionId) => {
-                  const found = cartridges.find(
-                    (c) => c.id === extensionId && c.kind === 'custom_webapp'
-                  );
-                  if (!found) return false;
-                  setActivePackId(found.id);
-                  navigateToTab('pack');
-                  return true;
-                }}
+                onOpenMiniApp={handleOpenMiniAppById}
               />
             )}
 
@@ -3010,6 +3213,24 @@ export default function App() {
             onToggleMount={handleToggleMountCartridge}
             onAddCartridge={handleAddCartridge}
             onDeleteCartridge={handleDeleteCartridge}
+          />
+        </Suspense>
+      )}
+
+      {/* Background Service Modules (`"mode": "background"`) */}
+      {installedRonaModules.some((m) => m.mode === 'background' && m.enabled) && (
+        <Suspense fallback={null}>
+          <RonaBackgroundModulesHost
+            modules={installedRonaModules}
+            settings={settings}
+            models={models}
+            characters={characters}
+            activeCharId={activeCharId}
+            personas={personas}
+            activePersonaId={activePersonaId}
+            ltmMemories={ltmMemories}
+            onUpsertLtmMemories={handleUpsertModuleLtm}
+            onDeleteLtmMemories={handleDeleteModuleLtm}
           />
         </Suspense>
       )}

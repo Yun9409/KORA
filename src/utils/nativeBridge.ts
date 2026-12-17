@@ -920,6 +920,56 @@ export interface KoraOnDevicePlugin {
     force?: boolean;
   }): Promise<RisuOtaUpdateResult>;
   resetRisuOta(): Promise<{ ok: boolean }>;
+  installRonaModuleZip(options: {
+    zipUrl?: string;
+    zipBase64?: string;
+    moduleId?: string;
+    expectedVersion?: string;
+    keepVersions?: number;
+  }): Promise<{
+    ok: boolean;
+    moduleId: string;
+    version: string;
+    vaultPath: string;
+    manifestJson: string;
+    entryPath: string;
+    entryHtml: string;
+    files: Record<string, { path: string; mime: string; content: string }>;
+    bundledPaths: string[];
+    iconDataUrl?: string;
+    installedVersions: string[];
+  }>;
+  listRonaVaultModules(): Promise<{
+    ok: boolean;
+    modules: Array<{
+      moduleId: string;
+      versions: Array<{
+        version: string;
+        vaultPath: string;
+        installedAtMs: number;
+        manifestJson: string;
+      }>;
+    }>;
+  }>;
+  readRonaVaultModuleBundle(options: {
+    moduleId: string;
+    version: string;
+  }): Promise<{
+    ok: boolean;
+    moduleId: string;
+    version: string;
+    vaultPath: string;
+    manifestJson: string;
+    entryPath: string;
+    entryHtml: string;
+    files: Record<string, { path: string; mime: string; content: string }>;
+    bundledPaths: string[];
+    iconDataUrl?: string;
+  }>;
+  deleteRonaVaultModule(options: {
+    moduleId: string;
+    version?: string;
+  }): Promise<{ ok: boolean; deleted: boolean }>;
   openWebUiBrowser(options: {
     url: string;
     title?: string;

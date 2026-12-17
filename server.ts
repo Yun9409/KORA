@@ -114,6 +114,66 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+// Trusted GitHub Release OTA module .zip proxy for Web/Desktop runtime (prevents 302 CORS blocks)
+app.get('/api/ota-module-zip', async (req, res) => {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  const isTrustedGithubOta = (u: string): boolean => {
+    try {
+      const parsed = new URL(u);
+      if (parsed.protocol !== 'https:') return false;
+      const h = parsed.hostname.toLowerCase();
+      return (
+        h === 'github.com' ||
+        h === 'api.github.com' ||
+        h === 'raw.githubusercontent.com' ||
+        h === 'objects.githubusercontent.com' ||
+        h === 'release-assets.githubusercontent.com' ||
+        h.endsWith('.githubusercontent.com')
+      );
+    } catch {
+      return false;
+    }
+  };
+  if (!isTrustedGithubOta(rawUrl)) {
+    return res.status(400).json({ error: '신뢰된 GitHub HTTPS 릴리스 URL만 허용됩니다.' });
+  }
+  try {
+    let currentUrl = rawUrl;
+    let upstream: Response | null = null;
+    for (let hop = 0; hop < 5; hop++) {
+      const r = await fetch(currentUrl, {
+        redirect: 'manual',
+        headers: { 'User-Agent': 'RONA-Module-OTA/1.0' },
+      });
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers.get('location') || '';
+        const nextUrl = new URL(loc, currentUrl).toString();
+        if (!isTrustedGithubOta(nextUrl)) {
+          return res.status(403).json({ error: '허용되지 않은 리다이렉트 호스트입니다.' });
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+      upstream = r;
+      break;
+    }
+    if (!upstream || !upstream.ok) {
+      return res.status(upstream?.status || 502).json({ error: '원격 모듈 ZIP 다운로드 실패' });
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.byteLength > 128 * 1024 * 1024) {
+      return res.status(413).json({ error: '모듈 ZIP 크기가 허용 상한(128MB)을 초과했습니다.' });
+    }
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(buf);
+  } catch (err) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'OTA 모듈 프록시 오류',
+    });
+  }
+});
+
 // Live HuggingFace LLM Model Hub search proxy (LLM-only: .gguf / .litertlm / .task)
 app.get('/api/hub/huggingface', async (req, res) => {
   try {

@@ -128,6 +128,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     public static final String KORA_VAULT_GAMES_SUBDIR = "games";
     public static final String KORA_VAULT_SD_MODELS_SUBDIR = "sd_models";
     public static final String KORA_VAULT_LLM_MODELS_SUBDIR = "llm_models";
+    public static final String KORA_VAULT_MODULES_SUBDIR = "modules";
 
     public static void ensureNoMediaSilent(File dir) {
         if (dir == null) return;

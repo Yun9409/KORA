@@ -1,20 +1,42 @@
+import {
+  loadActiveKoreanTagDictionary,
+  searchKoreanTags,
+} from '../data/koreanTagCsv';
 import type {
   ActiveLlmRuntime,
+  ActiveLoraItem,
   CharacterCard,
   EngineSettings,
   ImageBackendMode,
+  LocaleCharset,
+  LocaleEmulatorConfig,
   LocalModel,
   LtmMemoryNode,
+  RpgMakerGameEntry,
+  RpgMakerPlayerPrefs,
+  SdModelConfig,
+  SdTriState,
   UserPersona,
 } from '../types/studio';
-import { resolveEffectiveTheme } from '../utils/i18n';
-import { generateStudioImage } from '../utils/imageBackends';
+import {
+  resolveEffectiveTheme,
+  resolveTranslationTargetLang,
+} from '../utils/i18n';
+import {
+  cancelSdStudioGeneration,
+  generateStudioImage,
+  testImageBackendConnection,
+} from '../utils/imageBackends';
 import {
   loadGalleryImagesFromIdb,
   probeImageDimensions,
   saveGalleryImageToIdb,
 } from '../utils/imageGalleryIdb';
 import { sendLocalLlmChat, type LlmChatMessage } from '../utils/localBackends';
+import {
+  loadLocaleEmulatorConfig,
+  saveLocaleEmulatorConfig,
+} from '../utils/localeEmulatorStore';
 import {
   isProtectedLtmNode,
   mergeOrInsertLtmNode,
@@ -29,12 +51,35 @@ import {
   stopMlKitStt,
   stopMlKitTts,
 } from '../utils/mlKitGenAiService';
-import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
+import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
+import {
+  isNativeAndroidApp,
+  KoraOnDevice,
+  type RpgMakerNativeGame,
+  type SdVaultCategory,
+} from '../utils/nativeBridge';
 import {
   runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
 } from '../utils/onDeviceLifecycle';
-import { resolveSdStudioSettings } from '../utils/sdStudioHelpers';
+import {
+  deleteWebRpgMakerGame,
+  loadRpgMakerLibrary,
+  loadRpgMakerPrefs,
+  saveRpgMakerLibrary,
+  saveRpgMakerPrefs,
+  translateRpgMakerDialogue,
+  translateRpgMakerScreenImage,
+} from '../utils/rpgMakerStore';
+import {
+  buildSettingsPatchForSdModelSwitch,
+  createSdModelConfig,
+  getSelectedSdModelConfig,
+  loadLoraMetadataMap,
+  resolveSdStudioSettings,
+  saveLoraMetadata,
+  syncSdModelsRegistry,
+} from '../utils/sdStudioHelpers';
 import {
   callIpc,
   consumePendingMiniAppLaunchPayload,
@@ -63,15 +108,27 @@ import {
   type RonaExtensionBundle,
 } from './ronaExtensionStore';
 import {
+  RONA_BRIDGE_VERSION,
   RONA_SDK_VERSION,
   type RonaGalleryItem,
+  type RonaGameEntry,
   type RonaMemoryEntry,
   type RonaNavigationTarget,
   type RonaPermission,
+  type RonaSdModelSummary,
+  type RonaSdStudioSnapshot,
   type RonaServiceDescriptor,
   type RonaWireAssetReq,
   type RonaWireRpcRequest,
 } from './ronaSdkTypes';
+
+export interface RonaGameStageSessionLayout {
+  directTouch?: boolean;
+  topInsetPx?: number;
+  bottomInsetPx?: number;
+  orientation?: 'landscape' | 'portrait' | 'auto';
+  immersive?: boolean;
+}
 
 export interface RonaHostBridgeOptions {
   packId: string;
@@ -82,22 +139,46 @@ export interface RonaHostBridgeOptions {
   getCharacters: () => CharacterCard[];
   getActiveCharId: () => string;
   getContextualSelection: () => { characterId: string | null; sessionId: string | null };
-  getSessionsByChar: () => Record<string, Array<{ id: string; messages: Array<{ id: string; role: 'user' | 'assistant' | 'system'; content: string; createdAt: string; disabled?: boolean }> }>>;
+  getSessionsByChar: () => Record<
+    string,
+    Array<{
+      id: string;
+      messages: Array<{
+        id: string;
+        role: 'user' | 'assistant' | 'system';
+        content: string;
+        createdAt: string;
+        disabled?: boolean;
+      }>;
+    }>
+  >;
   getPersonas: () => UserPersona[];
   getActivePersonaId: () => string;
   getLtmMemories: () => LtmMemoryNode[];
   onUpsertLtmMemories?: (nodes: LtmMemoryNode[]) => void;
   onDeleteLtmMemories?: (ids: string[]) => void;
+  onUpdateSettings?: (patch: Partial<EngineSettings>) => void;
+  onOpenModelHub?: (ctx?: ModelHubLaunchContext) => void;
   onPickGalleryImage?: (opts?: { title?: string; subtitle?: string }) => Promise<RonaGalleryItem | null>;
   onToast?: (message: string, opts?: { tone?: 'info' | 'success' | 'warning' | 'error'; durationMs?: number }) => void;
   onNavigate?: (target: RonaNavigationTarget) => void;
   onOpenMiniApp?: (extensionId: string) => boolean;
+  onUseBuiltinFallback?: () => void;
+  onModuleRuntimeError?: (message: string) => void;
+  onStartGameSession?: (
+    game: RpgMakerGameEntry,
+    layout: RonaGameStageSessionLayout
+  ) => Promise<{ ok: boolean; launchUrl: string; title: string; engine: string }>;
+  onStopGameSession?: () => Promise<void>;
+  onUpdateGameSessionLayout?: (layout: RonaGameStageSessionLayout) => Promise<void>;
+  onSendGameSessionCommand?: (payload: Record<string, unknown>) => Promise<void>;
   onActivityChange?: (activity: { active: boolean; label: string }) => void;
 }
 
 export interface RonaHostBridgeController {
   handleMessage: (event: MessageEvent) => void;
   notifyThemeChanged: (theme: 'light' | 'dark') => void;
+  emitGameEvent: (payload: unknown) => void;
   abortAll: () => void;
   dispose: () => void;
 }
@@ -113,6 +194,9 @@ const ALL_CAPABILITIES: RonaPermission[] = [
   'storage.shared',
   'ui',
   'ipc',
+  'fs',
+  'encoding',
+  'games',
 ];
 
 function toRonaMemory(node: LtmMemoryNode): RonaMemoryEntry {
@@ -135,10 +219,7 @@ function toRonaMemory(node: LtmMemoryNode): RonaMemoryEntry {
   };
 }
 
-function resolveRuntimeOverride(
-  base: EngineSettings,
-  runtime?: unknown
-): EngineSettings {
+function resolveRuntimeOverride(base: EngineSettings, runtime?: unknown): EngineSettings {
   if (typeof runtime !== 'string' || runtime === 'auto') return base;
   const map: Record<string, ActiveLlmRuntime> = {
     llama: 'llama_native',
@@ -148,6 +229,174 @@ function resolveRuntimeOverride(
   };
   const mapped = map[runtime];
   return mapped ? { ...base, activeLlmRuntime: mapped } : base;
+}
+
+function mapNativeGameToEntry(g: RpgMakerNativeGame, prev?: RpgMakerGameEntry): RpgMakerGameEntry {
+  return {
+    id: g.id,
+    title: g.title || prev?.title || '게임',
+    engine: g.engine || prev?.engine || 'MV',
+    locale: g.locale || prev?.locale || '',
+    source: 'native',
+    rootPath: g.rootPath,
+    managedCopy: Boolean(g.managedCopy),
+    launchUrl: g.launchUrl || (g.engine?.startsWith('WIN_') ? '' : `/rpgmaker/${g.id}/index.html`),
+    coverDataUrl: g.coverDataUrl || prev?.coverDataUrl || '',
+    addedAt: g.addedAt || prev?.addedAt || Date.now(),
+    lastPlayedAt: prev?.lastPlayedAt,
+    exists: g.exists !== false,
+    exePath: g.exePath ?? prev?.exePath,
+    pcExeCandidates: g.pcExeCandidates ?? prev?.pcExeCandidates,
+    pcContainerId: g.pcContainerId ?? prev?.pcContainerId,
+    pcScreenSize: g.pcScreenSize ?? prev?.pcScreenSize,
+    pcOverrideContainerConfig:
+      g.pcOverrideContainerConfig ?? prev?.pcOverrideContainerConfig ?? false,
+    pcExecArgs: g.pcExecArgs ?? prev?.pcExecArgs,
+    pcLaunchMode: g.pcLaunchMode ?? prev?.pcLaunchMode ?? 'wrapper',
+  };
+}
+
+async function loadMergedGamesLibrary(): Promise<RpgMakerGameEntry[]> {
+  const saved = await loadRpgMakerLibrary();
+  if (!isNativeAndroidApp()) return saved;
+  try {
+    const nativeRes = await KoraOnDevice.listRpgMakerGames();
+    const byId = new Map<string, RpgMakerGameEntry>();
+    for (const s of saved) byId.set(s.id, s);
+    for (const ng of nativeRes.games || []) {
+      byId.set(ng.id, mapNativeGameToEntry(ng, byId.get(ng.id)));
+    }
+    return Array.from(byId.values()).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  } catch {
+    return saved;
+  }
+}
+
+function repairMojibakeString(text: string, sourceCharset: string): {
+  before: string;
+  after: string;
+  changed: boolean;
+} {
+  const raw = String(text || '');
+  if (!raw || sourceCharset === 'UTF-8') {
+    return { before: raw, after: raw, changed: false };
+  }
+  const decoderLabelMap: Record<string, string> = {
+    MS932: 'shift_jis',
+    'Shift-JIS': 'shift_jis',
+    CP932: 'shift_jis',
+    GBK: 'gbk',
+    CP936: 'gbk',
+    Big5: 'big5',
+    CP950: 'big5',
+    'EUC-KR': 'euc-kr',
+    CP949: 'euc-kr',
+  };
+  const label = decoderLabelMap[sourceCharset] || 'shift_jis';
+  try {
+    // Classic Latin-1 / CP437 mis-decoded mojibake recovery -> re-decode original low bytes
+    const bytes: number[] = [];
+    let allLatin1 = true;
+    for (let i = 0; i < raw.length; i++) {
+      const code = raw.charCodeAt(i);
+      if (code <= 0xff) {
+        bytes.push(code);
+      } else {
+        allLatin1 = false;
+        break;
+      }
+    }
+    if (allLatin1 && bytes.length > 0) {
+      const dec = new TextDecoder(label, { fatal: false });
+      const after = dec.decode(new Uint8Array(bytes));
+      if (after && !after.includes('\uFFFD') && after !== raw) {
+        return { before: raw, after, changed: true };
+      }
+    }
+  } catch {
+    // Ignore unsupported decoder in stripped environments
+  }
+  return { before: raw, after: raw, changed: false };
+}
+
+function toSdModelSummary(m: SdModelConfig): RonaSdModelSummary {
+  return {
+    id: m.id,
+    name: m.name,
+    kind: m.kind,
+    downloaded: Boolean(m.downloaded || m.checkpointPath || m.diffusionModelPath),
+    checkpointPath: m.checkpointPath,
+    ditModelPath: m.diffusionModelPath,
+    vaePath: m.vaePath,
+    t5xxlPath: m.t5xxlPath,
+    clipLPath: m.clipLPath,
+    clipGPath: m.clipGPath,
+    llmPath: m.llmPath,
+    weightType: m.weightType,
+    backend: m.backend,
+    vramBudgetMb: m.vramBudgetMb,
+    tags: m.tags,
+  };
+}
+
+async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdStudioSnapshot> {
+  const studio = resolveSdStudioSettings(settings.sdStudio);
+  const selected = getSelectedSdModelConfig(settings);
+  let vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string }> = [];
+  if (isNativeAndroidApp()) {
+    const res = await KoraOnDevice.listSdVaultFiles().catch(() => null);
+    if (res?.files) {
+      vaultFiles = res.files.map((f) => ({
+        path: f.path,
+        name: f.name,
+        sizeBytes: f.sizeBytes,
+        category: f.category,
+      }));
+    }
+  }
+  const rawLoraMap = loadLoraMetadataMap();
+  const loraMetadata: Record<
+    string,
+    { triggerWords?: string[]; preferredWeight?: number; baseModel?: string }
+  > = {};
+  for (const [k, v] of Object.entries(rawLoraMap)) {
+    loraMetadata[k] = {
+      triggerWords: v.triggerWords,
+      preferredWeight: v.recommendedStrength,
+      baseModel: v.baseModel,
+    };
+  }
+  return {
+    imageBackend: settings.imageBackend,
+    selectedModelId: studio.selectedModelId || selected?.id || '',
+    sdModelName: settings.sdModelName || selected?.name || '',
+    width: settings.imgWidth,
+    height: settings.imgHeight,
+    steps: settings.imgSteps,
+    cfgScale: settings.imgCfgScale,
+    sampler: settings.imgSampler,
+    scheduler: settings.imgScheduler,
+    seed: settings.imgSeed,
+    negativePrompt: settings.imgNegativePrompt,
+    denoisingStrength: settings.imgDenoisingStrength,
+    activeLoras: (settings.activeLoras || []).map((l) => ({
+      id: l.id,
+      name: l.name,
+      path: l.filePath,
+      weight: l.weight,
+      enabled: l.enabled !== false,
+    })),
+    models: studio.models.map(toSdModelSummary),
+    vaultFiles,
+    loraMetadata,
+    backendAccelerator: selected?.backend || 'auto',
+    vramBudgetMb: selected?.vramBudgetMb,
+    vaeTiling: studio.vaeTiling?.enabled || selected?.vaeTilingDefault || 'default',
+    flashAttn: selected?.flashAttn || 'default',
+    offloadParamsToCpu: selected?.offloadParamsToCpu || 'default',
+    keepClipOnCpu: selected?.keepClipOnCpu || 'default',
+    keepVaeOnCpu: selected?.keepVaeOnCpu || 'default',
+  };
 }
 
 export function createRonaHostBridge(
@@ -198,7 +447,6 @@ export function createRonaHostBridge(
     });
   });
 
-  // Register any manifest-declared service descriptors upfront
   const initialManifest = options.getBundle()?.manifest;
   if (Array.isArray(initialManifest?.providers)) {
     for (const p of initialManifest.providers) {
@@ -210,6 +458,12 @@ export function createRonaHostBridge(
     const personas = options.getPersonas();
     const activeId = options.getActivePersonaId();
     return personas.find((p) => p.id === activeId)?.name || 'User';
+  };
+
+  const applySettingsPatch = (patch: Partial<EngineSettings>): EngineSettings => {
+    const next = { ...options.getSettings(), ...patch };
+    options.onUpdateSettings?.(patch);
+    return next;
   };
 
   const handleAssetRequest = async (req: RonaWireAssetReq) => {
@@ -269,6 +523,7 @@ export function createRonaHostBridge(
           sendOk({
             appName: 'RONA',
             sdkVersion: RONA_SDK_VERSION,
+            bridgeVersion: RONA_BRIDGE_VERSION,
             platform: isNativeAndroidApp() ? 'android' : 'web',
             theme: resolveEffectiveTheme(s.theme),
             themeMode: s.theme,
@@ -300,8 +555,7 @@ export function createRonaHostBridge(
           const messages: LlmChatMessage[] = rawMessages
             .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
             .map((m) => ({
-              role:
-                m.role === 'system' || m.role === 'assistant' ? m.role : 'user',
+              role: m.role === 'system' || m.role === 'assistant' ? m.role : 'user',
               content: typeof m.content === 'string' ? m.content : String(m.content ?? ''),
               ...(Array.isArray(m.images)
                 ? { images: m.images.filter((x): x is string => typeof x === 'string') }
@@ -314,7 +568,7 @@ export function createRonaHostBridge(
               ? JSON.stringify(params.jsonSchema)
               : undefined;
           const controller = new AbortController();
-          activeControllers.set(req.requestId, { controller, label: 'RONA 미니앱 LLM 추론 중…' });
+          activeControllers.set(req.requestId, { controller, label: 'RONA 모듈 LLM 추론 중…' });
           updateActivity();
 
           let prevText = '';
@@ -349,7 +603,7 @@ export function createRonaHostBridge(
                     : undefined,
                   jsonSchema ? { jsonMode: true, responseJsonSchema: jsonSchema } : undefined
                 ),
-              { activityKind: 'llm', activityLabel: 'RONA 미니앱 LLM 추론 중…' }
+              { activityKind: 'llm', activityLabel: 'RONA 모듈 LLM 추론 중…' }
             );
             const finalPayload = {
               text: res.text || '',
@@ -382,7 +636,7 @@ export function createRonaHostBridge(
           const system = typeof params.system === 'string' ? params.system : '';
           const effSettings = resolveRuntimeOverride(options.getSettings(), params.runtime);
           const controller = new AbortController();
-          activeControllers.set(req.requestId, { controller, label: 'RONA 미니앱 비전 분석 중…' });
+          activeControllers.set(req.requestId, { controller, label: 'RONA 모듈 비전 분석 중…' });
           updateActivity();
 
           try {
@@ -411,7 +665,7 @@ export function createRonaHostBridge(
                   controller.signal,
                   resolvePersonaName()
                 ),
-              { activityKind: 'llm', activityLabel: 'RONA 미니앱 비전 분석 중…' }
+              { activityKind: 'llm', activityLabel: 'RONA 모듈 비전 분석 중…' }
             );
             sendOk({
               text: res.text || '',
@@ -425,6 +679,8 @@ export function createRonaHostBridge(
           }
           return;
         }
+
+        // ==================== Images / Lana Bridge ====================
 
         case 'images.listBackends': {
           const s = options.getSettings();
@@ -447,10 +703,141 @@ export function createRonaHostBridge(
           return;
         }
 
+        case 'images.cancel': {
+          cancelSdStudioGeneration();
+          for (const [id, entry] of activeControllers.entries()) {
+            if (id.startsWith('img-')) {
+              entry.controller.abort();
+              activeControllers.delete(id);
+            }
+          }
+          updateActivity();
+          sendOk(null);
+          return;
+        }
+
+        case 'images.getStudioState': {
+          sendOk(await buildSdStudioSnapshot(options.getSettings()));
+          return;
+        }
+
+        case 'images.updateStudioState': {
+          const base = options.getSettings();
+          const studio = resolveSdStudioSettings(base.sdStudio);
+          const patch: Partial<EngineSettings> = {};
+          const validBackends: ImageBackendMode[] = [
+            'sd',
+            'comfyui',
+            'forge',
+            'novelai',
+            'openrouter',
+            'custom_api',
+          ];
+          if (typeof params.imageBackend === 'string' && validBackends.includes(params.imageBackend as ImageBackendMode)) {
+            patch.imageBackend = params.imageBackend as ImageBackendMode;
+          }
+          if (typeof params.width === 'number' && params.width >= 64) patch.imgWidth = Math.round(params.width);
+          if (typeof params.height === 'number' && params.height >= 64) patch.imgHeight = Math.round(params.height);
+          if (typeof params.steps === 'number' && params.steps >= 1) patch.imgSteps = Math.round(params.steps);
+          if (typeof params.cfgScale === 'number' && params.cfgScale >= 0) patch.imgCfgScale = params.cfgScale;
+          if (typeof params.sampler === 'string') patch.imgSampler = params.sampler;
+          if (typeof params.scheduler === 'string') patch.imgScheduler = params.scheduler;
+          if (typeof params.seed === 'number') patch.imgSeed = Math.round(params.seed);
+          if (typeof params.negativePrompt === 'string') patch.imgNegativePrompt = params.negativePrompt;
+          if (typeof params.denoisingStrength === 'number') patch.imgDenoisingStrength = params.denoisingStrength;
+          if (Array.isArray(params.activeLoras)) {
+            patch.activeLoras = params.activeLoras
+              .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
+              .map((l, idx) => ({
+                id: typeof l.id === 'string' && l.id ? l.id : `lora-${idx}-${Date.now()}`,
+                name: typeof l.name === 'string' ? l.name : 'LoRA',
+                weight: typeof l.weight === 'number' ? l.weight : 0.8,
+                filePath: typeof l.path === 'string' ? l.path : typeof l.filePath === 'string' ? l.filePath : undefined,
+                enabled: l.enabled !== false,
+              }));
+          }
+
+          let nextModels = studio.models;
+          const activeModelId = studio.selectedModelId || getSelectedSdModelConfig(base)?.id || '';
+          if (
+            activeModelId &&
+            (typeof params.backendAccelerator === 'string' ||
+              typeof params.vramBudgetMb === 'number' ||
+              typeof params.flashAttn === 'string' ||
+              typeof params.offloadParamsToCpu === 'string' ||
+              typeof params.keepClipOnCpu === 'string' ||
+              typeof params.keepVaeOnCpu === 'string' ||
+              typeof params.vaeTiling === 'string')
+          ) {
+            const asTri = (v: unknown, cur?: SdTriState): SdTriState | undefined =>
+              v === 'on' || v === 'off' || v === 'default' ? v : cur;
+            nextModels = studio.models.map((m) =>
+              m.id !== activeModelId
+                ? m
+                : {
+                    ...m,
+                    ...(typeof params.backendAccelerator === 'string' ? { backend: params.backendAccelerator } : {}),
+                    ...(typeof params.vramBudgetMb === 'number' ? { vramBudgetMb: Math.round(params.vramBudgetMb) } : {}),
+                    flashAttn: asTri(params.flashAttn, m.flashAttn),
+                    offloadParamsToCpu: asTri(params.offloadParamsToCpu, m.offloadParamsToCpu),
+                    keepClipOnCpu: asTri(params.keepClipOnCpu, m.keepClipOnCpu),
+                    keepVaeOnCpu: asTri(params.keepVaeOnCpu, m.keepVaeOnCpu),
+                    vaeTilingDefault: asTri(params.vaeTiling, m.vaeTilingDefault),
+                  }
+            );
+            patch.sdStudio = {
+              ...studio,
+              models: nextModels,
+              ...(params.vaeTiling === 'on' || params.vaeTiling === 'off' || params.vaeTiling === 'default'
+                ? { vaeTiling: { ...studio.vaeTiling, enabled: params.vaeTiling } }
+                : {}),
+            };
+          }
+
+          const updated = applySettingsPatch(patch);
+          sendOk(await buildSdStudioSnapshot(updated));
+          return;
+        }
+
+        case 'images.searchTags': {
+          const query = typeof params.query === 'string' ? params.query : '';
+          const limit = typeof params.limit === 'number' && params.limit > 0 ? Math.min(80, Math.floor(params.limit)) : 24;
+          const dict = loadActiveKoreanTagDictionary();
+          const hits = searchKoreanTags(dict.entries, query, limit);
+          sendOk(
+            hits.map((h) => ({
+              tag: h.tag,
+              ko: h.keywords || h.ko,
+              category: h.tagCategory,
+              count: h.postCount,
+            }))
+          );
+          return;
+        }
+
+        case 'images.testBackend': {
+          const s = options.getSettings();
+          const target =
+            typeof params.backend === 'string' && params.backend
+              ? (params.backend as ImageBackendMode)
+              : s.imageBackend;
+          const res = await testImageBackendConnection(s, target);
+          sendOk(res);
+          return;
+        }
+
         case 'images.generate': {
           const prompt = typeof params.prompt === 'string' ? params.prompt : '';
           if (!prompt.trim()) throw new Error('이미지 프롬프트가 비어 있습니다.');
-          const base = options.getSettings();
+          let base = options.getSettings();
+          if (typeof params.modelId === 'string' && params.modelId.trim()) {
+            const studio = resolveSdStudioSettings(base.sdStudio);
+            const targetModel = studio.models.find((m) => m.id === params.modelId);
+            if (targetModel && studio.selectedModelId !== targetModel.id) {
+              const switchPatch = buildSettingsPatchForSdModelSwitch(base, targetModel);
+              base = applySettingsPatch(switchPatch);
+            }
+          }
           const validBackends: ImageBackendMode[] = [
             'sd',
             'comfyui',
@@ -463,6 +850,17 @@ export function createRonaHostBridge(
             typeof params.backend === 'string' && validBackends.includes(params.backend as ImageBackendMode)
               ? (params.backend as ImageBackendMode)
               : base.imageBackend;
+          const customLoras: ActiveLoraItem[] | undefined = Array.isArray(params.loras)
+            ? params.loras
+                .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
+                .map((l, idx) => ({
+                  id: typeof l.id === 'string' && l.id ? l.id : `lora-gen-${idx}`,
+                  name: typeof l.name === 'string' ? l.name : 'LoRA',
+                  weight: typeof l.weight === 'number' ? l.weight : 0.8,
+                  filePath: typeof l.path === 'string' ? l.path : undefined,
+                  enabled: l.enabled !== false,
+                }))
+            : undefined;
           const effSettings: EngineSettings = {
             ...base,
             imageBackend: requestedBackend,
@@ -477,10 +875,12 @@ export function createRonaHostBridge(
             ...(typeof params.denoisingStrength === 'number'
               ? { imgDenoisingStrength: params.denoisingStrength }
               : {}),
+            ...(customLoras ? { activeLoras: customLoras } : {}),
           };
 
           const controller = new AbortController();
-          activeControllers.set(req.requestId, { controller, label: 'RONA 미니앱 이미지 생성 중…' });
+          const startedAt = Date.now();
+          activeControllers.set(req.requestId, { controller, label: 'Lana 이미지 생성 중…' });
           updateActivity();
 
           try {
@@ -507,15 +907,17 @@ export function createRonaHostBridge(
                         totalSteps: p.totalSteps,
                         percent: p.percent,
                         previewDataUrl: p.previewDataUrl,
+                        elapsedMs: Date.now() - startedAt,
                       },
                     });
                   },
                 }),
-              { signal: controller.signal, activityLabel: 'RONA 미니앱 이미지 생성 중…' }
+              { signal: controller.signal, activityLabel: 'Lana 이미지 생성 중…' }
             );
 
+            const elapsedMs = Date.now() - startedAt;
             let galleryItemId: string | undefined;
-            if (params.saveToGallery && result.dataUrl) {
+            if (params.saveToGallery !== false && result.dataUrl) {
               const dims = await probeImageDimensions(result.dataUrl);
               galleryItemId = `rona-gal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
               await saveGalleryImageToIdb(
@@ -546,6 +948,7 @@ export function createRonaHostBridge(
               seed: result.seed,
               model: result.model,
               backend: result.backend,
+              elapsedMs,
               ...(galleryItemId ? { galleryItemId } : {}),
               ...(result.timingSummary ? { timingSummary: result.timingSummary } : {}),
             });
@@ -555,6 +958,8 @@ export function createRonaHostBridge(
           }
           return;
         }
+
+        // ==================== Gallery Bridge ====================
 
         case 'gallery.list': {
           const all = await loadGalleryImagesFromIdb();
@@ -639,6 +1044,14 @@ export function createRonaHostBridge(
           return;
         }
 
+        case 'gallery.open': {
+          options.onNavigate?.('image');
+          sendOk(null);
+          return;
+        }
+
+        // ==================== Memories & Characters ====================
+
         case 'memories.list': {
           const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
           const limit = typeof params.limit === 'number' && params.limit > 0 ? Math.floor(params.limit) : 100;
@@ -670,7 +1083,7 @@ export function createRonaHostBridge(
           const summary = typeof params.summary === 'string' ? params.summary.trim() : '';
           if (!title || !summary) throw new Error('memories.add requires title and summary.');
           const importanceRaw = Number(params.importance ?? 3);
-          const importance = (Math.min(5, Math.max(1, Math.round(importanceRaw || 3))) as 1 | 2 | 3 | 4 | 5);
+          const importance = Math.min(5, Math.max(1, Math.round(importanceRaw || 3))) as 1 | 2 | 3 | 4 | 5;
           const newNode: LtmMemoryNode = {
             id: `ltm-ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             scope: params.scope === 'group' ? 'group' : 'solo',
@@ -794,6 +1207,8 @@ export function createRonaHostBridge(
           return;
         }
 
+        // ==================== Models & SD Vault Bridge ====================
+
         case 'models.list': {
           const s = options.getSettings();
           const sdStudio = resolveSdStudioSettings(s.sdStudio);
@@ -802,8 +1217,9 @@ export function createRonaHostBridge(
             name: m.name,
             category: 'llm' as const,
             runtime: m.engine || s.activeLlmRuntime,
-            active: s.llmModelName === m.name || s.llmModelName === m.fileName,
+            active: s.llmModelName === m.name || s.llmModelName === m.fileName || s.activeLocalModelId === m.id,
             downloaded: Boolean(m.filePath),
+            filePath: m.filePath,
           }));
           const sdModels = sdStudio.models.map((m) => ({
             id: m.id,
@@ -811,8 +1227,9 @@ export function createRonaHostBridge(
             category: 'sd' as const,
             runtime: m.kind,
             active: sdStudio.selectedModelId === m.id || s.sdModelName === m.name,
-            downloaded: Boolean(m.downloaded),
+            downloaded: Boolean(m.downloaded || m.checkpointPath || m.diffusionModelPath),
             tags: m.tags,
+            filePath: m.checkpointPath || m.diffusionModelPath,
           }));
           sendOk([...llmModels, ...sdModels]);
           return;
@@ -821,17 +1238,26 @@ export function createRonaHostBridge(
         case 'models.getStatus': {
           const s = options.getSettings();
           if (isNativeAndroidApp()) {
-            const st = await KoraOnDevice.getEngineStatus({ light: true }).catch(() => null);
+            const [st, sdSt] = await Promise.all([
+              KoraOnDevice.getEngineStatus({ light: true }).catch(() => null),
+              KoraOnDevice.getSdServerStatus().catch(() => null),
+            ]);
             sendOk({
               platform: 'android',
               activeLlmRuntime: s.activeLlmRuntime,
               activeImageBackend: s.imageBackend,
               llmRunning: Boolean(st?.llamaRunning),
-              sdRunning: Boolean(st?.sdRunning),
-              sdActiveBackend: st?.sdActiveBackend,
+              sdRunning: Boolean(sdSt?.running ?? st?.sdRunning),
+              sdActiveBackend: sdSt?.backend || st?.sdActiveBackend,
+              sdLoadedModel: sdSt?.modelName || st?.sdLoadedModel,
+              sdStage: sdSt?.stage || st?.sdStage,
+              sdTimingSummary: sdSt?.timingSummary,
               hasLlamaBinary: Boolean(st?.hasLlamaBinary),
               hasSdBinary: Boolean(st?.hasSdBinary),
               hasLiteRt: Boolean(st?.hasLiteRtEngine),
+              freeRamGB: st?.freeRamGB,
+              totalRamGB: st?.totalRamGB,
+              freeStorageGB: st?.freeStorageGB,
             });
           } else {
             sendOk({
@@ -842,6 +1268,643 @@ export function createRonaHostBridge(
           }
           return;
         }
+
+        case 'models.listSdVault': {
+          const snap = await buildSdStudioSnapshot(options.getSettings());
+          sendOk({
+            models: snap.models,
+            selectedModelId: snap.selectedModelId,
+            vaultFiles: snap.vaultFiles,
+            loraMetadata: snap.loraMetadata,
+          });
+          return;
+        }
+
+        case 'models.pickSdFile': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('로컬 SD/LoRA 파일 선택은 Android 앱 환경에서 지원됩니다.');
+          }
+          const rawCat = typeof params.category === 'string' ? params.category : 'checkpoints';
+          const category: SdVaultCategory =
+            rawCat === 'loras' || rawCat === 'vae' || rawCat === 'encoders'
+              ? rawCat
+              : 'checkpoints';
+          const res = await KoraOnDevice.pickSdModelFile({
+            category,
+            multiple: Boolean(params.multiple),
+          });
+          const list = Array.isArray(res.files) && res.files.length > 0 ? res.files : [res];
+          for (const item of list) {
+            if (item.category === 'loras' && item.extractedTriggers && item.extractedTriggers.length > 0) {
+              saveLoraMetadata(
+                { name: item.name, filePath: item.path, fileName: item.name },
+                {
+                  triggerWords: item.extractedTriggers,
+                  baseModel: item.extractedBaseModel,
+                },
+                { overwriteExisting: false }
+              );
+            }
+          }
+          sendOk({
+            picked: list.map((f) => ({
+              path: f.path,
+              name: f.name,
+              sizeBytes: f.sizeBytes,
+              category: f.category,
+              extractedTriggers: f.extractedTriggers,
+              extractedBaseModel: f.extractedBaseModel,
+            })),
+          });
+          return;
+        }
+
+        case 'models.selectSdModel': {
+          const modelId = typeof params.modelId === 'string' ? params.modelId : '';
+          const base = options.getSettings();
+          const studio = resolveSdStudioSettings(base.sdStudio);
+          const target = studio.models.find((m) => m.id === modelId);
+          if (!target) throw new Error('선택한 SD 모델을 찾을 수 없습니다.');
+          const patch = buildSettingsPatchForSdModelSwitch(base, target);
+          const updated = applySettingsPatch({ ...patch, imageBackend: 'sd' });
+          sendOk(await buildSdStudioSnapshot(updated));
+          return;
+        }
+
+        case 'models.saveSdModel': {
+          const raw = (params.model && typeof params.model === 'object' ? params.model : {}) as Record<string, unknown>;
+          const base = options.getSettings();
+          const studio = resolveSdStudioSettings(base.sdStudio);
+          const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `sd-mod-${Date.now()}`;
+          const existing = studio.models.find((m) => m.id === id);
+          const kind = raw.kind === 'dit' || raw.kind === 'api' ? raw.kind : existing?.kind || 'checkpoint';
+          const baseModel =
+            existing ||
+            createSdModelConfig({
+              id,
+              name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Lana SD 모델',
+              kind,
+            });
+          const mergedModel: SdModelConfig = {
+            ...baseModel,
+            id,
+            name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : baseModel.name,
+            kind,
+            downloaded: true,
+            ...(typeof raw.checkpointPath === 'string' ? { checkpointPath: raw.checkpointPath } : {}),
+            ...(typeof raw.ditModelPath === 'string' ? { diffusionModelPath: raw.ditModelPath } : {}),
+            ...(typeof raw.vaePath === 'string' ? { vaePath: raw.vaePath } : {}),
+            ...(typeof raw.t5xxlPath === 'string' ? { t5xxlPath: raw.t5xxlPath } : {}),
+            ...(typeof raw.clipLPath === 'string' ? { clipLPath: raw.clipLPath } : {}),
+            ...(typeof raw.clipGPath === 'string' ? { clipGPath: raw.clipGPath } : {}),
+            ...(typeof raw.llmPath === 'string' ? { llmPath: raw.llmPath } : {}),
+            ...(typeof raw.weightType === 'string' ? { weightType: raw.weightType } : {}),
+            ...(typeof raw.backend === 'string' ? { backend: raw.backend } : {}),
+            ...(typeof raw.vramBudgetMb === 'number' ? { vramBudgetMb: Math.round(raw.vramBudgetMb) } : {}),
+          };
+          const nextModels = existing
+            ? studio.models.map((m) => (m.id === id ? mergedModel : m))
+            : [mergedModel, ...studio.models];
+          syncSdModelsRegistry(nextModels, base.activeLoras || []);
+          const nextStudio = {
+            ...studio,
+            models: nextModels,
+            selectedModelId: id,
+          };
+          const updated = applySettingsPatch({
+            imageBackend: 'sd',
+            sdModelName: mergedModel.name,
+            sdStudio: nextStudio,
+          });
+          sendOk(await buildSdStudioSnapshot(updated));
+          return;
+        }
+
+        case 'models.deleteSdModel': {
+          const modelId = typeof params.modelId === 'string' ? params.modelId : '';
+          const deleteVaultFile = Boolean(params.deleteVaultFile);
+          const base = options.getSettings();
+          const studio = resolveSdStudioSettings(base.sdStudio);
+          const target = studio.models.find((m) => m.id === modelId);
+          if (target && deleteVaultFile && isNativeAndroidApp()) {
+            const pathToDelete = target.checkpointPath || target.diffusionModelPath || '';
+            if (pathToDelete) {
+              await KoraOnDevice.deleteSdVaultFile({ filePath: pathToDelete }).catch(() => undefined);
+            }
+          }
+          const nextModels = studio.models.filter((m) => m.id !== modelId);
+          const nextSelected =
+            studio.selectedModelId === modelId ? nextModels[0]?.id || '' : studio.selectedModelId;
+          syncSdModelsRegistry(nextModels, base.activeLoras || []);
+          const updated = applySettingsPatch({
+            sdStudio: {
+              ...studio,
+              models: nextModels,
+              selectedModelId: nextSelected,
+            },
+          });
+          sendOk(await buildSdStudioSnapshot(updated));
+          return;
+        }
+
+        case 'models.saveLoraMeta': {
+          const key = typeof params.key === 'string' ? params.key : '';
+          const meta = (params.meta && typeof params.meta === 'object' ? params.meta : {}) as Record<string, unknown>;
+          if (key) {
+            saveLoraMetadata(
+              { name: key, filePath: key, fileName: key },
+              {
+                triggerWords: Array.isArray(meta.triggerWords)
+                  ? meta.triggerWords.filter((t): t is string => typeof t === 'string')
+                  : [],
+                recommendedStrength:
+                  typeof meta.preferredWeight === 'number' ? meta.preferredWeight : undefined,
+                baseModel: typeof meta.baseModel === 'string' ? meta.baseModel : undefined,
+              },
+              { overwriteExisting: true }
+            );
+          }
+          sendOk(null);
+          return;
+        }
+
+        case 'models.convertSdModel': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('모델 양자화 변환은 Android 앱 환경에서 지원됩니다.');
+          }
+          const modelPath = typeof params.modelPath === 'string' ? params.modelPath : '';
+          const weightType = typeof params.weightType === 'string' ? params.weightType : 'q8_0';
+          const res = await KoraOnDevice.convertSdModel({ modelPath, weightType });
+          sendOk({ ok: res.ok, outputPath: res.outputPath, weightType: res.weightType });
+          return;
+        }
+
+        case 'models.stopSdEngine': {
+          if (isNativeAndroidApp()) {
+            await KoraOnDevice.stopSdServer().catch(() => undefined);
+          }
+          sendOk(null);
+          return;
+        }
+
+        case 'models.openModelHub': {
+          if (options.onOpenModelHub) {
+            const rawMode = params.mode;
+            options.onOpenModelHub({
+              tab: params.tab === 'civitai' || params.tab === 'manage' ? params.tab : 'huggingface',
+              mode:
+                rawMode === 'llm' ||
+                rawMode === 'lora' ||
+                rawMode === 'vae' ||
+                rawMode === 'encoder' ||
+                rawMode === 'draft'
+                  ? rawMode
+                  : 'image',
+            });
+          } else {
+            options.onNavigate?.('model_hub');
+          }
+          sendOk(null);
+          return;
+        }
+
+        // ==================== FS & Encoding (언어 복구) Bridge ====================
+
+        case 'fs.pickAndPreviewMojibake': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('저장소 폴더 직접 복구는 Android APK 환경에서 동작합니다.');
+          }
+          const sourceCharset = typeof params.sourceCharset === 'string' ? params.sourceCharset : 'MS932';
+          const res = await KoraOnDevice.pickAndRepairMojibakeFolder({
+            sourceCharset,
+            dryRun: true,
+          });
+          sendOk(res);
+          return;
+        }
+
+        case 'fs.repairMojibakeFolder': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('저장소 폴더 직접 복구는 Android APK 환경에서 동작합니다.');
+          }
+          const path = typeof params.path === 'string' ? params.path : '';
+          const sourceCharset = typeof params.sourceCharset === 'string' ? params.sourceCharset : 'MS932';
+          const dryRun = Boolean(params.dryRun);
+          const res = await KoraOnDevice.repairMojibakeFolder({
+            path,
+            sourceCharset,
+            dryRun,
+          });
+          sendOk(res);
+          return;
+        }
+
+        case 'fs.requestStoragePermission': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ granted: true });
+            return;
+          }
+          sendOk(await KoraOnDevice.requestStoragePermission());
+          return;
+        }
+
+        case 'fs.hasStoragePermission': {
+          if (!isNativeAndroidApp()) {
+            sendOk(true);
+            return;
+          }
+          const st = await KoraOnDevice.getEngineStatus({ light: true }).catch(() => null);
+          sendOk(Boolean(st?.hasAllFilesAccess));
+          return;
+        }
+
+        case 'encoding.getConfig': {
+          sendOk(await loadLocaleEmulatorConfig());
+          return;
+        }
+
+        case 'encoding.saveConfig': {
+          const cfg = params.config as LocaleEmulatorConfig | undefined;
+          if (!cfg || typeof cfg !== 'object' || !Array.isArray(cfg.profiles)) {
+            throw new Error('올바른 로케일 설정 객체가 아닙니다.');
+          }
+          saveLocaleEmulatorConfig(cfg);
+          sendOk(cfg);
+          return;
+        }
+
+        case 'encoding.repairText': {
+          const text = typeof params.text === 'string' ? params.text : '';
+          const sourceCharset =
+            (typeof params.sourceCharset === 'string' ? params.sourceCharset : 'MS932') as LocaleCharset;
+          sendOk(repairMojibakeString(text, sourceCharset));
+          return;
+        }
+
+        case 'encoding.listGames': {
+          sendOk(await loadMergedGamesLibrary());
+          return;
+        }
+
+        // ==================== Games (게임 플레이어) Bridge ====================
+
+        case 'games.list': {
+          sendOk(await loadMergedGamesLibrary());
+          return;
+        }
+
+        case 'games.saveLibrary': {
+          const list = Array.isArray(params.games) ? (params.games as RpgMakerGameEntry[]) : [];
+          saveRpgMakerLibrary(list);
+          sendOk(null);
+          return;
+        }
+
+        case 'games.getPrefs': {
+          sendOk(await loadRpgMakerPrefs());
+          return;
+        }
+
+        case 'games.savePrefs': {
+          const cur = await loadRpgMakerPrefs();
+          const patch = (params.patch && typeof params.patch === 'object'
+            ? params.patch
+            : {}) as Partial<RpgMakerPlayerPrefs>;
+          const next = { ...cur, ...patch };
+          saveRpgMakerPrefs(next);
+          sendOk(next);
+          return;
+        }
+
+        case 'games.pickFolder': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('게임 폴더 직접 선택은 Android 앱 환경에서 지원됩니다.');
+          }
+          const g = await KoraOnDevice.pickRpgMakerFolder();
+          const current = await loadMergedGamesLibrary();
+          const entry = mapNativeGameToEntry(g, current.find((x) => x.id === g.id));
+          const merged = [entry, ...current.filter((x) => x.id !== entry.id)];
+          saveRpgMakerLibrary(merged);
+          sendOk(entry);
+          return;
+        }
+
+        case 'games.importZip': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('네이티브 게임 ZIP 압축 해제는 Android 앱 환경에서 지원됩니다.');
+          }
+          const charset = typeof params.charset === 'string' ? params.charset : 'auto';
+          const g = await KoraOnDevice.importRpgMakerZip({ charset });
+          const current = await loadMergedGamesLibrary();
+          const entry = mapNativeGameToEntry(g, current.find((x) => x.id === g.id));
+          const merged = [entry, ...current.filter((x) => x.id !== entry.id)];
+          saveRpgMakerLibrary(merged);
+          sendOk(entry);
+          return;
+        }
+
+        case 'games.scanDevice': {
+          if (!isNativeAndroidApp()) {
+            const cur = await loadRpgMakerLibrary();
+            sendOk({ games: cur, addedCount: 0, hasAllFilesAccess: true });
+            return;
+          }
+          const res = await KoraOnDevice.scanRpgMakerGames();
+          const merged = await loadMergedGamesLibrary();
+          saveRpgMakerLibrary(merged);
+          sendOk({
+            games: merged,
+            addedCount: res.addedCount,
+            hasAllFilesAccess: res.hasAllFilesAccess,
+          });
+          return;
+        }
+
+        case 'games.registerPath': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('경로 직접 등록은 Android 앱 환경에서 지원됩니다.');
+          }
+          const path = typeof params.path === 'string' ? params.path.trim() : '';
+          if (!path) throw new Error('등록할 폴더 경로를 입력해 주세요.');
+          const g = await KoraOnDevice.registerRpgMakerGamePath({ path });
+          const current = await loadMergedGamesLibrary();
+          const entry = mapNativeGameToEntry(g, current.find((x) => x.id === g.id));
+          const merged = [entry, ...current.filter((x) => x.id !== entry.id)];
+          saveRpgMakerLibrary(merged);
+          sendOk(entry);
+          return;
+        }
+
+        case 'games.remove': {
+          const id = typeof params.id === 'string' ? params.id : '';
+          if (!id) throw new Error('삭제할 게임 ID가 필요합니다.');
+          if (isNativeAndroidApp()) {
+            await KoraOnDevice.deleteRpgMakerGame({ id }).catch(() => undefined);
+          }
+          await deleteWebRpgMakerGame(id).catch(() => undefined);
+          const current = await loadRpgMakerLibrary();
+          saveRpgMakerLibrary(current.filter((g) => g.id !== id));
+          sendOk({ ok: true });
+          return;
+        }
+
+        case 'games.getPcRuntimeStatus': {
+          if (!isNativeAndroidApp()) {
+            sendOk(null);
+            return;
+          }
+          sendOk(await KoraOnDevice.getPcRuntimeStatus());
+          return;
+        }
+
+        case 'games.installPcRuntime': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ ok: false });
+            return;
+          }
+          const rt = await KoraOnDevice.getPcRuntimeStatus();
+          const downloadUrl = rt.downloadUrl || '';
+          if (!downloadUrl.toLowerCase().endsWith('.apk')) {
+            window.open(
+              rt.releasesUrl || 'https://github.com/utkarshdalal/GameNative/releases',
+              '_blank',
+              'noopener,noreferrer'
+            );
+            sendOk({ ok: true, openedReleases: true });
+            return;
+          }
+          const apkFileName =
+            downloadUrl.split('/').pop()?.split('?')[0]?.trim() || 'gamenative-latest.apk';
+          const res = await KoraOnDevice.downloadAndInstallApkUpdate({
+            apkUrl: downloadUrl,
+            fileName: apkFileName.endsWith('.apk') ? apkFileName : 'gamenative-latest.apk',
+            componentName: rt.recommendedVersion || 'GameNative',
+          });
+          sendOk({ ok: res.ok, needsInstallPermission: res.needsInstallPermission });
+          return;
+        }
+
+        case 'games.openPcRuntimeApp': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ ok: false });
+            return;
+          }
+          sendOk(
+            await KoraOnDevice.openPcRuntimeApp({
+              packageName: typeof params.packageName === 'string' ? params.packageName : undefined,
+              startOverlay: params.startOverlay !== false,
+            })
+          );
+          return;
+        }
+
+        case 'games.uninstallPcRuntime': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ ok: false });
+            return;
+          }
+          const packageName = typeof params.packageName === 'string' ? params.packageName : '';
+          sendOk(await KoraOnDevice.uninstallPcRuntime({ packageName }));
+          return;
+        }
+
+        case 'games.startPcImeOverlay': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ ok: false, active: false });
+            return;
+          }
+          sendOk(await KoraOnDevice.startPcImeOverlay({ stop: Boolean(params.stop) }));
+          return;
+        }
+
+        case 'games.requestPcImeOverlayPermission': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ granted: false });
+            return;
+          }
+          sendOk(await KoraOnDevice.requestPcImeOverlayPermission());
+          return;
+        }
+
+        case 'games.launchPcGame': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('Windows PC 게임 실행은 Android GameNative 런타임 환경에서 지원됩니다.');
+          }
+          const res = await KoraOnDevice.launchPcGame({
+            gameId: String(params.gameId || ''),
+            title: String(params.title || 'PC Game'),
+            exePath: String(params.exePath || ''),
+            rootPath: typeof params.rootPath === 'string' ? params.rootPath : undefined,
+            packageName: typeof params.packageName === 'string' ? params.packageName : undefined,
+            containerId: typeof params.containerId === 'number' ? params.containerId : undefined,
+            screenSize: typeof params.screenSize === 'string' ? params.screenSize : undefined,
+            overrideContainerConfig: Boolean(params.overrideContainerConfig),
+            locale: typeof params.locale === 'string' ? params.locale : undefined,
+            execArgs: typeof params.execArgs === 'string' ? params.execArgs : undefined,
+            launchMode: params.launchMode === 'direct_exe' ? 'direct_exe' : 'wrapper',
+          });
+          sendOk(res);
+          return;
+        }
+
+        case 'games.updatePcGameConfig': {
+          if (!isNativeAndroidApp()) {
+            throw new Error('PC 게임 설정 변경은 Android 환경에서 지원됩니다.');
+          }
+          const updated = await KoraOnDevice.updatePcGameConfig({
+            gameId: String(params.gameId || ''),
+            exePath: typeof params.exePath === 'string' ? params.exePath : undefined,
+            containerId: typeof params.containerId === 'number' ? params.containerId : undefined,
+            screenSize: typeof params.screenSize === 'string' ? params.screenSize : undefined,
+            overrideContainerConfig:
+              typeof params.overrideContainerConfig === 'boolean'
+                ? params.overrideContainerConfig
+                : undefined,
+            execArgs: typeof params.execArgs === 'string' ? params.execArgs : undefined,
+            launchMode:
+              params.launchMode === 'direct_exe' || params.launchMode === 'wrapper'
+                ? params.launchMode
+                : undefined,
+          });
+          const current = await loadMergedGamesLibrary();
+          const entry = mapNativeGameToEntry(updated, current.find((x) => x.id === updated.id));
+          saveRpgMakerLibrary(current.map((g) => (g.id === entry.id ? entry : g)));
+          sendOk(entry as RonaGameEntry);
+          return;
+        }
+
+        case 'games.readPcGameLaunchLog': {
+          if (!isNativeAndroidApp()) {
+            sendOk({ ok: false, exists: false, path: '', content: '' });
+            return;
+          }
+          sendOk(
+            await KoraOnDevice.readPcGameLaunchLog({
+              exePath: typeof params.exePath === 'string' ? params.exePath : undefined,
+              rootPath: typeof params.rootPath === 'string' ? params.rootPath : undefined,
+            })
+          );
+          return;
+        }
+
+        case 'games.startSession': {
+          const gameId = typeof params.gameId === 'string' ? params.gameId : '';
+          const games = await loadMergedGamesLibrary();
+          const game = games.find((g) => g.id === gameId);
+          if (!game) throw new Error('실행할 게임을 찾을 수 없습니다.');
+          if (!options.onStartGameSession) {
+            throw new Error('호스트 게임 스테이지를 사용할 수 없습니다.');
+          }
+          const updatedList = games.map((g) =>
+            g.id === gameId ? { ...g, lastPlayedAt: Date.now() } : g
+          );
+          saveRpgMakerLibrary(updatedList);
+          const sessionRes = await options.onStartGameSession(game, {
+            directTouch: Boolean(params.directTouch),
+            orientation:
+              params.orientation === 'landscape' || params.orientation === 'portrait'
+                ? params.orientation
+                : 'auto',
+          });
+          sendOk(sessionRes);
+          return;
+        }
+
+        case 'games.stopSession': {
+          await options.onStopGameSession?.();
+          sendOk(null);
+          return;
+        }
+
+        case 'games.setSessionLayout': {
+          await options.onUpdateGameSessionLayout?.({
+            directTouch:
+              typeof params.directTouch === 'boolean' ? params.directTouch : undefined,
+            topInsetPx:
+              typeof params.topInsetPx === 'number' ? params.topInsetPx : undefined,
+            bottomInsetPx:
+              typeof params.bottomInsetPx === 'number' ? params.bottomInsetPx : undefined,
+            orientation:
+              params.orientation === 'landscape' ||
+              params.orientation === 'portrait' ||
+              params.orientation === 'auto'
+                ? params.orientation
+                : undefined,
+            immersive:
+              typeof params.immersive === 'boolean' ? params.immersive : undefined,
+          });
+          sendOk(null);
+          return;
+        }
+
+        case 'games.sendSessionCommand': {
+          const payload = (params.payload && typeof params.payload === 'object'
+            ? params.payload
+            : {}) as Record<string, unknown>;
+          await options.onSendGameSessionCommand?.(payload);
+          sendOk(null);
+          return;
+        }
+
+        case 'games.translateDialogue': {
+          const text = typeof params.text === 'string' ? params.text : '';
+          const speaker = typeof params.speaker === 'string' ? params.speaker : '';
+          const choices = Array.isArray(params.choices)
+            ? params.choices.filter((c): c is string => typeof c === 'string')
+            : [];
+          const prefs = await loadRpgMakerPrefs();
+          const s = options.getSettings();
+          const targetLang =
+            typeof params.targetLang === 'string' && params.targetLang.trim()
+              ? params.targetLang.trim()
+              : resolveTranslationTargetLang(prefs.translateTargetLang, s.language);
+          const fullText = speaker ? `${speaker}: ${text}` : text;
+          const res = await translateRpgMakerDialogue({
+            cacheKey: `${fullText}||${choices.join('|')}`,
+            text: fullText,
+            choices,
+            targetLang,
+            settings: s,
+            models: options.getModels(),
+            translationEngine: prefs.translationEngine,
+            translationLocalModelId: prefs.translationLocalModelId,
+            fallbackToLocalOnRefusal: prefs.fallbackToLocalOnRefusal,
+          });
+          sendOk({
+            translated: res.translated,
+            choices: res.choices,
+            usedEngine: res.usedEngine || s.activeLlmRuntime,
+          });
+          return;
+        }
+
+        case 'games.translateScreen': {
+          const imageDataUrl = typeof params.imageDataUrl === 'string' ? params.imageDataUrl : '';
+          if (!imageDataUrl) throw new Error('화면 캡처 이미지가 비어 있습니다.');
+          const prefs = await loadRpgMakerPrefs();
+          const s = options.getSettings();
+          const targetLang =
+            typeof params.targetLang === 'string' && params.targetLang.trim()
+              ? params.targetLang.trim()
+              : resolveTranslationTargetLang(prefs.translateTargetLang, s.language);
+          const boxes = await translateRpgMakerScreenImage({
+            imageDataUrl,
+            targetLang,
+            settings: s,
+            models: options.getModels(),
+            translationEngine: prefs.translationEngine,
+            translationLocalModelId: prefs.translationLocalModelId,
+            translationMmprojModelId: prefs.translationMmprojModelId,
+            fallbackToLocalOnRefusal: prefs.fallbackToLocalOnRefusal,
+          });
+          sendOk({
+            boxes,
+            usedEngine: s.activeLlmRuntime,
+          });
+          return;
+        }
+
+        // ==================== Audio ====================
 
         case 'audio.listVoices': {
           const locale = typeof params.locale === 'string' ? params.locale : undefined;
@@ -935,8 +1998,12 @@ export function createRonaHostBridge(
                   settings: s,
                   models: options.getModels(),
                   locale,
-                  onPartial: (t) => { latest = t; },
-                  onFinal: (t) => { latest = t; },
+                  onPartial: (t) => {
+                    latest = t;
+                  },
+                  onFinal: (t) => {
+                    latest = t;
+                  },
                   onCompleted: () => {
                     controller.signal.removeEventListener('abort', onAbort);
                     resolve(latest);
@@ -986,7 +2053,11 @@ export function createRonaHostBridge(
               const onAbort = () => {
                 if (settled) return;
                 settled = true;
-                try { rec.stop(); } catch {}
+                try {
+                  rec.stop();
+                } catch {
+                  // Ignore
+                }
                 reject(new DOMException('Aborted', 'AbortError'));
               };
               controller.signal.addEventListener('abort', onAbort, { once: true });
@@ -1019,6 +2090,8 @@ export function createRonaHostBridge(
           }
           return;
         }
+
+        // ==================== Storage, UI, Bus, IPC, Registry ====================
 
         case 'storage.get': {
           const scope = params.scope === 'shared' ? 'shared' : 'app';
@@ -1095,6 +2168,12 @@ export function createRonaHostBridge(
           return;
         }
 
+        case 'ui.useBuiltinFallback': {
+          options.onUseBuiltinFallback?.();
+          sendOk(null);
+          return;
+        }
+
         case 'bus.emit': {
           const topic = typeof params.topic === 'string' ? params.topic : '';
           if (topic) emitBus(options.packId, topic, params.payload);
@@ -1159,6 +2238,11 @@ export function createRonaHostBridge(
       const data = event.data as Record<string, unknown> | undefined;
       if (!data || typeof data !== 'object') return;
 
+      if (data.__ronaModuleRuntimeError === true && typeof data.message === 'string') {
+        options.onModuleRuntimeError?.(data.message);
+        return;
+      }
+
       if (data.__ronaAbort === true) {
         const reqId = typeof data.requestId === 'string' ? data.requestId : '';
         if (reqId && activeControllers.has(reqId)) {
@@ -1201,6 +2285,15 @@ export function createRonaHostBridge(
     },
     notifyThemeChanged: (theme: 'light' | 'dark') => {
       postToIframe({ __ronaEvent: true, kind: 'theme', payload: theme });
+    },
+    emitGameEvent: (payload: unknown) => {
+      postToIframe({
+        __ronaEvent: true,
+        kind: 'bus',
+        topic: 'games.event',
+        senderId: 'host',
+        payload,
+      });
     },
     abortAll: () => {
       for (const entry of activeControllers.values()) {
