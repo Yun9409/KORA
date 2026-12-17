@@ -76,9 +76,16 @@ import {
   createSdModelConfig,
   extractSdModelWorkStateFromSettings,
   getSelectedSdModelConfig,
+  getVaultAssetDisplayName,
   loadLoraMetadataMap,
+  loadVaultAssetDisplayNames,
+  resolveLoraDisplayName,
+  resolveSdModelDisplayName,
+  resolveSdModelOriginalFileName,
   resolveSdStudioSettings,
   saveLoraMetadata,
+  setVaultAssetDisplayName,
+  stripModelFileExtension,
   syncSdModelsRegistry,
 } from '../utils/sdStudioHelpers';
 import {
@@ -322,10 +329,12 @@ function repairMojibakeString(text: string, sourceCharset: string): {
   return { before: raw, after: raw, changed: false };
 }
 
-function toSdModelSummary(m: SdModelConfig): RonaSdModelSummary {
+function toSdModelSummary(m: SdModelConfig, assetNameMap?: Record<string, string>): RonaSdModelSummary {
+  const originalFileName = resolveSdModelOriginalFileName(m);
   return {
     id: m.id,
-    name: m.name,
+    name: resolveSdModelDisplayName(m, assetNameMap),
+    ...(originalFileName ? { originalFileName } : {}),
     kind: m.kind,
     downloaded: Boolean(m.downloaded || m.checkpointPath || m.diffusionModelPath),
     checkpointPath: m.checkpointPath,
@@ -345,7 +354,9 @@ function toSdModelSummary(m: SdModelConfig): RonaSdModelSummary {
 async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdStudioSnapshot> {
   const studio = resolveSdStudioSettings(settings.sdStudio);
   const selected = getSelectedSdModelConfig(settings);
-  let vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string }> = [];
+  const assetNameMap = loadVaultAssetDisplayNames();
+  const rawLoraMap = loadLoraMetadataMap();
+  let vaultFiles: Array<{ path: string; name: string; sizeBytes: number; category: string; displayName?: string }> = [];
   let hasHexagon: boolean | undefined;
   let detectedHtpDevices: string[] | undefined;
   if (isNativeAndroidApp()) {
@@ -359,6 +370,14 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
         name: f.name,
         sizeBytes: f.sizeBytes,
         category: f.category,
+        displayName:
+          f.category === 'loras'
+            ? resolveLoraDisplayName(
+                { filePath: f.path, fileName: f.name, name: stripModelFileExtension(f.name) },
+                rawLoraMap,
+                assetNameMap
+              )
+            : getVaultAssetDisplayName(f.path, stripModelFileExtension(f.name), assetNameMap),
       }));
     }
     if (sdSt) {
@@ -366,16 +385,27 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
       if (Array.isArray(sdSt.detectedHtpDevices)) detectedHtpDevices = sdSt.detectedHtpDevices;
     }
   }
-  const rawLoraMap = loadLoraMetadataMap();
   const loraMetadata: Record<
     string,
-    { triggerWords?: string[]; preferredWeight?: number; baseModel?: string }
+    {
+      triggerWords?: string[];
+      preferredWeight?: number;
+      baseModel?: string;
+      displayName?: string;
+      notes?: string;
+      sourceUrl?: string;
+      updatedAt?: string;
+    }
   > = {};
   for (const [k, v] of Object.entries(rawLoraMap)) {
     loraMetadata[k] = {
       triggerWords: v.triggerWords,
       preferredWeight: v.recommendedStrength,
       baseModel: v.baseModel,
+      ...(v.displayName ? { displayName: v.displayName } : {}),
+      ...(v.notes ? { notes: v.notes } : {}),
+      ...(v.sourceUrl ? { sourceUrl: v.sourceUrl } : {}),
+      ...(v.updatedAt ? { updatedAt: v.updatedAt } : {}),
     };
   }
   const activeModelId = studio.selectedModelId || selected?.id || '';
@@ -383,7 +413,7 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
   return {
     imageBackend: settings.imageBackend,
     selectedModelId: studio.selectedModelId || selected?.id || '',
-    sdModelName: settings.sdModelName || selected?.name || '',
+    sdModelName: selected ? resolveSdModelDisplayName(selected, assetNameMap) : settings.sdModelName || '',
     prompt: settings.imgPositivePrompt || '',
     promptPrefixId: activeWork?.promptPrefixId || '',
     promptPrefixText: settings.imgPromptPrefix || '',
@@ -400,12 +430,12 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
     denoisingStrength: settings.imgDenoisingStrength,
     activeLoras: (settings.activeLoras || []).map((l) => ({
       id: l.id,
-      name: l.name,
+      name: resolveLoraDisplayName(l, rawLoraMap, assetNameMap),
       path: l.filePath,
       weight: l.weight,
       enabled: l.enabled !== false,
     })),
-    models: studio.models.map(toSdModelSummary),
+    models: studio.models.map((m) => toSdModelSummary(m, assetNameMap)),
     vaultFiles,
     loraMetadata,
     backendAccelerator: selected?.backend || 'auto',
@@ -841,7 +871,7 @@ export function createRonaHostBridge(
               name: 'Lana (로컬 SD)',
               active: s.imageBackend === 'sd',
               kind: 'local',
-              models: studio.models.map((m) => ({ id: m.id, name: m.name, kind: m.kind })),
+              models: studio.models.map((m) => ({ id: m.id, name: resolveSdModelDisplayName(m, loadVaultAssetDisplayNames()), kind: m.kind })),
             },
             { id: 'comfyui', name: 'ComfyUI', active: s.imageBackend === 'comfyui', kind: 'remote' },
             { id: 'forge', name: 'Forge / WebUI', active: s.imageBackend === 'forge', kind: 'remote' },
@@ -1373,9 +1403,10 @@ export function createRonaHostBridge(
             downloaded: Boolean(m.filePath),
             filePath: m.filePath,
           }));
+          const hubNameMap = loadVaultAssetDisplayNames();
           const sdModels = sdStudio.models.map((m) => ({
             id: m.id,
-            name: m.name,
+            name: resolveSdModelDisplayName(m, hubNameMap),
             category: 'sd' as const,
             runtime: m.kind,
             active: sdStudio.selectedModelId === m.id || s.sdModelName === m.name,
@@ -1542,6 +1573,10 @@ export function createRonaHostBridge(
           const nextModels = existing
             ? studio.models.map((m) => (m.id === id ? mergedModel : m))
             : [mergedModel, ...studio.models];
+          if (mergedModel.kind !== 'api') {
+            const hubPath = (mergedModel.diffusionModelPath || mergedModel.checkpointPath || '').trim();
+            if (hubPath && mergedModel.name.trim()) setVaultAssetDisplayName(hubPath, mergedModel.name.trim());
+          }
           const switchPatch = buildSettingsPatchForSdModelSwitch(base, mergedModel, { nextModels });
           syncSdModelsRegistry(nextModels, switchPatch.activeLoras || base.activeLoras || []);
           const updated = applySettingsPatch({
@@ -1612,9 +1647,15 @@ export function createRonaHostBridge(
                 recommendedStrength:
                   typeof meta.preferredWeight === 'number' ? meta.preferredWeight : undefined,
                 baseModel: typeof meta.baseModel === 'string' ? meta.baseModel : undefined,
+                ...(typeof meta.displayName === 'string' ? { displayName: meta.displayName } : {}),
+                ...(typeof meta.notes === 'string' ? { notes: meta.notes } : {}),
+                ...(typeof meta.sourceUrl === 'string' ? { sourceUrl: meta.sourceUrl } : {}),
               },
               { overwriteExisting: true }
             );
+            if (typeof meta.displayName === 'string' && meta.displayName.trim()) {
+              setVaultAssetDisplayName(key, meta.displayName.trim());
+            }
           }
           sendOk(null);
           return;

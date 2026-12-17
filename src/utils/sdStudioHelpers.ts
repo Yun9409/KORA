@@ -3003,3 +3003,50 @@ export function setVaultAssetDisplayName(filePath: string, displayName: string):
 export function deleteVaultAssetDisplayName(filePath: string): void {
   setVaultAssetDisplayName(filePath, '');
 }
+
+/** Single source of truth for a main SD model's user-facing name (Model Hub rename wins). */
+export function resolveSdModelDisplayName(
+  model?: Pick<SdModelConfig, 'name' | 'checkpointPath' | 'diffusionModelPath' | 'kind'> | null,
+  assetNameMap?: Record<string, string>
+): string {
+  if (!model) return '';
+  if (model.kind !== 'api') {
+    const primaryPath = (model.diffusionModelPath || model.checkpointPath || '').trim();
+    if (primaryPath) {
+      const custom = getVaultAssetDisplayName(primaryPath, '', assetNameMap);
+      if (custom) return custom;
+    }
+  }
+  return (
+    (model.name || '').trim() ||
+    stripModelFileExtension(model.diffusionModelPath || model.checkpointPath || '') ||
+    'Model'
+  );
+}
+
+export function resolveSdModelOriginalFileName(
+  model?: Pick<SdModelConfig, 'checkpointPath' | 'diffusionModelPath'> | null
+): string {
+  const raw = (model?.diffusionModelPath || model?.checkpointPath || '').trim();
+  return raw ? raw.split(/[\\/]/).pop() || '' : '';
+}
+
+/** LoRA display name: Model Hub metadata rename > vault asset rename > stored name > file name. */
+export function resolveLoraDisplayName(
+  ref: { id?: string; name?: string; filePath?: string; fileName?: string },
+  loraMetaMap?: Record<string, LoraMetadataEntry>,
+  assetNameMap?: Record<string, string>
+): string {
+  const metaName = getLoraMetadata(ref, loraMetaMap)?.displayName;
+  if (metaName) return metaName;
+  const pathKey = (ref.filePath || ref.fileName || '').trim();
+  if (pathKey) {
+    const custom = getVaultAssetDisplayName(pathKey, '', assetNameMap);
+    if (custom) return custom;
+  }
+  return (
+    (ref.name || '').trim() ||
+    stripModelFileExtension(ref.filePath || ref.fileName || '') ||
+    'LoRA'
+  );
+}

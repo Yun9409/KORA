@@ -43,6 +43,9 @@ import {
   isQuantizedSdWeightType,
   isSdModelConvertibleToGguf,
   normalizeModelMatchKey,
+  loadVaultAssetDisplayNames,
+  resolveSdModelDisplayName,
+  resolveSdModelOriginalFileName,
   normalizeSdWeightType,
   pickSdFileWithVaultFallback,
   SD_CHECKPOINT_ARCH_OPTIONS,
@@ -105,6 +108,9 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   useOverlayBackHandler(open, onClose);
 
   const [search, setSearch] = useState('');
+  const [assetNameMap, setAssetNameMap] = useState<Record<string, string>>(() =>
+    loadVaultAssetDisplayNames()
+  );
   const [sourceFilter, setSourceFilter] = useState<SourceFilterId>('all');
   const [showTagDrawer, setShowTagDrawer] = useState(false);
   const [selectedTag, setSelectedTag] = useState('');
@@ -208,6 +214,16 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
   }, [addName, addApiModelName, addPath, addKind, addDitArch, addCheckpointArch, addWeightType, activeSdBackend]);
 
   useEffect(() => {
+    const syncNames = () => setAssetNameMap(loadVaultAssetDisplayNames());
+    window.addEventListener('kora:vault-asset-names-updated', syncNames);
+    return () => window.removeEventListener('kora:vault-asset-names-updated', syncNames);
+  }, []);
+
+  useEffect(() => {
+    if (open) setAssetNameMap(loadVaultAssetDisplayNames());
+  }, [open]);
+
+  useEffect(() => {
     if (open) {
       setShowAddForm(initialShowAddModal);
     }
@@ -276,12 +292,12 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
         if (!hasTag) return false;
       }
       if (q) {
-        const hay = `${m.name} ${(m.tags || []).join(' ')} ${m.checkpointPath || ''} ${m.diffusionModelPath || ''}`.toLowerCase();
+        const hay = `${resolveSdModelDisplayName(m, assetNameMap)} ${m.name} ${(m.tags || []).join(' ')} ${m.checkpointPath || ''} ${m.diffusionModelPath || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [mergedModels, sourceFilter, selectedTag, search]);
+  }, [mergedModels, sourceFilter, selectedTag, search, assetNameMap]);
 
   if (!open) return null;
 
@@ -740,6 +756,8 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                 const visibleTags = cleanTags.slice(0, 4);
                 const extraCount = Math.max(0, cleanTags.length - 4);
                 const isDit = isDitModelCandidate(m);
+                const cardName = resolveSdModelDisplayName(m, assetNameMap);
+                const origFile = resolveSdModelOriginalFileName(m);
 
                 return (
                   <div
@@ -759,7 +777,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                       <>
                         <img
                           src={bgPoster}
-                          alt={m.name}
+                          alt={cardName}
                           className="absolute inset-0 w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/35 to-black/20" />
@@ -810,7 +828,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                         onOpenModelConfig(m);
                       }}
                       className="absolute top-2.5 right-2.5 z-10 w-7 h-7 rounded-full bg-black/55 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center transition-colors"
-                      aria-label={`${m.name} 모델 설정`}
+                      aria-label={`${cardName} 모델 설정`}
                       title="모델 설정"
                     >
                       <Settings className="w-3.5 h-3.5" />
@@ -819,8 +837,11 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                     {/* Bottom Info Overlay */}
                     <div className="absolute inset-x-0 bottom-0 p-2.5 z-10 space-y-1.5">
                       <p className="text-xs font-bold text-white leading-snug line-clamp-2 drop-shadow">
-                        {m.name}
+                        {cardName}
                       </p>
+                      {origFile && normalizeModelMatchKey(origFile) !== normalizeModelMatchKey(cardName) && (
+                        <p className="text-[9.5px] font-mono text-white/60 truncate">{origFile}</p>
+                      )}
                       <div className="flex flex-wrap items-center gap-1">
                         {visibleTags.map((t) => (
                           <span

@@ -5927,6 +5927,23 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private List<String> getRawSdStderrSnapshot(int maxLines) {
+        return getRawSdStderrSnapshot(maxLines, null);
+    }
+
+    private static boolean isHexagonFailureLine(String lower) {
+        return lower.contains("ggml-hex")
+            || lower.contains("libcdsprpc")
+            || lower.contains("not accessible for the namespace")
+            || lower.contains("backend 'htp")
+            || lower.contains("htp_status_")
+            || lower.contains("htp_iface_")
+            || lower.contains("failed to open session")
+            || lower.contains("physical cdsp core")
+            || lower.contains("remote_handle_control");
+    }
+
+    private List<String> getRawSdStderrSnapshot(int maxLines, String candidateMode) {
+        final boolean hexMode = "hexagon".equals(candidateMode);
         List<String> allRaw = new ArrayList<>();
         synchronized (sdProcessRawLines) {
             for (String s : sdProcessRawLines) {
@@ -5953,9 +5970,16 @@ public class KoraOnDevicePlugin extends Plugin {
         int cap = Math.max(3, Math.min(5, maxLines));
         int tailStart = Math.max(0, effectiveEnd - cap);
         // Preserve up to 2 high-priority native/OpenCL/linker error lines that occurred before tailStart
-        for (int i = 0; i < tailStart && picked.size() < 2; i++) {
+        for (int i = 0; i < tailStart && picked.size() < (hexMode ? 3 : 2); i++) {
             String cand = allRaw.get(i);
             String lower = cand.toLowerCase(Locale.ROOT);
+            if (hexMode) {
+                if (isHexagonFailureLine(lower) || lower.contains("cannot link") || lower.contains("dlopen")
+                        || lower.contains("[kora-crash]") || lower.contains("[error]")) {
+                    picked.add(cand);
+                }
+                continue;
+            }
             if (lower.contains("cannot link") || lower.contains("dlopen") || lower.contains("[kora-opencl]")
                     || lower.contains("[kora-crash]") || lower.contains("[error]") || lower.contains("error:")
                     || lower.contains("ggml_opencl") || lower.contains("failed")) {
@@ -5974,6 +5998,51 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private String extractOpenClFailureReason(List<String> rawLines, String logTail, int exitCode, boolean wasAlive) {
+        return extractSdBackendFailureReason(rawLines, logTail, exitCode, wasAlive, "opencl");
+    }
+
+    private String extractSdBackendFailureReason(
+        List<String> rawLines, String logTail, int exitCode, boolean wasAlive, String candidateMode
+    ) {
+        if ("hexagon".equals(candidateMode)) {
+            String exitDescHex = formatSdRawExitCode(exitCode, wasAlive);
+            List<String> all = new ArrayList<>();
+            synchronized (sdProcessRawLines) {
+                for (String s : sdProcessRawLines) {
+                    if (s != null && !s.trim().isEmpty()) all.add(s.trim());
+                }
+            }
+            if (rawLines != null) {
+                for (String s : rawLines) {
+                    if (s != null && !s.trim().isEmpty() && !s.startsWith("(sd-server stderr") && !all.contains(s.trim())) {
+                        all.add(s.trim());
+                    }
+                }
+            }
+            String linkerLine = null;
+            String hexFailLine = null;
+            String otherHexLine = null;
+            String dlLine = null;
+            String errLine = null;
+            for (String line : all) {
+                String lower = line.toLowerCase(Locale.ROOT);
+                boolean oclNoise = lower.contains("opencl") || lower.contains("platform ids not available");
+                if (hexFailLine == null && lower.contains("ggml-hex: failed")) hexFailLine = line;
+                else if (linkerLine == null && lower.contains("libcdsprpc") && (lower.contains("not accessible for the namespace") || lower.contains("dlopen failed"))) linkerLine = line;
+                else if (otherHexLine == null && isHexagonFailureLine(lower) && !oclNoise) otherHexLine = line;
+                else if (dlLine == null && !oclNoise && (lower.contains("cannot link executable") || lower.contains("dlopen"))) dlLine = line;
+                else if (errLine == null && !oclNoise && (lower.contains("[kora-crash]") || lower.contains("[error]") || lower.contains("error:"))) errLine = line;
+            }
+            String chosen = hexFailLine != null ? hexFailLine
+                : (linkerLine != null ? linkerLine
+                : (otherHexLine != null ? otherHexLine
+                : (dlLine != null ? dlLine : errLine)));
+            if (chosen != null) {
+                String shortLine = chosen.length() > 140 ? chosen.substring(0, 140) : chosen;
+                return "exit=" + exitDescHex + " · " + shortLine;
+            }
+            return "exit=" + exitDescHex + " · " + diagnoseSdCrashFromExitAndLogs(exitCode, logTail);
+        }
         String exitDesc = formatSdRawExitCode(exitCode, wasAlive);
         if (rawLines != null) {
             for (String rawLine : rawLines) {
@@ -6801,9 +6870,9 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                         if ("hexagon".equals(candidateMode)) {
                             sdHexagonRuntimeFailed = true;
-                            hexagonRawStderrLines = getRawSdStderrSnapshot(5);
-                            hexagonFailDetail = extractOpenClFailureReason(
-                                hexagonRawStderrLines, getSdLogTail(), sdLastAttemptRawExit, sdLastAttemptWasAlive
+                            hexagonRawStderrLines = getRawSdStderrSnapshot(5, "hexagon");
+                            hexagonFailDetail = extractSdBackendFailureReason(
+                                hexagonRawStderrLines, getSdLogTail(), sdLastAttemptRawExit, sdLastAttemptWasAlive, "hexagon"
                             );
                         } else if ("opencl".equals(candidateMode)) {
                             sdOpenClRuntimeFailed = true;
@@ -7719,7 +7788,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             || bootLower.contains("remote_handle_control is not supported")
                             || bootLower.contains("using cpu backend")) {
                         sdLastAttemptWasAlive = true;
-                        String htpReason = extractOpenClFailureReason(getRawSdStderrSnapshot(5), bootTail, -1, true);
+                        String htpReason = extractSdBackendFailureReason(getRawSdStderrSnapshot(5, "hexagon"), bootTail, -1, true, "hexagon");
                         sdLastCrashReason = "Hexagon NPU(HTP) 초기화 실패: " + htpReason;
                         setSdCurrentStage("error");
                         return "Hexagon NPU(HTP) 초기화 실패 (" + htpReason + "): " + bootTail;

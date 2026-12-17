@@ -48,6 +48,9 @@ import {
   isSdModelConvertibleToGguf,
   loadLoraMetadataMap,
   loadVaultAssetDisplayNames,
+  setVaultAssetDisplayName,
+  resolveLoraDisplayName,
+  resolveSdModelDisplayName,
   normalizeLoraTriggerWords,
   normalizeModelMatchKey,
   normalizeSdWeightType,
@@ -174,6 +177,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   const [editPinnedStrength, setEditPinnedStrength] = useState('');
   const [editPinnedBaseModel, setEditPinnedBaseModel] = useState('');
   const [pinnedPickerOpen, setPinnedPickerOpen] = useState(false);
+  const [pinnedLoraSearch, setPinnedLoraSearch] = useState('');
   const [newEmbName, setNewEmbName] = useState('');
   const [newEmbPath, setNewEmbPath] = useState('');
   const [pickingFieldKey, setPickingFieldKey] = useState<string | null>(null);
@@ -249,6 +253,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
       const nextDraft: SdModelConfig = {
         ...model,
         ...paired,
+        name: resolveSdModelDisplayName(model, loadVaultAssetDisplayNames()),
         tags: [...(model.tags || [])],
         runtimeTags: [...(model.runtimeTags || [])],
       };
@@ -423,6 +428,12 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
       tags: dedupeSdTags(nextDraft.tags || []),
     });
     onSave(finalized);
+    if (finalized.kind !== 'api') {
+      const primaryPath = (finalized.diffusionModelPath || finalized.checkpointPath || '').trim();
+      if (primaryPath && finalized.name.trim()) {
+        setVaultAssetDisplayName(primaryPath, finalized.name.trim());
+      }
+    }
     onClose();
   };
 
@@ -434,7 +445,11 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
       { name: fallbackName, filePath: vf.path, fileName: vf.name },
       loraMetaMap
     );
-    const displayName = meta?.displayName || fallbackName;
+    const displayName = resolveLoraDisplayName(
+      { name: fallbackName, filePath: vf.path, fileName: vf.name },
+      loraMetaMap,
+      assetNameMap
+    );
     const exists = (draft.pinnedLoras || []).some(
       (item) =>
         (item.filePath && item.filePath.trim().toLowerCase() === vf.path.trim().toLowerCase()) ||
@@ -1150,7 +1165,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     const isDragging = pinnedLoraDrag.draggingIndex === idx;
                     const dropPos = pinnedLoraDrag.getDropIndicatorPosition(idx);
                     const pinnedMeta = getLoraMetadata(l, loraMetaMap);
-                    const pinnedDisplayName = pinnedMeta?.displayName || l.name;
+                    const pinnedDisplayName = resolveLoraDisplayName(l, loraMetaMap, assetNameMap);
                     const pinnedTriggers = pinnedMeta?.triggerWords || [];
                     const isEditingPinnedMeta = editingPinnedLoraId === l.id;
                     return (
@@ -1442,14 +1457,33 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     {pinnedPickerOpen && (
                       <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 space-y-2 border border-[#3B9EFF]/35">
                         {vaultLoras.length > 0 ? (
+                          <>
+                          <input
+                            type="text"
+                            value={pinnedLoraSearch}
+                            onChange={(e) => setPinnedLoraSearch(e.target.value)}
+                            placeholder="표시명 · 원본 파일명 · 베이스 모델 검색..."
+                            className="kora-input w-full h-8 px-2.5 rounded-lg text-[11px] text-slate-900 dark:text-white"
+                          />
                           <div className="space-y-1 max-h-40 overflow-y-auto">
-                            {vaultLoras.map((vf) => {
+                            {vaultLoras.filter((vf) => {
+                              const q = pinnedLoraSearch.trim().toLowerCase();
+                              if (!q) return true;
+                              const ref = { name: stripModelFileExtension(vf.name), filePath: vf.path, fileName: vf.name };
+                              const dn = resolveLoraDisplayName(ref, loraMetaMap, assetNameMap);
+                              const bm = getLoraMetadata(ref, loraMetaMap)?.baseModel || '';
+                              return `${dn} ${vf.name} ${vf.path} ${bm}`.toLowerCase().includes(q);
+                            }).map((vf) => {
                               const fallbackName = stripModelFileExtension(vf.name);
                               const vfMeta = getLoraMetadata(
                                 { name: fallbackName, filePath: vf.path, fileName: vf.name },
                                 loraMetaMap
                               );
-                              const vfDisplay = vfMeta?.displayName || fallbackName;
+                              const vfDisplay = resolveLoraDisplayName(
+                                { name: fallbackName, filePath: vf.path, fileName: vf.name },
+                                loraMetaMap,
+                                assetNameMap
+                              );
                               const already = (draft.pinnedLoras || []).some(
                                 (item) =>
                                   (item.filePath || '').trim().toLowerCase() ===
@@ -1473,6 +1507,9 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                                     <p className="text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
                                       {vfDisplay}
                                     </p>
+                                    {normalizeModelMatchKey(vfDisplay) !== normalizeModelMatchKey(vf.name) && (
+                                      <p className="text-[9.5px] font-mono text-slate-400 truncate">{vf.name}</p>
+                                    )}
                                     <span
                                       className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
                                         vfMeta?.baseModel
@@ -1490,6 +1527,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                               );
                             })}
                           </div>
+                          </>
                         ) : (
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">
                             보관함에 등록된 LoRA가 없습니다. [모델 허브]에서 먼저 LoRA를 등록해 주세요.

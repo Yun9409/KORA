@@ -97,6 +97,9 @@ import {
   SD_SCHEDULER_PILLS,
   SD_STEP_CACHE_MODES,
   stripModelFileExtension,
+  loadVaultAssetDisplayNames,
+  resolveLoraDisplayName,
+  resolveSdModelDisplayName,
   syncSdModelsRegistry,
   togglePromptTrigger,
 } from '../utils/sdStudioHelpers';
@@ -858,10 +861,19 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     };
   }, [refreshVaultFiles, refreshNativeSdState]);
 
+  const [assetNameMap, setAssetNameMap] = useState<Record<string, string>>(() =>
+    loadVaultAssetDisplayNames()
+  );
+  const [loraPickerSearch, setLoraPickerSearch] = useState('');
   useEffect(() => {
     const syncMeta = () => setLoraMetaMap(loadLoraMetadataMap());
+    const syncNames = () => setAssetNameMap(loadVaultAssetDisplayNames());
     window.addEventListener('kora:lora-metadata-updated', syncMeta);
-    return () => window.removeEventListener('kora:lora-metadata-updated', syncMeta);
+    window.addEventListener('kora:vault-asset-names-updated', syncNames);
+    return () => {
+      window.removeEventListener('kora:lora-metadata-updated', syncMeta);
+      window.removeEventListener('kora:vault-asset-names-updated', syncNames);
+    };
   }, []);
 
   useEffect(() => {
@@ -1331,7 +1343,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 {activeModelPoster ? (
                   <img
                     src={activeModelPoster}
-                    alt={selectedModel?.name || safeSdModelName || 'Lana Model'}
+                    alt={selectedModel ? resolveSdModelDisplayName(selectedModel, assetNameMap) : safeSdModelName || 'Lana Model'}
                     className="w-9 h-9 rounded-xl object-cover shrink-0"
                   />
                 ) : (
@@ -1342,7 +1354,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                      {selectedModel?.name || safeSdModelName || '모델을 선택하세요'}
+                      {selectedModel ? resolveSdModelDisplayName(selectedModel, assetNameMap) : safeSdModelName || '모델을 선택하세요'}
                     </p>
                     {selectedModel && getMissingRequiredSdComponents(selectedModel).missingLabels.length > 0 && (
                       <span
@@ -2010,20 +2022,47 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     </div>
 
                     {vaultLoraSuggestions.length > 0 ? (
+                      <div className="space-y-1.5">
+                      <input
+                        type="text"
+                        value={loraPickerSearch}
+                        onChange={(e) => setLoraPickerSearch(e.target.value)}
+                        placeholder="표시명 · 원본 파일명 · 베이스 모델 검색..."
+                        className="kora-input w-full h-8 px-2.5 rounded-lg text-[11px] text-slate-900 dark:text-white"
+                      />
                       <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
-                        {vaultLoraSuggestions.map((f) => {
+                        {vaultLoraSuggestions.filter((f) => {
+                          const q = loraPickerSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          const m = getLoraMetadata(
+                            { name: stripModelFileExtension(f.name), filePath: f.path, fileName: f.name },
+                            loraMetaMap
+                          );
+                          const dn = resolveLoraDisplayName(
+                            { name: stripModelFileExtension(f.name), filePath: f.path, fileName: f.name },
+                            loraMetaMap,
+                            assetNameMap
+                          );
+                          return `${dn} ${f.name} ${f.path} ${m?.baseModel || ''}`.toLowerCase().includes(q);
+                        }).map((f) => {
                           const fallbackName = stripModelFileExtension(f.name);
                           const fMeta = getLoraMetadata(
                             { name: fallbackName, filePath: f.path, fileName: f.name },
                             loraMetaMap
                           );
-                          const displayName = fMeta?.displayName || fallbackName;
+                          const displayName = resolveLoraDisplayName(
+                            { name: fallbackName, filePath: f.path, fileName: f.name },
+                            loraMetaMap,
+                            assetNameMap
+                          );
                           const alreadyAdded = (settings.activeLoras || []).some(
                             (l) =>
                               (l.filePath || '').trim().toLowerCase() ===
                                 f.path.trim().toLowerCase() ||
                               normalizeModelMatchKey(l.name) ===
-                                normalizeModelMatchKey(displayName)
+                                normalizeModelMatchKey(displayName) ||
+                              normalizeModelMatchKey(l.name) ===
+                                normalizeModelMatchKey(fallbackName)
                           );
                           return (
                             <button
@@ -2045,6 +2084,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                 <p className="text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 truncate">
                                   {displayName}
                                 </p>
+                                {normalizeModelMatchKey(displayName) !== normalizeModelMatchKey(f.name) && (
+                                  <p className="text-[9.5px] font-mono text-slate-400 truncate">{f.name}</p>
+                                )}
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <span
                                     className={`px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
@@ -2074,6 +2116,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             </button>
                           );
                         })}
+                      </div>
                       </div>
                     ) : (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 py-1">
@@ -2174,7 +2217,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       const isDragging = studioLoraDrag.draggingIndex === idx;
                       const dropPos = studioLoraDrag.getDropIndicatorPosition(idx);
                       const loraMeta = getLoraMetadata(lora, loraMetaMap);
-                      const displayName = loraMeta?.displayName || lora.name;
+                      const displayName = resolveLoraDisplayName(lora, loraMetaMap, assetNameMap);
                       const triggers = loraMeta?.triggerWords || [];
                       const isEditingMeta = editingLoraMetaId === lora.id;
                       const effectiveWeight =
@@ -2250,6 +2293,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                 >
                                   {displayName}
                                 </span>
+                                {lora.filePath &&
+                                  normalizeModelMatchKey(displayName) !== normalizeModelMatchKey(lora.filePath) && (
+                                    <span className="block text-[9.5px] font-mono text-slate-400 truncate">
+                                      {lora.filePath.split(/[\\/]/).pop()}
+                                    </span>
+                                  )}
                                 <span
                                   className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-semibold ${
                                     loraMeta?.baseModel

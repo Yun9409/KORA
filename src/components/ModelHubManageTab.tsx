@@ -57,6 +57,7 @@ import {
   isExcludedImageModelPath,
   loadLoraMetadataMap,
   loadVaultAssetDisplayNames,
+  resolveSdModelDisplayName,
   normalizeModelMatchKey,
   pickSdFilesWithVaultFallback,
   pickSdFileWithVaultFallback,
@@ -365,7 +366,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
       out.push({
         key: `sd:${sm.id}`,
         category: 'image',
-        displayName: sm.name,
+        displayName: resolveSdModelDisplayName(sm, assetNameMap),
         fileName,
         filePath: primaryPath,
         sizeBytes: diskBytes,
@@ -1067,15 +1068,28 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
           name: trimmedName,
         });
       }
+      if (renameTarget.filePath?.trim()) {
+        setVaultAssetDisplayName(renameTarget.filePath, trimmedName);
+        setAssetNameMap(loadVaultAssetDisplayNames());
+      }
     } else if (renameTarget.sdModel) {
       const curStudio = resolveSdStudioSettings(settingsRef.current.sdStudio);
-      const nextModels = curStudio.models.map((m) =>
-        m.id === renameTarget.sdModel!.id ? { ...m, name: trimmedName } : m
-      );
+      const renamedPath = (renameTarget.filePath || '').trim().toLowerCase();
+      const nextModels = curStudio.models.map((m) => {
+        const mPath = (m.diffusionModelPath || m.checkpointPath || '').trim().toLowerCase();
+        return m.id === renameTarget.sdModel!.id || (renamedPath && m.kind !== 'api' && mPath === renamedPath)
+          ? { ...m, name: trimmedName }
+          : m;
+      });
       onUpdateSettings({
+        ...(curStudio.selectedModelId === renameTarget.sdModel.id ? { sdModelName: trimmedName } : {}),
         sdStudio: { ...curStudio, models: nextModels },
       });
       syncSdModelsRegistry(nextModels, settingsRef.current.activeLoras || []);
+      if (renameTarget.sdModel.kind !== 'api' && renameTarget.filePath?.trim()) {
+        setVaultAssetDisplayName(renameTarget.filePath, trimmedName);
+        setAssetNameMap(loadVaultAssetDisplayNames());
+      }
     } else if (renameTarget.category === 'lora') {
       const cleanBase = renameBaseModelInput.trim();
       const targetPath = (renameTarget.filePath || '').trim();
@@ -1142,6 +1156,10 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
       });
       syncSdModelsRegistry(nextModels, nextActive);
       setLoraMetaMap(loadLoraMetadataMap());
+      if (targetPath) {
+        setVaultAssetDisplayName(targetPath, trimmedName);
+        setAssetNameMap(loadVaultAssetDisplayNames());
+      }
     } else if (renameTarget.category === 'vae' || renameTarget.category === 'encoder') {
       setVaultAssetDisplayName(renameTarget.filePath, trimmedName);
       setAssetNameMap(loadVaultAssetDisplayNames());
