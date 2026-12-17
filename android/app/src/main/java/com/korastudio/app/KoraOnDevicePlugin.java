@@ -122,7 +122,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -135,7 +138,7 @@ import org.json.JSONObject;
     }
 )
 public class KoraOnDevicePlugin extends Plugin {
-    private static final ExecutorService IO_EXECUTOR = Executors.newCachedThreadPool();
+    private static final ExecutorService IO_EXECUTOR = newBoundedDaemonPool("kora-io-pool-", 24, 256);
     private static final ExecutorService FILE_SAVE_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Pattern UNIX_PROC_PID_PATTERN = Pattern.compile("\\bpid=(\\d+)");
     private static volatile WeakReference<KoraOnDevicePlugin> sActivePlugin = null;
@@ -187,10 +190,47 @@ public class KoraOnDevicePlugin extends Plugin {
         IO_EXECUTOR.execute(this::ensureManagedGameDirsHiddenFromMediaStore);
     }
 
+    private static ExecutorService newBoundedDaemonPool(final String namePrefix, int threads, int queueCapacity) {
+        final AtomicInteger seq = new AtomicInteger(1);
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+            threads,
+            threads,
+            60L,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>(queueCapacity),
+            r -> {
+                Thread t = new Thread(r, namePrefix + seq.getAndIncrement());
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy()
+        );
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
     public static void onSystemTrimMemory(int level) {
         WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
         KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
         if (plugin == null) return;
+        // Foreground severe pressure: unload ONLY an idle sd-server (never an active generation / chat engine).
+        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            if (plugin.sdProcess != null && plugin.sdProcess.isAlive()) {
+                IO_EXECUTOR.execute(() -> {
+                    synchronized (plugin.engineSwitchLock) {
+                        final boolean stillBusy = plugin.sdProcess != null
+                            && plugin.sdProcess.isAlive()
+                            && !"idle".equals(plugin.sdCurrentStage)
+                            && !"ready".equals(plugin.sdCurrentStage)
+                            && !"error".equals(plugin.sdCurrentStage);
+                        if (!stillBusy && plugin.stopSdInternal()) {
+                            System.gc();
+                        }
+                    }
+                });
+            }
+            return;
+        }
         // When Android signals background moderate/complete memory pressure, proactively unload
         // idle local LLM engines, but never kill an actively generating sd-server and only
         // evict idle sd-server on TRIM_MEMORY_COMPLETE.
@@ -15789,8 +15829,8 @@ public class KoraOnDevicePlugin extends Plugin {
         String destPrefix = canonicalDest.getPath() + File.separator;
         byte[] buf = new byte[65536];
         final int MAX_GAME_ZIP_ENTRIES = 100_000;
-        final long MAX_GAME_ZIP_BYTES = 16L * 1024L * 1024L * 1024L;
         int extractedEntries = 0;
+        final long maxExtractedBytes = MAX_RPG_GAME_EXTRACTED_BYTES;
         long totalExtractedBytes = 0L;
         try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile), 65536))) {
             ZipEntry entry;
@@ -15819,7 +15859,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         int len;
                         while ((len = zis.read(buf)) > 0) {
                             totalExtractedBytes += len;
-                            if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                            if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
                                 throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
                             }
                             fos.write(buf, 0, len);
@@ -16667,7 +16707,8 @@ public class KoraOnDevicePlugin extends Plugin {
         return new Charset[] { StandardCharsets.UTF_8 };
     }
 
-    private static final long MAX_RPG_GAME_ARCHIVE_BYTES = 5L * 1024L * 1024L * 1024L; // 5 GB
+    private static final long MAX_RPG_GAME_ARCHIVE_BYTES = 5L * 1024L * 1024L * 1024L; // 5 GB (games only)
+    private static final long MAX_RPG_GAME_EXTRACTED_BYTES = 16L * 1024L * 1024L * 1024L; // 16 GB (games only)
 
     private static int readUint16Le(byte[] b, int off) {
         return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
@@ -16842,9 +16883,12 @@ public class KoraOnDevicePlugin extends Plugin {
             StatFs stat = new StatFs(probe.getAbsolutePath());
             long availBytes = stat.getAvailableBytes();
             long marginBytes = 128L * 1024L * 1024L;
-            if (availBytes > 0L && availBytes < requiredBytes + marginBytes) {
+            long requiredWithMargin = requiredBytes > (Long.MAX_VALUE - marginBytes)
+                ? Long.MAX_VALUE
+                : (requiredBytes + marginBytes);
+            if (availBytes > 0L && availBytes < requiredWithMargin) {
                 double availGb = availBytes / (1024.0 * 1024.0 * 1024.0);
-                double needGb = (requiredBytes + marginBytes) / (1024.0 * 1024.0 * 1024.0);
+                double needGb = requiredWithMargin / (1024.0 * 1024.0 * 1024.0);
                 throw new IOException(String.format(
                     Locale.US,
                     "기기 저장 공간이 부족합니다 (여유 %.2f GB / 압축 해제 필요 약 %.2f GB). 여유 공간을 확보하거나 압축을 풀어 [폴더 추가]로 바로 실행해 주세요.",
@@ -16863,13 +16907,27 @@ public class KoraOnDevicePlugin extends Plugin {
      * Pure 64-bit FileChannel ZIP / ZIP64 random-access extractor (supports up to 5 GB directly from File or SAF FD).
      */
     private void extractZipUsingChannel64(java.nio.channels.FileChannel ch, File destDir, Charset[] charsets) throws IOException {
+        extractZipUsingChannel64(ch, destDir, charsets, MAX_RPG_GAME_ARCHIVE_BYTES, MAX_RPG_GAME_EXTRACTED_BYTES, "게임");
+    }
+
+    /** maxArchiveBytes / maxExtractedBytes <= 0 means unlimited (media vault). */
+    private void extractZipUsingChannel64(
+        java.nio.channels.FileChannel ch,
+        File destDir,
+        Charset[] charsets,
+        long maxArchiveBytes,
+        long maxExtractedBytes,
+        String archiveLabel
+    ) throws IOException {
         long fileSize = ch.size();
         if (fileSize < 22L) {
             throw new IOException("유효한 ZIP 파일이 아닙니다 (크기 부족).");
         }
-        if (fileSize > MAX_RPG_GAME_ARCHIVE_BYTES) {
+        if (maxArchiveBytes > 0L && fileSize > maxArchiveBytes) {
             double sizeGb = fileSize / (1024.0 * 1024.0 * 1024.0);
-            throw new IOException(String.format(Locale.US, "게임 압축 파일 용량(%.2f GB)이 최대 허용 용량(5 GB)을 초과합니다. 압축을 풀어 [폴더 추가]로 등록해 주세요.", sizeGb));
+            double limitGb = maxArchiveBytes / (1024.0 * 1024.0 * 1024.0);
+            String label = (archiveLabel != null && !archiveLabel.isEmpty()) ? archiveLabel : "압축";
+            throw new IOException(String.format(Locale.US, "%s 압축 파일 용량(%.2f GB)이 최대 허용 용량(%.0f GB)을 초과합니다. 압축을 풀어 [폴더 추가]로 등록해 주세요.", label, sizeGb, limitGb));
         }
 
         byte[] headSig = new byte[8];
@@ -17068,7 +17126,6 @@ public class KoraOnDevicePlugin extends Plugin {
         final byte[] dummyZero = new byte[] { 0 };
 
         final int MAX_GAME_ZIP_ENTRIES = 100_000;
-        final long MAX_GAME_ZIP_BYTES = 16L * 1024L * 1024L * 1024L;
         int extractedEntries = 0;
         long totalExtractedBytes = 0L;
 
@@ -17120,7 +17177,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         int got = readChannelAt(ch, readPos, inBuf, 0, chunk);
                         if (got <= 0) break;
                         totalExtractedBytes += got;
-                        if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                        if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
                             throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
                         }
                         fos.write(inBuf, 0, got);
@@ -17165,7 +17222,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (produced > 0) {
                             zeroSpin = 0;
                             totalExtractedBytes += produced;
-                            if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                            if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
                                 throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
                             }
                             fos.write(outBuf, 0, produced);
@@ -17235,6 +17292,10 @@ public class KoraOnDevicePlugin extends Plugin {
      * and immune to ZipFile's strict "invalid CEN header (bad entry name)" errors.
      */
     private void extractZipStreaming64(InputStream rawIn, File destDir, Charset[] charsets) throws IOException {
+        extractZipStreaming64(rawIn, destDir, charsets, MAX_RPG_GAME_EXTRACTED_BYTES);
+    }
+
+    private void extractZipStreaming64(InputStream rawIn, File destDir, Charset[] charsets, long maxExtractedBytes) throws IOException {
         deleteDirContents(destDir);
         destDir.mkdirs();
         ensureNoMediaFile(destDir, false);
@@ -17249,7 +17310,6 @@ public class KoraOnDevicePlugin extends Plugin {
         byte[] sigBuf = new byte[4];
         byte[] lfhRest = new byte[26];
         final int MAX_GAME_ZIP_ENTRIES = 100_000;
-        final long MAX_GAME_ZIP_BYTES = 16L * 1024L * 1024L * 1024L;
         int scannedEntries = 0;
         int extractedCount = 0;
         long totalExtractedBytes = 0L;
@@ -17344,7 +17404,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             int got = pbin.read(inBuf, 0, chunk);
                             if (got <= 0) break;
                             totalExtractedBytes += got;
-                            if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                            if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
                                 throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
                             }
                             fos.write(inBuf, 0, got);
@@ -17389,7 +17449,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (produced > 0) {
                             zeroSpin = 0;
                             totalExtractedBytes += produced;
-                            if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                            if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
                                 throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
                             }
                             if (fos != null) fos.write(outBuf, 0, produced);
@@ -17434,6 +17494,10 @@ public class KoraOnDevicePlugin extends Plugin {
      * Tries all candidate charsets on CEN bad entry name / charset errors so Korean CP949 / Shift-JIS / GBK archives work cleanly.
      */
     private void extractZipUsingZipFile(File zipFile, File destDir, Charset[] charsets) throws IOException {
+        extractZipUsingZipFile(zipFile, destDir, charsets, MAX_RPG_GAME_EXTRACTED_BYTES);
+    }
+
+    private void extractZipUsingZipFile(File zipFile, File destDir, Charset[] charsets, long maxExtractedBytes) throws IOException {
         IOException lastIo = null;
         for (Charset cs : charsets) {
             ZipFile zf = null;
@@ -17462,8 +17526,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 String destPrefix = canonicalDest.getPath() + File.separator;
                 byte[] buf = new byte[131072];
                 final int MAX_GAME_ZIP_ENTRIES = 100_000;
-                final long MAX_GAME_ZIP_BYTES = 16L * 1024L * 1024L * 1024L;
-                int extractedEntries = 0;
+                        int extractedEntries = 0;
                 long totalExtractedBytes = 0L;
                 Enumeration<? extends ZipEntry> entries = zf.entries();
                 while (entries.hasMoreElements()) {
@@ -17488,7 +17551,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             int len;
                             while ((len = eis.read(buf)) > 0) {
                                 totalExtractedBytes += len;
-                                if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                                if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
                                     throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
                                 }
                                 fos.write(buf, 0, len);
@@ -17519,7 +17582,7 @@ public class KoraOnDevicePlugin extends Plugin {
         if (lastIo != null) throw lastIo;
     }
 
-    private static final long MAX_MEDIA_VAULT_ARCHIVE_BYTES = 32L * 1024L * 1024L * 1024L; // 32 GB
+    private static final long MAX_MEDIA_VAULT_ARCHIVE_BYTES = 0L; // 0 = unlimited single media ZIP (real free-space checked instead)
 
     private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir, String preferredCharset) throws IOException {
         unzipArchiveStreamWithLimit(ctx, uri, destDir, preferredCharset, MAX_RPG_GAME_ARCHIVE_BYTES, "게임");
@@ -17534,6 +17597,7 @@ public class KoraOnDevicePlugin extends Plugin {
         String archiveLabel
     ) throws IOException {
         Charset[] charsets = buildZipCandidateCharsets(preferredCharset);
+        final long maxExtractedBytes = maxArchiveBytes > 0L ? MAX_RPG_GAME_EXTRACTED_BYTES : 0L;
 
         // 0. Check archive size against ceiling & detect unsupported .7z/.rar early
         File directFile = null;
@@ -17548,7 +17612,7 @@ public class KoraOnDevicePlugin extends Plugin {
         } catch (Throwable ignored) {}
 
         long archiveBytes = directFile != null ? directFile.length() : queryDisplaySize(ctx, uri);
-        if (archiveBytes > maxArchiveBytes) {
+        if (maxArchiveBytes > 0L && archiveBytes > maxArchiveBytes) {
             double sizeGb = archiveBytes / (1024.0 * 1024.0 * 1024.0);
             double limitGb = maxArchiveBytes / (1024.0 * 1024.0 * 1024.0);
             throw new IOException(String.format(Locale.US, "%s 압축 파일 용량(%.2f GB)이 최대 허용 용량(%.0f GB)을 초과합니다.", archiveLabel, sizeGb, limitGb));
@@ -17572,14 +17636,14 @@ public class KoraOnDevicePlugin extends Plugin {
         // (immune to Android 14+ ZipPathValidator, strict CEN bad entry name crashes, and 2 GB/ZIP64 quirks).
         if (directFile != null) {
             try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(directFile, "r")) {
-                extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
+                extractZipUsingChannel64(raf.getChannel(), destDir, charsets, maxArchiveBytes, maxExtractedBytes, archiveLabel);
                 return;
             } catch (IOException e) {
                 if (isFatalArchiveExtractionError(e)) throw e;
                 channel64Err = e;
             }
             try {
-                extractZipUsingZipFile(directFile, destDir, charsets);
+                extractZipUsingZipFile(directFile, destDir, charsets, maxExtractedBytes);
                 return;
             } catch (IOException e) {
                 if (isFatalArchiveExtractionError(e)) throw e;
@@ -17590,7 +17654,7 @@ public class KoraOnDevicePlugin extends Plugin {
             try (ParcelFileDescriptor pfd = ctx.getContentResolver().openFileDescriptor(uri, "r")) {
                 if (pfd != null) {
                     try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor())) {
-                        extractZipUsingChannel64(fis.getChannel(), destDir, charsets);
+                        extractZipUsingChannel64(fis.getChannel(), destDir, charsets, maxArchiveBytes, maxExtractedBytes, archiveLabel);
                         return;
                     }
                 }
@@ -17606,7 +17670,13 @@ public class KoraOnDevicePlugin extends Plugin {
             try {
                 File cacheRoot = ctx.getExternalCacheDir() != null ? ctx.getExternalCacheDir() : ctx.getCacheDir();
                 if (archiveBytes > 0L) {
-                    checkDiskSpaceForExtraction(cacheRoot, archiveBytes);
+                    try {
+                        checkDiskSpaceForExtraction(cacheRoot, archiveBytes);
+                    } catch (IOException spaceErr) {
+                        if (maxArchiveBytes > 0L) throw spaceErr;
+                        // Unlimited (media) import: cache cannot hold a temp copy -> stream directly (zero temp copy).
+                        throw new IOException("임시 복사 공간 부족: 스트리밍 해제로 전환");
+                    }
                 }
                 tempZip = new File(cacheRoot, "kora_zip_import_" + System.currentTimeMillis() + ".zip");
                 try (InputStream rawIn = ctx.getContentResolver().openInputStream(uri)) {
@@ -17619,7 +17689,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         int n;
                         while ((n = rawIn.read(copyBuf)) > 0) {
                             copied += n;
-                            if (copied > maxArchiveBytes) {
+                            if (maxArchiveBytes > 0L && copied > maxArchiveBytes) {
                                 double limitGb = maxArchiveBytes / (1024.0 * 1024.0 * 1024.0);
                                 throw new IOException(String.format(Locale.US, "%s 압축 파일 용량이 최대 허용 용량(%.0f GB)을 초과합니다.", archiveLabel, limitGb));
                             }
@@ -17628,14 +17698,14 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
                 try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(tempZip, "r")) {
-                    extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
+                    extractZipUsingChannel64(raf.getChannel(), destDir, charsets, maxArchiveBytes, maxExtractedBytes, archiveLabel);
                     return;
                 } catch (IOException e) {
                     if (isFatalArchiveExtractionError(e)) throw e;
                     channel64Err = e;
                 }
                 try {
-                    extractZipUsingZipFile(tempZip, destDir, charsets);
+                    extractZipUsingZipFile(tempZip, destDir, charsets, maxExtractedBytes);
                     return;
                 } catch (IOException e) {
                     if (isFatalArchiveExtractionError(e)) throw e;
@@ -17653,11 +17723,15 @@ public class KoraOnDevicePlugin extends Plugin {
 
         // 2. Pure 64-bit streaming fallback (replaces Android ZipInputStream; handles ZIP64 Data Descriptors & broken CEN/LFH sizes)
         IOException streamErr = null;
+        if (maxArchiveBytes <= 0L && archiveBytes > 0L) {
+            // Unlimited import: fail fast on real free space instead of a fixed cap.
+            checkDiskSpaceForExtraction(destDir, archiveBytes);
+        }
         try (InputStream rawIn = directFile != null ? new FileInputStream(directFile) : ctx.getContentResolver().openInputStream(uri)) {
             if (rawIn == null) {
                 throw new IOException("ZIP 파일 스트림을 열 수 없습니다.");
             }
-            extractZipStreaming64(rawIn, destDir, charsets);
+            extractZipStreaming64(rawIn, destDir, charsets, maxExtractedBytes);
             return;
         } catch (IOException e) {
             streamErr = e;

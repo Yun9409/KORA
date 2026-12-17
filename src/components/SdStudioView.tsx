@@ -55,7 +55,8 @@ import {
   setSdStudioTransientImages,
   startSdStudioGeneration,
   testImageBackendConnection,
-  useSdStudioGeneration,
+  useSdStudioLifecycle,
+  useSdStudioProgress,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
 import {
@@ -300,6 +301,70 @@ function formatSdLogSnapshotText(
     lines.push('--- logs ---', snap.fullLogs || snap.recentLogs || snap.logTail || '');
   }
   return lines.join('\n');
+}
+
+const SdProgressScope: React.FC<{
+  children: (progress: ImageGenerationProgress | null) => React.ReactNode;
+}> = ({ children }) => {
+  const progress = useSdStudioProgress();
+  return <>{children(progress)}</>;
+};
+
+const SdDockStepLabel: React.FC<{ safeSteps: number }> = React.memo(({ safeSteps }) => {
+  const progress = useSdStudioProgress();
+  const currentStep = progress?.step ?? 0;
+  const totalSteps = progress?.totalSteps ?? Math.max(1, safeSteps);
+  return <>중단 ({currentStep}/{totalSteps})</>;
+});
+
+function deriveSdProgressView(
+  genProgress: ImageGenerationProgress | null,
+  generating: boolean,
+  safeSteps: number,
+  showDiffusionProcess: boolean,
+  nativeActiveBackend?: string
+) {
+  const currentStep = genProgress?.step ?? 0;
+  const totalSteps = genProgress?.totalSteps ?? Math.max(1, safeSteps);
+  const rawProgressPercent =
+    typeof genProgress?.percent === 'number'
+      ? genProgress.percent
+      : totalSteps > 0 && currentStep > 0
+        ? Math.min(85, 25 + Math.round((currentStep / totalSteps) * 60))
+        : 3;
+  const progressPercent = generating ? Math.min(99, Math.max(2, rawProgressPercent)) : rawProgressPercent;
+  const progressPhaseText = (genProgress?.phase || '').trim();
+  const isTePhase =
+    /TE 인코딩|텍스트 인코더|프롬프트 인코딩|참조 이미지 조건|conditioning/i.test(progressPhaseText);
+  const isVaePhase =
+    !isTePhase && /vae|타일|PNG 인코딩|이미지 복원|업스케일/i.test(progressPhaseText);
+  const isDitPhase =
+    !isTePhase &&
+    !isVaePhase &&
+    (/샘플링|sampling/i.test(progressPhaseText) || currentStep > 0);
+  const stageStepBadge = isVaePhase
+    ? 'VAE 디코딩'
+    : isDitPhase
+      ? `DiT ${currentStep}/${totalSteps}`
+      : isTePhase
+        ? 'TE 인코딩'
+        : '엔진 준비';
+  const livePreviewUrl =
+    generating && showDiffusionProcess ? genProgress?.previewDataUrl : undefined;
+  const fullBackendLabel = (genProgress?.accelerator || nativeActiveBackend || '').trim();
+  const compactBackendBadge = summarizeSdBackendBadge(fullBackendLabel);
+  return {
+    currentStep,
+    totalSteps,
+    progressPercent,
+    isTePhase,
+    isVaePhase,
+    isDitPhase,
+    stageStepBadge,
+    livePreviewUrl,
+    fullBackendLabel,
+    compactBackendBadge,
+  };
 }
 
 const SdLogPanel: React.FC<{ progress: ImageGenerationProgress | null; generating: boolean }> = React.memo(
@@ -656,13 +721,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   >(null);
 
   // Global background-persistent generation & transient runtime image state
-  const sdGenState = useSdStudioGeneration();
+  const sdGenState = useSdStudioLifecycle();
   const {
     generating,
     startedAt,
     finishedAt,
     totalElapsedSec,
-    progress: genProgress,
     error: genError,
     resultImageUrl,
     resultSeed,
@@ -1109,36 +1173,6 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     !advQuery || keywords.toLowerCase().includes(advQuery);
 
   const activeLoraCount = (settings.activeLoras || []).filter((l) => l.enabled !== false).length;
-  const currentStep = genProgress?.step ?? 0;
-  const totalSteps = genProgress?.totalSteps ?? Math.max(1, safeSteps);
-  const rawProgressPercent =
-    typeof genProgress?.percent === 'number'
-      ? genProgress.percent
-      : totalSteps > 0 && currentStep > 0
-        ? Math.min(85, 25 + Math.round((currentStep / totalSteps) * 60))
-        : 3;
-  const progressPercent = generating ? Math.min(99, Math.max(2, rawProgressPercent)) : rawProgressPercent;
-  const progressPhaseText = (genProgress?.phase || '').trim();
-  const isTePhase =
-    /TE 인코딩|텍스트 인코더|프롬프트 인코딩|참조 이미지 조건|conditioning/i.test(progressPhaseText);
-  const isVaePhase =
-    !isTePhase && /vae|타일|PNG 인코딩|이미지 복원|업스케일/i.test(progressPhaseText);
-  const isDitPhase =
-    !isTePhase &&
-    !isVaePhase &&
-    (/샘플링|sampling/i.test(progressPhaseText) || currentStep > 0);
-  const stageStepBadge = isVaePhase
-    ? 'VAE 디코딩'
-    : isDitPhase
-      ? `DiT ${currentStep}/${totalSteps}`
-      : isTePhase
-        ? 'TE 인코딩'
-        : '엔진 준비';
-  const livePreviewUrl =
-    generating && studio.showDiffusionProcess ? genProgress?.previewDataUrl : undefined;
-  const fullBackendLabel = (genProgress?.accelerator || nativeSdState?.activeBackend || '').trim();
-  const compactBackendBadge = summarizeSdBackendBadge(fullBackendLabel);
-  const previewInteractive = !livePreviewUrl && !generating;
 
   const inputCls =
     'kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none';
@@ -1148,6 +1182,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       {/* Compact Studio Status & Quick Actions Bar (global header in App.tsx handles ← Lana) */}
       <div className="shrink-0 px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2 border-b border-[var(--kora-border)] bg-[var(--kora-header)]">
         <div className="min-w-0 flex items-center gap-2">
+          <SdProgressScope>
+            {(genProgress) => {
+              const { fullBackendLabel, compactBackendBadge } = deriveSdProgressView(
+                genProgress,
+                generating,
+                safeSteps,
+                studio.showDiffusionProcess,
+                nativeSdState?.activeBackend
+              );
+              return (
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold max-w-[240px] sm:max-w-sm truncate ${
               selectedModel?.kind === 'api' && selectedModel.apiEndpoint
@@ -1185,6 +1229,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       : '로컬 대기'}
             </span>
           </span>
+              );
+            }}
+          </SdProgressScope>
         </div>
 
         {!generating && (
@@ -1386,6 +1433,27 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               </div>
             )}
 
+            <SdProgressScope>
+              {(genProgress) => {
+                const {
+                  currentStep,
+                  totalSteps,
+                  progressPercent,
+                  isVaePhase,
+                  isDitPhase,
+                  stageStepBadge,
+                  livePreviewUrl,
+                  fullBackendLabel,
+                } = deriveSdProgressView(
+                  genProgress,
+                  generating,
+                  safeSteps,
+                  studio.showDiffusionProcess,
+                  nativeSdState?.activeBackend
+                );
+                const previewInteractive = !livePreviewUrl && !generating;
+                return (
+                  <>
             {(genProgress?.fallbackReason || nativeSdState?.fallbackReason) && (
               <div className="rounded-xl bg-amber-500/12 px-3 py-1.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 break-all">
                 백엔드 폴백: {genProgress?.fallbackReason || nativeSdState?.fallbackReason}
@@ -1650,6 +1718,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 )}
               </div>
             )}
+                  </>
+                );
+              }}
+            </SdProgressScope>
 
             {genError && (
               <div className="rounded-2xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300 space-y-1">
@@ -4148,7 +4220,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
             {generating ? (
               <>
                 <Square className="w-3.5 h-3.5 fill-current" />
-                중단 ({currentStep}/{totalSteps})
+                <SdDockStepLabel safeSteps={safeSteps} />
               </>
             ) : (
               <>

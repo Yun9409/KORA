@@ -4,6 +4,8 @@ import type { EngineSettings, GeneratedImageItem, ImageBackendMode } from '../ty
 import {
   isVideoGalleryItem,
   loadGalleryImagesFromIdb,
+  resolveFullGalleryItem,
+  resolveGalleryPosterUrl,
   syncUnifiedGalleryFromNative,
 } from '../utils/imageGalleryIdb';
 import { useOverlayBackHandler } from '../utils/backNavigation';
@@ -234,7 +236,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
                 {filtered.slice(0, visibleLimit).map((item) => {
                   const isSelected = Boolean(currentImageUrl && currentImageUrl === item.dataUrl);
                   const backendLabel = BACKEND_LABELS[item.backend] || item.backend;
-                  const isBroken = brokenIds.has(item.id) || !item.dataUrl;
+                  const isBroken = brokenIds.has(item.id) || !(item.dataUrl || item.thumbnailDataUrl);
                   return (
                     <button
                       key={item.id}
@@ -242,7 +244,9 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
                       disabled={isBroken}
                       onClick={() => {
                         if (isBroken) return;
-                        onSelect(item);
+                        void resolveFullGalleryItem(item).then((full) => {
+                          onSelect(full);
+                        });
                         onClose();
                       }}
                       className={`group relative block w-full break-inside-avoid mb-2.5 rounded-2xl overflow-hidden text-left transition-all border ${
@@ -261,7 +265,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
                         </div>
                       ) : (
                         <img
-                          src={item.dataUrl}
+                          src={resolveGalleryPosterUrl(item) || item.dataUrl}
                           alt={item.prompt || '갤러리 이미지'}
                           loading="lazy"
                           onError={() =>

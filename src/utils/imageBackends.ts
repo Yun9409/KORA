@@ -6159,15 +6159,70 @@ if (typeof window !== 'undefined') {
   window.addEventListener('kora:memory-cleanup', trimSdGenPreview);
 }
 
-function emitSdGenSnapshot(patch: Partial<SdStudioGenerationSnapshot>): void {
-  sdGenSnapshot = { ...sdGenSnapshot, ...patch };
-  sdGenListeners.forEach((fn) => {
+export type SdStudioLifecycleSnapshot = Omit<SdStudioGenerationSnapshot, 'progress'>;
+
+function stripSdProgress(snap: SdStudioGenerationSnapshot): SdStudioLifecycleSnapshot {
+  const { progress: _progress, ...rest } = snap;
+  void _progress;
+  return rest;
+}
+
+let sdLifecycleSnapshot: SdStudioLifecycleSnapshot = stripSdProgress(sdGenSnapshot);
+const sdLifecycleListeners = new Set<() => void>();
+const sdProgressListeners = new Set<() => void>();
+
+function notifySdListeners(set: Set<() => void>): void {
+  set.forEach((fn) => {
     try {
       fn();
     } catch {
       // Ignore subscriber render errors
     }
   });
+}
+
+function emitSdGenSnapshot(patch: Partial<SdStudioGenerationSnapshot>): void {
+  const prev = sdGenSnapshot;
+  const hasLifecycleChange = (Object.keys(patch) as Array<keyof SdStudioGenerationSnapshot>).some(
+    (k) => k !== 'progress' && patch[k] !== prev[k]
+  );
+  sdGenSnapshot = { ...prev, ...patch };
+  if (hasLifecycleChange) {
+    sdLifecycleSnapshot = stripSdProgress(sdGenSnapshot);
+    notifySdListeners(sdLifecycleListeners);
+  }
+  if (sdGenSnapshot.progress !== prev.progress) {
+    notifySdListeners(sdProgressListeners);
+  }
+  notifySdListeners(sdGenListeners);
+}
+
+function subscribeSdLifecycle(listener: () => void): () => void {
+  sdLifecycleListeners.add(listener);
+  return () => sdLifecycleListeners.delete(listener);
+}
+
+function subscribeSdProgress(listener: () => void): () => void {
+  sdProgressListeners.add(listener);
+  return () => sdProgressListeners.delete(listener);
+}
+
+function getSdLifecycleSnapshot(): SdStudioLifecycleSnapshot {
+  return sdLifecycleSnapshot;
+}
+
+function getSdProgressSnapshot(): ImageGenerationProgress | null {
+  return sdGenSnapshot.progress;
+}
+
+/** Everything except `progress`: does NOT re-render on progress ticks. */
+export function useSdStudioLifecycle(): SdStudioLifecycleSnapshot {
+  return useSyncExternalStore(subscribeSdLifecycle, getSdLifecycleSnapshot, getSdLifecycleSnapshot);
+}
+
+/** Live progress only: use inside small leaf components. */
+export function useSdStudioProgress(): ImageGenerationProgress | null {
+  return useSyncExternalStore(subscribeSdProgress, getSdProgressSnapshot, getSdProgressSnapshot);
 }
 
 function subscribeSdGen(listener: () => void): () => void {

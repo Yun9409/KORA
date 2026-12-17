@@ -411,6 +411,10 @@ export interface GeneratedImageItem {
   sourceUrl?: string;
   contentHash?: string;
   fileSize?: number;
+  /** Cached fingerprint of the full dataUrl (set when the heavy Base64 is stripped from list records). */
+  dataUrlFingerprint?: string;
+  /** True when this list record omits the full Base64 dataUrl (load via loadFullGalleryImageById). */
+  hasFullDataUrl?: boolean;
   createdAt: string;
 }
 

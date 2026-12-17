@@ -42,7 +42,9 @@ import {
   deleteGalleryItemsCompletely,
   getGallerySourceCategory,
   isVideoGalleryItem,
+  loadFullGalleryImageById,
   loadGalleryImagesFromIdb,
+  resolveFullGalleryItem,
   probeImageDimensions,
   resolveGalleryPosterUrl,
   resolveGalleryVideoUrl,
@@ -1017,7 +1019,30 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     () => (selectedId ? filteredItems.findIndex((i) => i.id === selectedId) : -1),
     [filteredItems, selectedId],
   );
-  const selectedItem = selectedIndex >= 0 ? filteredItems[selectedIndex] : null;
+  const selectedMetaItem = selectedIndex >= 0 ? filteredItems[selectedIndex] : null;
+  // List records omit heavy Base64; load the single full-res record only for the open detail view.
+  const [selectedFull, setSelectedFull] = useState<GeneratedImageItem | null>(null);
+  useEffect(() => {
+    if (!selectedMetaItem || !selectedMetaItem.hasFullDataUrl || selectedMetaItem.dataUrl) {
+      setSelectedFull(null);
+      return undefined;
+    }
+    let cancelled = false;
+    void loadFullGalleryImageById(selectedMetaItem.id).then((full) => {
+      if (!cancelled) setSelectedFull(full);
+    });
+    return () => {
+      cancelled = true;
+      setSelectedFull(null);
+    };
+  }, [selectedMetaItem?.id, selectedMetaItem?.hasFullDataUrl, selectedMetaItem?.dataUrl]);
+  const selectedItem = useMemo(
+    () =>
+      selectedMetaItem && selectedFull && selectedFull.id === selectedMetaItem.id
+        ? { ...selectedMetaItem, dataUrl: selectedFull.dataUrl }
+        : selectedMetaItem,
+    [selectedMetaItem, selectedFull],
+  );
   const selectedRemixMeta = useMemo(
     () => resolveRemixMetadata(selectedItem),
     [selectedItem],
@@ -1039,7 +1064,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     const imported: GeneratedImageItem[] = [];
     const seenFingerprints = new Set<string>();
     for (const existing of items) {
-      const fp = computeDataUrlFingerprint(existing.dataUrl);
+      const fp = existing.dataUrlFingerprint || computeDataUrlFingerprint(existing.dataUrl);
       if (fp) seenFingerprints.add(fp);
     }
     for (const file of Array.from(fileList)) {
@@ -1207,22 +1232,31 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     setBatchBusy(true);
     try {
       if (isNative) {
-        const res = await KoraOnDevice.saveGalleryImagesToDevice({
-          items: targets.map((item) => ({
-            dataUrl: item.dataUrl,
-            fileName: getExportFileName(item),
-            ...(item.nativePath ? { nativePath: item.nativePath } : {}),
-            ...(item.mediaUri ? { mediaUri: item.mediaUri } : {}),
-            ...(item.mimeType ? { mimeType: item.mimeType } : {}),
-          })),
-        });
-        if (!res.savedCount || res.savedCount <= 0) {
+        let savedTotal = 0;
+        // One item per IPC call so only a single full-res Base64 is in memory at a time.
+        for (const meta of targets) {
+          const item = await resolveFullGalleryItem(meta);
+          const res = await KoraOnDevice.saveGalleryImagesToDevice({
+            items: [
+              {
+                dataUrl: item.dataUrl,
+                fileName: getExportFileName(item),
+                ...(item.nativePath ? { nativePath: item.nativePath } : {}),
+                ...(item.mediaUri ? { mediaUri: item.mediaUri } : {}),
+                ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+              },
+            ],
+          });
+          savedTotal += res.savedCount > 0 ? res.savedCount : 0;
+        }
+        if (savedTotal <= 0) {
           showToast('기기 갤러리(RonaAI)에 저장할 수 있는 미디어가 없습니다.');
           return;
         }
-        showToast(`${res.savedCount}개를 기기 갤러리(RonaAI)에 저장했습니다.`);
+        showToast(`${savedTotal}개를 기기 갤러리(RonaAI)에 저장했습니다.`);
       } else {
-        for (const item of targets) {
+        for (const meta of targets) {
+          const item = await resolveFullGalleryItem(meta);
           const a = document.createElement('a');
           a.href = isVideoGalleryItem(item) ? resolveGalleryVideoUrl(item) : item.dataUrl;
           a.download = getExportFileName(item);
@@ -1238,7 +1272,8 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     }
   };
 
-  const handleDownload = async (item: GeneratedImageItem) => {
+  const handleDownload = async (metaItem: GeneratedImageItem) => {
+    const item = await resolveFullGalleryItem(metaItem);
     if (isNative) {
       try {
         const res = await KoraOnDevice.saveGalleryImagesToDevice({
@@ -1277,23 +1312,25 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     }
   };
 
-  const handleApplyAvatar = (item: GeneratedImageItem) => {
+  const handleApplyAvatar = async (metaItem: GeneratedImageItem) => {
     const cid = targetCharId || characters[0]?.id;
     if (!cid) {
       showToast('적용할 캐릭터가 없습니다.');
       return;
     }
+    const item = await resolveFullGalleryItem(metaItem);
     onSetCharacterAvatar(cid, item.dataUrl);
     const charName = characters.find((c) => c.id === cid)?.name || '캐릭터';
     showToast(`'${charName}' 프로필 이미지로 적용했습니다.`);
   };
 
-  const handleApplyAsset = (item: GeneratedImageItem) => {
+  const handleApplyAsset = async (metaItem: GeneratedImageItem) => {
     const cid = targetCharId || characters[0]?.id;
     if (!cid) {
       showToast('적용할 캐릭터가 없습니다.');
       return;
     }
+    const item = await resolveFullGalleryItem(metaItem);
     const name = assetNameInput.trim() || `scene_${Date.now().toString().slice(-4)}`;
     onAddCharacterAsset(cid, name, item.dataUrl);
     setAssetNameInput('');
@@ -2398,8 +2435,9 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                   <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
                     <button
                       type="button"
-                      onClick={() => {
-                        onSetWallpaper(selectedItem.dataUrl);
+                      onClick={async () => {
+                        const full = await resolveFullGalleryItem(selectedItem);
+                        onSetWallpaper(full.dataUrl);
                         showToast('앱 배경화면으로 설정했습니다.');
                       }}
                       className="w-full h-9 rounded-xl kora-btn-glass text-slate-800 dark:text-slate-100 font-semibold flex items-center justify-center gap-1.5"
@@ -2460,7 +2498,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       type="button"
                       onClick={async () => {
                         try {
-                          const blob = await fetch(selectedItem.dataUrl).then((r) => r.blob());
+                          const blob = await fetch((await resolveFullGalleryItem(selectedItem)).dataUrl).then((r) => r.blob());
                           const file = new File(
                             [blob],
                             selectedItem.fileName || 'card.png',

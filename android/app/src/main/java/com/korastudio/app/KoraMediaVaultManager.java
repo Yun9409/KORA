@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
@@ -46,6 +47,10 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -100,7 +105,39 @@ public final class KoraMediaVaultManager {
     private static volatile int sRangeServerPort = 0;
     private static volatile String sRangeAuthToken = "";
     private static volatile Context sAppContext = null;
-    private static final ExecutorService HTTP_POOL = Executors.newCachedThreadPool();
+    private static final ExecutorService HTTP_POOL = newBoundedHttpPool();
+
+    private static ExecutorService newBoundedHttpPool() {
+        final AtomicInteger seq = new AtomicInteger(1);
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+            16, 16, 60L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>(64),
+            r -> {
+                Thread t = new Thread(r, "rona-media-http-" + seq.getAndIncrement());
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy()
+        );
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    private static Bitmap decodeSampledBitmap(File file, int targetMaxSide) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+        int sample = 1;
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            while ((bounds.outWidth / (sample * 2)) >= targetMaxSide || (bounds.outHeight / (sample * 2)) >= targetMaxSide) {
+                sample *= 2;
+            }
+        }
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        opts.inPreferredConfig = Bitmap.Config.RGB_565;
+        return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+    }
 
     private KoraMediaVaultManager() {}
 
@@ -1266,15 +1303,18 @@ public final class KoraMediaVaultManager {
                     && (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp"))
                     && c.length() <= 2L * 1024L * 1024L) {
                     try {
-                        Bitmap decoded = android.graphics.BitmapFactory.decodeFile(c.getAbsolutePath());
+                        Bitmap decoded = decodeSampledBitmap(c, 440);
                         if (decoded != null) {
-                            byte[] jpg = scaleAndCompressJpeg(decoded, 440);
-                            decoded.recycle();
-                            if (jpg != null) {
-                                try (FileOutputStream fos = new FileOutputStream(thumbFile)) {
-                                    fos.write(jpg);
+                            try {
+                                byte[] jpg = scaleAndCompressJpeg(decoded, 440);
+                                if (jpg != null) {
+                                    try (FileOutputStream fos = new FileOutputStream(thumbFile)) {
+                                        fos.write(jpg);
+                                    }
+                                    return "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP);
                                 }
-                                return "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP);
+                            } finally {
+                                decoded.recycle();
                             }
                         }
                     } catch (Throwable ignored) {}
@@ -1288,13 +1328,16 @@ public final class KoraMediaVaultManager {
             Bitmap frame = mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
             if (frame == null) frame = mmr.getFrameAtTime(-1L);
             if (frame != null) {
-                byte[] jpg = scaleAndCompressJpeg(frame, 440);
-                frame.recycle();
-                if (jpg != null) {
-                    try (FileOutputStream fos = new FileOutputStream(thumbFile)) {
-                        fos.write(jpg);
+                try {
+                    byte[] jpg = scaleAndCompressJpeg(frame, 440);
+                    if (jpg != null) {
+                        try (FileOutputStream fos = new FileOutputStream(thumbFile)) {
+                            fos.write(jpg);
+                        }
+                        return "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP);
                     }
-                    return "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP);
+                } finally {
+                    frame.recycle();
                 }
             }
         } catch (Throwable ignored) {

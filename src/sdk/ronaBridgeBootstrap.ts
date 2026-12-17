@@ -292,14 +292,20 @@ export function buildRonaBootstrapScript(options: {
       var ap = pendingAssets.get(d.requestId);
       if (!ap) return;
       pendingAssets.delete(d.requestId);
-      if (!d.ok || !d.base64) {
+      var hasBuf = d.buffer instanceof ArrayBuffer;
+      if (!d.ok || (!d.base64 && !hasBuf)) {
         ap.reject(new Error(d.error || 'Asset not found'));
         return;
       }
       try {
-        var bin = atob(d.base64);
-        var bytes = new Uint8Array(bin.length);
-        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        var bytes;
+        if (hasBuf) {
+          bytes = new Uint8Array(d.buffer);
+        } else {
+          var bin = atob(d.base64);
+          bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        }
         ap.resolve(new Response(bytes, { status: 200, headers: { 'Content-Type': d.mime || 'application/octet-stream' } }));
       } catch (e) {
         ap.reject(e);

@@ -51,7 +51,12 @@ export function resolveGalleryVideoUrl(item?: Partial<GeneratedImageItem> | null
 }
 
 const DB_NAME = 'kora_image_gallery_v1';
+const DB_VERSION = 2;
 const STORE_IMAGES = 'images';
+/** Lightweight metadata + thumbnail records (full-res Base64 stays only in STORE_IMAGES). */
+const STORE_META = 'image_meta';
+const INLINE_DATA_URL_MAX_CHARS = 48 * 1024;
+const META_THUMB_MAX_SIDE = 320;
 const TOMBSTONE_STORAGE_KEY = 'kora_gallery_deleted_v1';
 const TOMBSTONE_MAX_ENTRIES = 10000;
 const NATIVE_SYNC_BATCH_LIMIT = 28;
@@ -111,6 +116,12 @@ export function computeDataUrlFingerprint(dataUrl?: string): string {
   return `fp:${len}:${head}:${mid}:${tail}`;
 }
 
+function fingerprintOf(item?: { dataUrl?: string; dataUrlFingerprint?: string } | null): string {
+  if (!item) return '';
+  if (item.dataUrlFingerprint) return item.dataUrlFingerprint;
+  return computeDataUrlFingerprint(item.dataUrl);
+}
+
 function buildNameSizeKey(fileName?: string, fileSize?: number): string {
   const base = (fileName || '').trim().split(/[/\\]/).pop()?.toLowerCase() || '';
   if (!base || !fileSize || !Number.isFinite(fileSize) || fileSize <= 0) return '';
@@ -136,6 +147,7 @@ interface TombstoneMatchTarget {
   contentHash?: string;
   fileSize?: number;
   dataUrl?: string;
+  dataUrlFingerprint?: string;
 }
 
 interface GalleryTombstoneSets {
@@ -247,7 +259,7 @@ function clearGalleryTombstone(target: TombstoneMatchTarget): void {
   if (target.id && sets.ids.delete(target.id)) changed = true;
   const hash = (target.contentHash || '').trim().toLowerCase();
   if (hash && sets.contentHashes.delete(hash)) changed = true;
-  const fp = computeDataUrlFingerprint(target.dataUrl);
+  const fp = fingerprintOf(target);
   if (fp && sets.fingerprints.delete(fp)) changed = true;
   const normPath = normalizeNativePath(target.nativePath);
   if (normPath && sets.nativePaths.delete(normPath)) changed = true;
@@ -291,7 +303,7 @@ function recordDeletedGalleryTombstones(items: GeneratedImageItem[]): void {
     if (item.id) idSet.add(item.id);
     const hash = (item.contentHash || '').trim().toLowerCase();
     if (hash) hashSet.add(hash);
-    const fp = computeDataUrlFingerprint(item.dataUrl);
+    const fp = fingerprintOf(item);
     if (fp) fpSet.add(fp);
     const normPath = normalizeNativePath(item.nativePath);
     if (normPath) pathSet.add(normPath);
@@ -326,7 +338,7 @@ function isGalleryItemTombstoned(target: TombstoneMatchTarget): boolean {
   if (target.id && sets.ids.has(target.id)) return true;
   const hash = (target.contentHash || '').trim().toLowerCase();
   if (hash && sets.contentHashes.has(hash)) return true;
-  const fp = computeDataUrlFingerprint(target.dataUrl);
+  const fp = fingerprintOf(target);
   if (fp && sets.fingerprints.has(fp)) return true;
   const normPath = normalizeNativePath(target.nativePath);
   if (normPath && sets.nativePaths.has(normPath)) return true;
@@ -427,7 +439,7 @@ function isRenderableGalleryItem(item: unknown): item is GeneratedImageItem {
 
 function itemRichnessScore(item: GeneratedImageItem): number {
   let score = 0;
-  if (item.dataUrl) score += 4;
+  if (item.dataUrl || item.hasFullDataUrl) score += 4;
   if (item.contentHash) score += 2;
   if (item.nativePath) score += 2;
   if (item.fileSize && item.fileSize > 0) score += 1;
@@ -460,7 +472,7 @@ function deduplicateGalleryItems(items: GeneratedImageItem[]): {
   for (const item of ordered) {
     if (!isRenderableGalleryItem(item)) continue;
     const hash = (item.contentHash || '').trim().toLowerCase();
-    const fp = computeDataUrlFingerprint(item.dataUrl);
+    const fp = fingerprintOf(item);
     const normPath = normalizeNativePath(item.nativePath);
     const uri = (item.mediaUri || '').trim();
     const fn = extractCandidateFileName(item);
@@ -504,6 +516,7 @@ function toTombstoneTarget(item: GeneratedImageItem): TombstoneMatchTarget {
     contentHash: item.contentHash,
     fileSize: item.fileSize,
     dataUrl: item.dataUrl,
+    dataUrlFingerprint: item.dataUrlFingerprint,
   };
 }
 
@@ -573,7 +586,7 @@ export async function syncUnifiedGalleryFromNative(
         if (item.id) seenIds.add(item.id);
         const hash = (item.contentHash || '').trim().toLowerCase();
         if (hash) seenHashes.add(hash);
-        const fp = computeDataUrlFingerprint(item.dataUrl);
+        const fp = fingerprintOf(item);
         if (fp) seenFingerprints.add(fp);
         const normPath = normalizeNativePath(item.nativePath);
         if (normPath) seenNativePaths.add(normPath);
@@ -589,7 +602,7 @@ export async function syncUnifiedGalleryFromNative(
         if (candidate.id && seenIds.has(candidate.id)) return true;
         const hash = (candidate.contentHash || '').trim().toLowerCase();
         if (hash && seenHashes.has(hash)) return true;
-        const fp = computeDataUrlFingerprint(candidate.dataUrl);
+        const fp = fingerprintOf(candidate);
         if (fp && seenFingerprints.has(fp)) return true;
         const normPath = normalizeNativePath(candidate.nativePath);
         if (normPath && seenNativePaths.has(normPath)) return true;
@@ -693,10 +706,10 @@ export async function syncUnifiedGalleryFromNative(
             continue;
           }
           try {
-            await saveGalleryImageToIdb(item);
-            registerSeenKeys(item);
+            const metaItem = await saveGalleryImageToIdb(item);
+            registerSeenKeys(metaItem);
             if (img.queueKey) ackedQueueKeys.push(img.queueKey);
-            allNewItems.push(item);
+            allNewItems.push(metaItem);
           } catch {
             // Skip failed item without acking its queueKey so it isn't deleted prematurely
           }
@@ -845,9 +858,9 @@ export async function syncUnifiedGalleryFromNative(
               continue;
             }
             try {
-              await saveGalleryImageToIdb(item);
-              registerSeenKeys(item);
-              allNewItems.push(item);
+              const metaItem = await saveGalleryImageToIdb(item);
+              registerSeenKeys(metaItem);
+              allNewItems.push(metaItem);
               batchAdded += 1;
             } catch {
               // Skip failed item so remaining batch items still persist
@@ -907,17 +920,164 @@ export async function syncUnifiedGalleryFromNative(
 
 function openGalleryDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_IMAGES)) {
         const store = db.createObjectStore(STORE_IMAGES, { keyPath: 'id' });
         store.createIndex('createdAt', 'createdAt', { unique: false });
       }
+      if (!db.objectStoreNames.contains(STORE_META)) {
+        const metaStore = db.createObjectStore(STORE_META, { keyPath: 'id' });
+        metaStore.createIndex('createdAt', 'createdAt', { unique: false });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('IndexedDB gallery open failed'));
   });
+}
+
+function isLightweightMediaUrl(url?: string): boolean {
+  if (!url) return true;
+  if (url.length <= INLINE_DATA_URL_MAX_CHARS) return true;
+  return (
+    url.startsWith('http://localhost/') ||
+    url.startsWith('https://localhost/') ||
+    url.startsWith('capacitor://') ||
+    url.startsWith('file://')
+  );
+}
+
+async function buildCompactGalleryThumbnail(dataUrl: string): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length <= INLINE_DATA_URL_MAX_CHARS) return '';
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return '';
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || 0;
+        const h = img.naturalHeight || 0;
+        if (w <= 0 || h <= 0) {
+          resolve('');
+          return;
+        }
+        const scale = Math.min(1, META_THUMB_MAX_SIDE / Math.max(w, h));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve('');
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        let out = canvas.toDataURL('image/webp', 0.78);
+        if (!out.startsWith('data:image/webp')) out = canvas.toDataURL('image/jpeg', 0.78);
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve(out);
+      } catch {
+        resolve('');
+      } finally {
+        img.onload = null;
+        img.onerror = null;
+        img.src = '';
+      }
+    };
+    img.onerror = () => resolve('');
+    img.src = dataUrl;
+  });
+}
+
+/** Strip heavy Base64 from a stored record; keeps metadata, fingerprint and compact thumbnail. */
+async function toGalleryMetaRecord(item: GeneratedImageItem): Promise<GeneratedImageItem> {
+  const full = item.dataUrl || '';
+  if (isLightweightMediaUrl(full)) {
+    return { ...item, hasFullDataUrl: false };
+  }
+  let thumb = item.thumbnailDataUrl || '';
+  if (!thumb) thumb = await buildCompactGalleryThumbnail(full);
+  if (!thumb) {
+    // Cannot build a thumbnail (e.g. video data URL / decode failure): keep the original untouched.
+    return { ...item, hasFullDataUrl: false };
+  }
+  const size = item.fileSize && item.fileSize > 0 ? item.fileSize : estimateDataUrlByteSize(full);
+  return {
+    ...item,
+    dataUrl: '',
+    thumbnailDataUrl: thumb,
+    dataUrlFingerprint: item.dataUrlFingerprint || computeDataUrlFingerprint(full),
+    ...(size > 0 ? { fileSize: size } : {}),
+    hasFullDataUrl: true,
+  };
+}
+
+let metaMigrationPromise: Promise<void> | null = null;
+let metaMigrationDone = false;
+
+/** One-time, resumable migration images -> image_meta. Holds only one full record in RAM at a time. */
+async function ensureGalleryMetaMigrated(): Promise<void> {
+  if (metaMigrationDone || typeof indexedDB === 'undefined') return;
+  if (!metaMigrationPromise) {
+    metaMigrationPromise = (async () => {
+      let db: IDBDatabase | null = null;
+      try {
+        db = await openGalleryDb();
+        const idbReq = <T,>(req: IDBRequest<T>) =>
+          new Promise<T>((resolve, reject) => {
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+          });
+        const keysTx = db.transaction([STORE_IMAGES, STORE_META], 'readonly');
+        const imageKeys = (await idbReq(keysTx.objectStore(STORE_IMAGES).getAllKeys())) as IDBValidKey[];
+        const metaKeys = new Set<IDBValidKey>(
+          (await idbReq(keysTx.objectStore(STORE_META).getAllKeys())) as IDBValidKey[],
+        );
+        const missing = imageKeys.filter((k) => !metaKeys.has(k));
+        for (const key of missing) {
+          const rec = (await idbReq(
+            db.transaction(STORE_IMAGES, 'readonly').objectStore(STORE_IMAGES).get(key),
+          )) as GeneratedImageItem | undefined;
+          if (!rec || typeof rec.id !== 'string') continue;
+          const meta = await toGalleryMetaRecord(rec);
+          await idbReq(db.transaction(STORE_META, 'readwrite').objectStore(STORE_META).put(meta));
+        }
+        metaMigrationDone = true;
+      } catch {
+        // Retry on next call
+      } finally {
+        db?.close();
+        metaMigrationPromise = null;
+      }
+    })();
+  }
+  await metaMigrationPromise;
+}
+
+/** Load a single full-resolution record (original Base64 / URL) on demand. */
+export async function loadFullGalleryImageById(id: string): Promise<GeneratedImageItem | null> {
+  if (typeof indexedDB === 'undefined' || !id) return null;
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openGalleryDb();
+    const d = db;
+    return await new Promise<GeneratedImageItem | null>((resolve) => {
+      const req = d.transaction(STORE_IMAGES, 'readonly').objectStore(STORE_IMAGES).get(id);
+      req.onsuccess = () => resolve((req.result as GeneratedImageItem | undefined) || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+/** Returns the item with its full dataUrl restored when it was stripped to metadata. */
+export async function resolveFullGalleryItem(item: GeneratedImageItem): Promise<GeneratedImageItem> {
+  if (!item || item.dataUrl || !item.hasFullDataUrl) return item;
+  const full = await loadFullGalleryImageById(item.id);
+  return full && full.dataUrl ? full : item;
 }
 
 export async function deleteGalleryImagesFromIdbOnly(ids: string[]): Promise<void> {
@@ -926,10 +1086,14 @@ export async function deleteGalleryImagesFromIdbOnly(ids: string[]): Promise<voi
   try {
     db = await openGalleryDb();
     await new Promise<void>((resolve) => {
-      const tx = db!.transaction(STORE_IMAGES, 'readwrite');
+      const tx = db!.transaction([STORE_IMAGES, STORE_META], 'readwrite');
       const store = tx.objectStore(STORE_IMAGES);
+      const metaStore = tx.objectStore(STORE_META);
       for (const id of ids) {
-        if (id) store.delete(id);
+        if (id) {
+          store.delete(id);
+          metaStore.delete(id);
+        }
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -944,12 +1108,13 @@ export async function deleteGalleryImagesFromIdbOnly(ids: string[]): Promise<voi
 
 async function readAllRawGalleryImagesFromIdb(): Promise<GeneratedImageItem[]> {
   if (typeof indexedDB === 'undefined') return [];
+  await ensureGalleryMetaMigrated();
   let db: IDBDatabase | null = null;
   try {
     db = await openGalleryDb();
     return await new Promise<GeneratedImageItem[]>((resolve) => {
-      const tx = db!.transaction(STORE_IMAGES, 'readonly');
-      const req = tx.objectStore(STORE_IMAGES).getAll();
+      const tx = db!.transaction(STORE_META, 'readonly');
+      const req = tx.objectStore(STORE_META).getAll();
       req.onsuccess = () => {
         const rawList = Array.isArray(req.result)
           ? (req.result as GeneratedImageItem[])
@@ -1004,13 +1169,14 @@ export async function loadRecentGalleryImagesFromIdb(
   const safeLimit = Math.max(1, Math.floor(limit));
   const safeOffset = Math.max(0, Math.floor(offset));
   const needCount = safeOffset + safeLimit;
+  await ensureGalleryMetaMigrated();
   let db: IDBDatabase | null = null;
   try {
     db = await openGalleryDb();
     const result = await new Promise<GeneratedImageItem[] | null>((resolve) => {
       try {
-        const tx = db!.transaction(STORE_IMAGES, 'readonly');
-        const store = tx.objectStore(STORE_IMAGES);
+        const tx = db!.transaction(STORE_META, 'readonly');
+        const store = tx.objectStore(STORE_META);
         if (!store.indexNames.contains('createdAt')) {
           resolve(null);
           return;
@@ -1038,7 +1204,7 @@ export async function loadRecentGalleryImagesFromIdb(
             !isGalleryItemTombstoned(toTombstoneTarget(item))
           ) {
             const hash = (item.contentHash || '').trim().toLowerCase();
-            const fp = computeDataUrlFingerprint(item.dataUrl);
+            const fp = fingerprintOf(item);
             const normPath = normalizeNativePath(item.nativePath);
             const uri = (item.mediaUri || '').trim();
             const fn = extractCandidateFileName(item);
@@ -1143,31 +1309,38 @@ export function probeImageDimensions(
   });
 }
 
+/** Persists the full record + a lightweight meta record. Returns the lightweight meta record. */
 export async function saveGalleryImageToIdb(
   item: GeneratedImageItem,
   opts?: { force?: boolean },
-): Promise<void> {
-  if (typeof indexedDB === 'undefined') return;
-  if (!item || !item.id) return;
+): Promise<GeneratedImageItem> {
+  if (typeof indexedDB === 'undefined') return item;
+  if (!item || !item.id) return item;
   if (isExcludedGameGalleryItem(item)) {
-    return;
+    return item;
   }
   const target = toTombstoneTarget(item);
   if (opts?.force) {
     clearGalleryTombstone(target);
   } else if (isGalleryItemTombstoned(target)) {
-    return;
+    return item;
   }
   let db: IDBDatabase | null = null;
   try {
+    const meta = await toGalleryMetaRecord(item);
+    const fullRecord: GeneratedImageItem = meta.hasFullDataUrl
+      ? { ...item, thumbnailDataUrl: meta.thumbnailDataUrl, dataUrlFingerprint: meta.dataUrlFingerprint }
+      : item;
     db = await openGalleryDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db!.transaction(STORE_IMAGES, 'readwrite');
-      tx.objectStore(STORE_IMAGES).put(item);
+      const tx = db!.transaction([STORE_IMAGES, STORE_META], 'readwrite');
+      tx.objectStore(STORE_IMAGES).put(fullRecord);
+      tx.objectStore(STORE_META).put(meta);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('갤러리 저장 트랜잭션에 실패했습니다.'));
       tx.onabort = () => reject(tx.error || new Error('갤러리 저장 트랜잭션이 중단되었습니다.'));
     });
+    return meta;
   } finally {
     db?.close();
   }
@@ -1179,8 +1352,9 @@ export async function deleteGalleryImageFromIdb(id: string): Promise<void> {
   try {
     db = await openGalleryDb();
     await new Promise<void>((resolve) => {
-      const tx = db!.transaction(STORE_IMAGES, 'readwrite');
+      const tx = db!.transaction([STORE_IMAGES, STORE_META], 'readwrite');
       tx.objectStore(STORE_IMAGES).delete(id);
+      tx.objectStore(STORE_META).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();
@@ -1198,8 +1372,9 @@ export async function clearGalleryImagesInIdb(): Promise<void> {
   try {
     db = await openGalleryDb();
     await new Promise<void>((resolve) => {
-      const tx = db!.transaction(STORE_IMAGES, 'readwrite');
+      const tx = db!.transaction([STORE_IMAGES, STORE_META], 'readwrite');
       tx.objectStore(STORE_IMAGES).clear();
+      tx.objectStore(STORE_META).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();
@@ -1228,7 +1403,7 @@ export async function deleteGalleryItemsCompletely(
     targetById.set(item.id, item);
     const h = (item.contentHash || '').trim().toLowerCase();
     if (h) targetHashes.add(h);
-    const fp = computeDataUrlFingerprint(item.dataUrl);
+    const fp = fingerprintOf(item);
     if (fp) targetFps.add(fp);
     const np = normalizeNativePath(item.nativePath);
     if (np) targetPaths.add(np);
@@ -1245,7 +1420,7 @@ export async function deleteGalleryItemsCompletely(
     for (const stored of allStored) {
       if (!stored || !stored.id || targetById.has(stored.id)) continue;
       const h = (stored.contentHash || '').trim().toLowerCase();
-      const fp = computeDataUrlFingerprint(stored.dataUrl);
+      const fp = fingerprintOf(stored);
       const np = normalizeNativePath(stored.nativePath);
       const uri = (stored.mediaUri || '').trim();
       if (
@@ -1273,10 +1448,14 @@ export async function deleteGalleryItemsCompletely(
     try {
       db = await openGalleryDb();
       await new Promise<void>((resolve) => {
-        const tx = db!.transaction(STORE_IMAGES, 'readwrite');
+        const tx = db!.transaction([STORE_IMAGES, STORE_META], 'readwrite');
         const store = tx.objectStore(STORE_IMAGES);
+        const metaStore = tx.objectStore(STORE_META);
         for (const item of expandedTargets) {
-          if (item.id) store.delete(item.id);
+          if (item.id) {
+            store.delete(item.id);
+            metaStore.delete(item.id);
+          }
         }
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();

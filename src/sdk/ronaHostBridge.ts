@@ -427,12 +427,16 @@ export function createRonaHostBridge(
   let disposed = false;
   const activeControllers = new Map<string, { controller: AbortController; label: string }>();
 
-  const postToIframe = (payload: unknown) => {
+  const postToIframe = (payload: unknown, transfer?: Transferable[]) => {
     if (disposed) return;
     const win = options.getIframeWindow();
     if (!win) return;
     try {
-      win.postMessage(payload, '*');
+      if (transfer && transfer.length > 0) {
+        win.postMessage(payload, '*', transfer);
+      } else {
+        win.postMessage(payload, '*');
+      }
     } catch {
       // Ignore detached iframe
     }
@@ -609,24 +613,33 @@ export function createRonaHostBridge(
     const textFile = bundle?.files?.[cleanPath];
     if (textFile) {
       const bytes = new TextEncoder().encode(textFile.content);
-      postToIframe({
-        __ronaAssetRes: true,
-        requestId: req.requestId,
-        ok: true,
-        mime: textFile.mime || guessRonaAssetMime(cleanPath),
-        base64: bytesToBase64(bytes),
-      });
+      const textBuffer = bytes.buffer as ArrayBuffer;
+      postToIframe(
+        {
+          __ronaAssetRes: true,
+          requestId: req.requestId,
+          ok: true,
+          mime: textFile.mime || guessRonaAssetMime(cleanPath),
+          buffer: textBuffer,
+        },
+        [textBuffer],
+      );
       return;
     }
     const extAsset = await loadRonaExtensionAssetFromIdb(options.packId, cleanPath).catch(() => null);
     if (extAsset) {
-      postToIframe({
-        __ronaAssetRes: true,
-        requestId: req.requestId,
-        ok: true,
-        mime: extAsset.mime || guessRonaAssetMime(cleanPath),
-        base64: bytesToBase64(extAsset.bytes),
-      });
+      // Copy so any cached source bytes stay intact; transfer avoids Base64 encode + string copy.
+      const assetBuffer = extAsset.bytes.slice().buffer as ArrayBuffer;
+      postToIframe(
+        {
+          __ronaAssetRes: true,
+          requestId: req.requestId,
+          ok: true,
+          mime: extAsset.mime || guessRonaAssetMime(cleanPath),
+          buffer: assetBuffer,
+        },
+        [assetBuffer],
+      );
       return;
     }
     postToIframe({
@@ -1106,7 +1119,7 @@ export function createRonaHostBridge(
           sendOk(
             page.map((item) => ({
               id: item.id,
-              dataUrl: item.dataUrl,
+              dataUrl: item.dataUrl || item.thumbnailDataUrl || '',
               thumbnailDataUrl: item.thumbnailDataUrl,
               mediaType: item.mediaType || 'image',
               prompt: item.prompt,
