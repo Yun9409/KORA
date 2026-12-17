@@ -28,6 +28,7 @@ import type {
   LocalModel,
   LtmMemoryNode,
   RpgMakerGameEntry,
+  SdModelConfig,
   UserPersona,
 } from '../types/studio';
 import { loadWebAppBundleFromIdb } from '../utils/cartridgeStore';
@@ -38,11 +39,21 @@ import {
   resolveEffectiveLocaleProfile,
 } from '../utils/localeEmulatorStore';
 import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
-import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
+import { isNativeAndroidApp, KoraOnDevice, type SdVaultFileEntry } from '../utils/nativeBridge';
+import {
+  buildSettingsPatchForSdModelSwitch,
+  cleanupUnusedSdVaultFiles,
+  collectSdModelVaultPaths,
+  createSdModelConfig,
+  isDitModelCandidate,
+  resolveSdStudioSettings,
+  syncSdModelsRegistry,
+} from '../utils/sdStudioHelpers';
 import {
   createWebVirtualRunner,
   type WebVirtualRunnerSession,
 } from '../utils/rpgMakerStore';
+import { SdModelConfigModal } from './SdModelConfigModal';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 
 export interface SlotOverrideContext {
@@ -112,6 +123,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   const bundleRef = useRef<RonaExtensionBundle | null>(null);
   const bridgeRef = useRef<RonaHostBridgeController | null>(null);
   const galleryPickerResolveRef = useRef<((item: RonaGalleryItem | null) => void) | null>(null);
+  const sdModelConfigResolveRef = useRef<((changed: boolean) => void) | null>(null);
 
   const [htmlDoc, setHtmlDoc] = useState<string | null>(null);
   const [loading, setLoading] = useState(pack.kind === 'custom_webapp');
@@ -134,6 +146,11 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     title?: string;
     subtitle?: string;
   } | null>(null);
+  const [sdModelConfigReq, setSdModelConfigReq] = useState<{
+    model: SdModelConfig;
+    isNew: boolean;
+  } | null>(null);
+  const [sdModelConfigVaultFiles, setSdModelConfigVaultFiles] = useState<SdVaultFileEntry[]>([]);
   const [toastMsg, setToastMsg] = useState<{
     message: string;
     tone: 'info' | 'success' | 'warning' | 'error';
@@ -184,10 +201,15 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   useEffect(() => {
     setContextCharId('');
     setGalleryPickerReq(null);
+    setSdModelConfigReq(null);
     cleanupGameStage();
     if (galleryPickerResolveRef.current) {
       galleryPickerResolveRef.current(null);
       galleryPickerResolveRef.current = null;
+    }
+    if (sdModelConfigResolveRef.current) {
+      sdModelConfigResolveRef.current(false);
+      sdModelConfigResolveRef.current = null;
     }
   }, [pack.id, cleanupGameStage]);
 
@@ -427,6 +449,44 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       onDeleteLtmMemories: (ids) => onDeleteLtmRef.current?.(ids),
       onUpdateSettings: (patch) => onUpdateSettingsRef.current?.(patch),
       onOpenModelHub: (ctx) => onOpenModelHubRef.current?.(ctx),
+      onOpenSdModelConfig: (opts) =>
+        new Promise<boolean>((resolve) => {
+          if (sdModelConfigResolveRef.current) {
+            sdModelConfigResolveRef.current(false);
+          }
+          sdModelConfigResolveRef.current = resolve;
+          const cur = settingsRef.current;
+          const curStudio = resolveSdStudioSettings(cur.sdStudio);
+          const targetId = opts?.modelId || curStudio.selectedModelId || '';
+          const matched = targetId
+            ? curStudio.models.find((m) => m.id === targetId)
+            : curStudio.models[0];
+          const isNew = Boolean(opts?.isNew || !matched);
+          const modalModel =
+            matched && !opts?.isNew
+              ? matched
+              : (() => {
+                  const safeName = cur.sdModelName || 'Custom Lana Model';
+                  const isDit = isDitModelCandidate({ name: safeName });
+                  return createSdModelConfig({
+                    id: `sd-model-${Date.now()}`,
+                    name: safeName,
+                    kind: isDit ? 'dit' : 'checkpoint',
+                    checkpointPath: isDit ? undefined : safeName || undefined,
+                    diffusionModelPath: isDit ? safeName || undefined : undefined,
+                    weightType: isDit ? 'q4_0' : 'default',
+                    downloaded: true,
+                  });
+                })();
+          if (isNativeAndroidApp()) {
+            void KoraOnDevice.listSdVaultFiles()
+              .then((res) => {
+                if (res?.files) setSdModelConfigVaultFiles(res.files);
+              })
+              .catch(() => undefined);
+          }
+          setSdModelConfigReq({ model: modalModel, isNew });
+        }),
       onPickGalleryImage: (opts) =>
         new Promise<RonaGalleryItem | null>((resolve) => {
           if (galleryPickerResolveRef.current) {
@@ -750,47 +810,154 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       )}
 
       {pack.kind === 'custom_webapp' && (
-        <UnifiedGalleryPickerModal
-          isOpen={Boolean(galleryPickerReq)}
-          onClose={() => {
-            if (galleryPickerResolveRef.current) {
-              galleryPickerResolveRef.current(null);
+        <>
+          <UnifiedGalleryPickerModal
+            isOpen={Boolean(galleryPickerReq)}
+            onClose={() => {
+              if (galleryPickerResolveRef.current) {
+                galleryPickerResolveRef.current(null);
+                galleryPickerResolveRef.current = null;
+              }
+              setGalleryPickerReq(null);
+            }}
+            onSelect={(item) => {
+              const resolver = galleryPickerResolveRef.current;
               galleryPickerResolveRef.current = null;
+              if (resolver) {
+                resolver(
+                  item
+                    ? {
+                        id: item.id,
+                        dataUrl: item.dataUrl,
+                        mediaType: item.mediaType || 'image',
+                        prompt: item.prompt,
+                        negativePrompt: item.negativePrompt,
+                        width: item.width,
+                        height: item.height,
+                        model: item.model,
+                        backend: item.backend,
+                        seed: item.seed,
+                        createdAt: item.createdAt,
+                        fileName: item.fileName,
+                        mimeType: item.mimeType,
+                      }
+                    : null
+                );
+              }
+              setGalleryPickerReq(null);
+            }}
+            title={galleryPickerReq?.title || 'RONA 갤러리에서 이미지 선택'}
+            subtitle={
+              galleryPickerReq?.subtitle || `${pack.name} 모듈로 선택한 이미지를 전달합니다`
             }
-            setGalleryPickerReq(null);
-          }}
-          onSelect={(item) => {
-            const resolver = galleryPickerResolveRef.current;
-            galleryPickerResolveRef.current = null;
-            if (resolver) {
-              resolver(
-                item
-                  ? {
-                      id: item.id,
-                      dataUrl: item.dataUrl,
-                      mediaType: item.mediaType || 'image',
-                      prompt: item.prompt,
-                      negativePrompt: item.negativePrompt,
-                      width: item.width,
-                      height: item.height,
-                      model: item.model,
-                      backend: item.backend,
-                      seed: item.seed,
-                      createdAt: item.createdAt,
-                      fileName: item.fileName,
-                      mimeType: item.mimeType,
-                    }
-                  : null
-              );
-            }
-            setGalleryPickerReq(null);
-          }}
-          title={galleryPickerReq?.title || 'RONA 갤러리에서 이미지 선택'}
-          subtitle={
-            galleryPickerReq?.subtitle || `${pack.name} 모듈로 선택한 이미지를 전달합니다`
-          }
-          settings={settings}
-        />
+            settings={settings}
+          />
+          <SdModelConfigModal
+            open={Boolean(sdModelConfigReq)}
+            model={sdModelConfigReq?.model ?? null}
+            isNew={Boolean(sdModelConfigReq?.isNew)}
+            sharedPaths={resolveSdStudioSettings(settings.sdStudio).sharedPaths}
+            existingModels={resolveSdStudioSettings(settings.sdStudio).models}
+            localModels={models}
+            vaultFiles={sdModelConfigVaultFiles}
+            onVaultFilesUpdated={() => {
+              if (isNativeAndroidApp()) {
+                void KoraOnDevice.listSdVaultFiles()
+                  .then((res) => {
+                    if (res?.files) setSdModelConfigVaultFiles(res.files);
+                  })
+                  .catch(() => undefined);
+              }
+            }}
+            onOpenModelHub={onOpenModelHub}
+            onClose={() => {
+              setSdModelConfigReq(null);
+              const resolver = sdModelConfigResolveRef.current;
+              sdModelConfigResolveRef.current = null;
+              resolver?.(false);
+            }}
+            onSave={(updated) => {
+              const cur = settingsRef.current;
+              const curStudio = resolveSdStudioSettings(cur.sdStudio);
+              const prevModel = curStudio.models.find((m) => m.id === updated.id);
+              const exists = Boolean(prevModel);
+              const nextModels = exists
+                ? curStudio.models.map((m) => (m.id === updated.id ? updated : m))
+                : [updated, ...curStudio.models];
+              const shouldSyncName =
+                curStudio.selectedModelId === updated.id || !curStudio.selectedModelId;
+              let nextPatch: Partial<EngineSettings>;
+              if (!curStudio.selectedModelId) {
+                const switchPatch = buildSettingsPatchForSdModelSwitch(cur, updated, { nextModels });
+                nextPatch = switchPatch;
+                syncSdModelsRegistry(nextModels, switchPatch.activeLoras || []);
+              } else {
+                nextPatch = {
+                  ...(shouldSyncName
+                    ? {
+                        sdModelName:
+                          updated.apiModelName ||
+                          updated.checkpointPath ||
+                          updated.diffusionModelPath ||
+                          updated.name,
+                      }
+                    : {}),
+                  sdStudio: {
+                    ...curStudio,
+                    models: nextModels,
+                    selectedModelId: shouldSyncName ? updated.id : curStudio.selectedModelId,
+                  },
+                };
+                syncSdModelsRegistry(nextModels, cur.activeLoras || []);
+              }
+              settingsRef.current = { ...cur, ...nextPatch } as EngineSettings;
+              onUpdateSettingsRef.current?.(nextPatch);
+              if (prevModel) {
+                void cleanupUnusedSdVaultFiles(
+                  collectSdModelVaultPaths(prevModel),
+                  nextModels,
+                  cur.activeLoras || []
+                );
+              }
+              setSdModelConfigReq(null);
+              const resolver = sdModelConfigResolveRef.current;
+              sdModelConfigResolveRef.current = null;
+              resolver?.(true);
+            }}
+            onDelete={(id) => {
+              const cur = settingsRef.current;
+              const curStudio = resolveSdStudioSettings(cur.sdStudio);
+              const removedModel = curStudio.models.find((m) => m.id === id);
+              const nextModels = curStudio.models.filter((m) => m.id !== id);
+              const clearedSelection = curStudio.selectedModelId === id;
+              const nextPerModel = { ...(curStudio.sdPerModelSettings || {}) };
+              delete nextPerModel[id];
+              const nextPatch: Partial<EngineSettings> = {
+                ...(clearedSelection ? { sdModelName: '' } : {}),
+                sdStudio: {
+                  ...curStudio,
+                  models: nextModels,
+                  selectedModelId: clearedSelection ? '' : curStudio.selectedModelId,
+                  sdPerModelSettings: nextPerModel,
+                },
+              };
+              settingsRef.current = { ...cur, ...nextPatch } as EngineSettings;
+              onUpdateSettingsRef.current?.(nextPatch);
+              syncSdModelsRegistry(nextModels, cur.activeLoras || []);
+              if (removedModel) {
+                void cleanupUnusedSdVaultFiles(
+                  collectSdModelVaultPaths(removedModel),
+                  nextModels,
+                  cur.activeLoras || []
+                );
+              }
+              setSdModelConfigReq(null);
+              const resolver = sdModelConfigResolveRef.current;
+              sdModelConfigResolveRef.current = null;
+              resolver?.(true);
+            }}
+          />
+        </>
       )}
     </div>
   );

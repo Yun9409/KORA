@@ -59,7 +59,7 @@ import {
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
 import {
-  loadGalleryImagesFromIdb,
+  loadRecentGalleryImagesFromIdb,
 } from '../utils/imageGalleryIdb';
 import {
   isNativeAndroidApp,
@@ -528,7 +528,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const loadGallery = useCallback(async () => {
     const seq = ++galleryLoadSeqRef.current;
     try {
-      const list = await loadGalleryImagesFromIdb();
+      const list = await loadRecentGalleryImagesFromIdb(48);
       const rawMap = buildModelLatestImageMap(list);
       const compactMap = await compactModelPosterMap(rawMap);
       if (seq === galleryLoadSeqRef.current) {
@@ -789,6 +789,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [loraWeightDrafts, setLoraWeightDrafts] = useState<Record<string, number>>({});
   const loraWeightDraftsRef = useRef<Record<string, number>>({});
   loraWeightDraftsRef.current = loraWeightDrafts;
+  const widthCommitRef = useRef<(() => number) | null>(null);
+  const heightCommitRef = useRef<(() => number) | null>(null);
 
   const updateActiveLoras = useCallback(
     (nextLoras: ActiveLoraItem[]) => {
@@ -873,9 +875,18 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       return;
     }
 
-    // Flush any in-flight LoRA slider draft & persist active model settings before generation
+    // Flush any in-flight resolution/LoRA drafts & persist active model settings before generation
+    const committedW = widthCommitRef.current?.();
+    const committedH = heightCommitRef.current?.();
+    const dimPatch: Partial<EngineSettings> = {};
+    if (typeof committedW === 'number' && Number.isFinite(committedW)) {
+      dimPatch.imgWidth = committedW;
+    }
+    if (typeof committedH === 'number' && Number.isFinite(committedH)) {
+      dimPatch.imgHeight = committedH;
+    }
     flushLoraWeightDraft();
-    commitSettings({});
+    commitSettings(dimPatch);
 
     await startSdStudioGeneration({
       settings: latestSettingsRef.current,
@@ -2433,6 +2444,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         max={2048}
                         roundMultiple={8}
                         fallbackOnEmpty={512}
+                        commitOnBlurOnly
+                        commitRef={widthCommitRef}
                         onChange={(v) => commitSettings({ imgWidth: v })}
                         ariaLabel="너비 직접 입력"
                         className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
@@ -2483,6 +2496,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         max={2048}
                         roundMultiple={8}
                         fallbackOnEmpty={512}
+                        commitOnBlurOnly
+                        commitRef={heightCommitRef}
                         onChange={(v) => commitSettings({ imgHeight: v })}
                         ariaLabel="높이 직접 입력"
                         className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"

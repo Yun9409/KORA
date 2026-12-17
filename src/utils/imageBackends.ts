@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { CapacitorHttp } from '@capacitor/core';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { boundedUnzipBytes } from './fileParsers';
 import type {
   ActiveLoraItem,
@@ -122,6 +122,12 @@ export interface GenerateImageResult {
   model: string;
   backend: ImageBackendMode;
   timingSummary?: string;
+  nativePath?: string;
+  thumbnailDataUrl?: string;
+  width?: number;
+  height?: number;
+  fileSize?: number;
+  mimeType?: string;
 }
 
 export interface ImageBackendProbeResult {
@@ -615,6 +621,38 @@ export function detectImageMime(bytes: Uint8Array): string {
     return 'image/webp';
   }
   return 'image/png';
+}
+
+function detectImageMimeFromBase64(b64: string): string {
+  try {
+    const head = b64.slice(0, 96).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+    if (head.length < 16) return 'image/png';
+    const bin = atob(head.slice(0, 16));
+    const header = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      header[i] = bin.charCodeAt(i);
+    }
+    return detectImageMime(header);
+  } catch {
+    return 'image/png';
+  }
+}
+
+async function resolveImageSourceToBase64(src: string): Promise<string> {
+  if (!src) return '';
+  if (src.startsWith('data:')) {
+    return stripDataUrlPrefix(src);
+  }
+  if (/^(https?:|blob:|capacitor:)/i.test(src)) {
+    const fetcher = getNativeWebViewFetch() || fetch;
+    const res = await fetcher(src);
+    if (!res.ok) {
+      throw new Error(`이미지 소스를 불러오지 못했습니다 (HTTP ${res.status})`);
+    }
+    const buf = new Uint8Array(await res.arrayBuffer());
+    return uint8ToBase64(buf);
+  }
+  return stripDataUrlPrefix(src);
 }
 
 function stripDataUrlPrefix(dataUrl: string): string {
@@ -3447,9 +3485,9 @@ function buildSdCppImgGenPayload(options: {
   const isHexagonVae = Boolean(
     activeBackendLabel && /hexagon|htp/i.test(activeBackendLabel) && !/vae:cpu/i.test(activeBackendLabel)
   );
-  const kTileAbovePixels = 1536 * 1536;
   const roomyThresholdMb = serverReused ? 1536 : 3584;
   const hasRoomyRam = availRamMb === undefined || availRamMb <= 0 || availRamMb >= roomyThresholdMb;
+  const kTileAbovePixels = !hasRoomyRam ? 512 * 512 : 768 * 768;
   const autoTileAbovePixels = isHexagonVae
     ? kTileAbovePixels
     : !hasRoomyRam
@@ -3771,9 +3809,24 @@ async function generateViaNativeSdCpp(options: {
       ? await buildSdCppLoraPayloadList(rootBase, activeLoras, token, extraHeaders, capabilities)
       : [];
 
+  const resolvedInitImg = params.initImageDataUrl
+    ? await resolveImageSourceToBase64(params.initImageDataUrl)
+    : undefined;
+  const resolvedControlImg = params.sdControlNetImageDataUrl
+    ? await resolveImageSourceToBase64(params.sdControlNetImageDataUrl)
+    : undefined;
+  const resolvedIpImg = params.sdIpAdapterImageDataUrl
+    ? await resolveImageSourceToBase64(params.sdIpAdapterImageDataUrl)
+    : undefined;
+
   const payload = buildSdCppImgGenPayload({
     settings,
-    params,
+    params: {
+      ...params,
+      ...(resolvedInitImg ? { initImageDataUrl: resolvedInitImg } : {}),
+      ...(resolvedControlImg ? { sdControlNetImageDataUrl: resolvedControlImg } : {}),
+      ...(resolvedIpImg ? { sdIpAdapterImageDataUrl: resolvedIpImg } : {}),
+    },
     usedSeed,
     selectedModel,
     resolvedLoras,
@@ -3873,6 +3926,9 @@ async function generateViaNativeSdCpp(options: {
   let teStartWallMs = 0;
   const OPENCL_KERNEL_LOAD_TIMEOUT_MS = 75_000;
   const PREPARE_STALL_TIMEOUT_MS = 180_000;
+  const effectivePrepStallMs = /hexagon|htp/i.test(initialBackendLabel || '')
+    ? 90_000
+    : PREPARE_STALL_TIMEOUT_MS;
   let samplingStartWallMs = 0;
   let lastSamplingStepWallMs = 0;
   let postSamplingStartWallMs = 0;
@@ -3896,18 +3952,26 @@ async function generateViaNativeSdCpp(options: {
           pollTick % 2 === 0);
       pollTick += 1;
 
+      const useNativeBackgroundPoll =
+        isNativeLoopback && typeof KoraOnDevice.pollSdJob === 'function';
       const [jobOutcome, freshNativeStatus] = await Promise.all([
-        resolveRemoteOrJsonCall({
-          targetUrl: pollUrl,
-          method: 'GET',
-          token,
-          extraHeaders,
-          noCache: true,
-          timeoutMs: 5000,
-          signal: params.signal,
-        })
-          .then((r) => ({ ok: true as const, data: r.data }))
-          .catch((e) => ({ ok: false as const, err: e })),
+        (useNativeBackgroundPoll
+          ? KoraOnDevice.pollSdJob({
+              url: pollUrl,
+              token,
+              timeoutMs: 15000,
+              saveCompletedToDisk: true,
+            }).then((r) => ({ ok: true as const, data: r }))
+          : resolveRemoteOrJsonCall({
+              targetUrl: pollUrl,
+              method: 'GET',
+              token,
+              extraHeaders,
+              noCache: true,
+              timeoutMs: 5000,
+              signal: params.signal,
+            }).then((r) => ({ ok: true as const, data: r.data }))
+        ).catch((e) => ({ ok: false as const, err: e })),
         shouldQueryNativeStatus
           ? KoraOnDevice.getSdServerStatus().catch(() => null)
           : Promise.resolve(null),
@@ -3996,6 +4060,14 @@ async function generateViaNativeSdCpp(options: {
 
       const job = jobOutcome.data as {
         status?: string;
+        savedToDisk?: boolean;
+        filePath?: string;
+        mimeType?: string;
+        width?: number;
+        height?: number;
+        fileSize?: number;
+        thumbnailDataUrl?: string;
+        generationInfo?: string;
         progress?: {
           stage?: string;
           detail?: string;
@@ -4030,9 +4102,10 @@ async function generateViaNativeSdCpp(options: {
         if (activeNativeSdCppJob?.jobId === jobId) {
           activeNativeSdCppJob = null;
         }
+        const savedOnDisk = Boolean(job?.savedToDisk && job?.filePath);
         const firstImgObj = job?.result?.images?.[0];
-        const b64 = firstImgObj?.b64_json?.trim() || '';
-        if (!b64) {
+        const b64 = savedOnDisk ? '' : firstImgObj?.b64_json?.trim() || '';
+        if (!savedOnDisk && !b64) {
           throw new Error('SD 생성이 완료되었지만 결과 이미지(b64_json)가 비어 있습니다.');
         }
         if (isNativeLoopback) {
@@ -4148,16 +4221,32 @@ async function generateViaNativeSdCpp(options: {
           logTail: nativeStatus?.logTail,
         });
         let actualSeed = usedSeed;
-        if (typeof firstImgObj?.generation_info === 'string' && firstImgObj.generation_info) {
+        const rawGenInfo = job?.generationInfo || firstImgObj?.generation_info;
+        if (typeof rawGenInfo === 'string' && rawGenInfo) {
           try {
-            const parsedInfo = JSON.parse(firstImgObj.generation_info) as { seed?: number };
+            const parsedInfo = JSON.parse(rawGenInfo) as { seed?: number };
             if (typeof parsedInfo.seed === 'number') actualSeed = parsedInfo.seed;
           } catch {
             // Seed fallback
           }
         }
-        const bytes = base64ToUint8(b64);
-        const mime = detectImageMime(bytes);
+        if (savedOnDisk && job.filePath) {
+          const fileUrl = Capacitor.convertFileSrc(job.filePath);
+          return {
+            dataUrl: fileUrl,
+            nativePath: job.filePath,
+            thumbnailDataUrl: job.thumbnailDataUrl || undefined,
+            width: typeof job.width === 'number' && job.width > 0 ? job.width : undefined,
+            height: typeof job.height === 'number' && job.height > 0 ? job.height : undefined,
+            fileSize: typeof job.fileSize === 'number' && job.fileSize > 0 ? job.fileSize : undefined,
+            mimeType: job.mimeType || 'image/png',
+            seed: actualSeed,
+            model: selectedModel?.name || settings.sdModelName.trim() || '로컬 이미지 (SD)',
+            backend: 'sd',
+            timingSummary,
+          };
+        }
+        const mime = detectImageMimeFromBase64(b64);
         return {
           dataUrl: ensureDataUrl(b64, mime),
           seed: actualSeed,
@@ -4208,11 +4297,6 @@ async function generateViaNativeSdCpp(options: {
       const rawTotal =
         typeof prog?.total === 'number' && prog.total > 0 ? prog.total : undefined;
 
-      const progressKey = `${stage}|${rawCompleted ?? -1}|${rawTotal ?? -1}|${nativeStatus?.lastLog || ''}`;
-      if (progressKey !== lastProgressKey) {
-        lastProgressKey = progressKey;
-        lastForwardProgressMs = Date.now();
-      }
       const isCurrentNativeCycle =
         !isNativeLoopback ||
         (typeof nativeStatus?.timingCycleId === 'number' &&
@@ -4226,6 +4310,32 @@ async function generateViaNativeSdCpp(options: {
         nativeStatus.stageTeMs > 0
           ? nativeStatus.stageTeMs
           : 0;
+      const previewStep =
+        typeof job?.preview?.step === 'number' && job.preview.step > 0
+          ? Math.round(job.preview.step)
+          : undefined;
+      const previewTotal =
+        typeof job?.preview?.total_steps === 'number' && job.preview.total_steps > 0
+          ? Math.round(job.preview.total_steps)
+          : undefined;
+      const nativeLiveStep =
+        isCurrentNativeCycle &&
+        typeof nativeStatus?.liveStep === 'number' &&
+        nativeStatus.liveStep > 0
+          ? Math.round(nativeStatus.liveStep)
+          : undefined;
+      const nativeLiveTotal =
+        isCurrentNativeCycle &&
+        typeof nativeStatus?.liveTotalSteps === 'number' &&
+        nativeStatus.liveTotalSteps > 0
+          ? Math.round(nativeStatus.liveTotalSteps)
+          : undefined;
+
+      const progressKey = `${stage}|${rawCompleted ?? -1}|${rawTotal ?? -1}|${job?.preview?.pass ?? 0}:${job?.preview?.step ?? -1}|${nativeLiveStep ?? -1}|${nativeStatus?.lastLog || ''}`;
+      if (progressKey !== lastProgressKey) {
+        lastProgressKey = progressKey;
+        lastForwardProgressMs = Date.now();
+      }
 
       const isPreSamplingStage =
         !hasEnteredSampling &&
@@ -4263,7 +4373,7 @@ async function generateViaNativeSdCpp(options: {
             lowerTail.includes('[kora-ocl] loading opencl kernels')) &&
           !lowerTail.includes('kernels loaded successfully');
         const hitOpenClTimeout = stuckLoadingOpenClKernels && stalledMs >= OPENCL_KERNEL_LOAD_TIMEOUT_MS;
-        const hitPrepTimeout = stalledMs >= PREPARE_STALL_TIMEOUT_MS;
+        const hitPrepTimeout = stalledMs >= effectivePrepStallMs;
         if (hitOpenClTimeout || hitPrepTimeout) {
           await cancelNativeSdCppJobWithRetry(rootBase, jobId, token, extraHeaders);
           const stalledSt = isNativeLoopback
@@ -4286,8 +4396,19 @@ async function generateViaNativeSdCpp(options: {
         }
       }
 
-      const isSamplingStepEvent =
-        stage === 'sampling' && (!rawUnit || rawUnit === 'steps' || rawUnit === 'step');
+      const isExplicitSamplingProgress =
+        stage === 'sampling' &&
+        rawCompleted !== undefined &&
+        (!rawUnit || rawUnit === 'steps' || rawUnit === 'step');
+      const observedStepCandidates = [
+        isExplicitSamplingProgress ? rawCompleted : undefined,
+        previewStep,
+        nativeLiveStep,
+      ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+      const observedStep =
+        observedStepCandidates.length > 0 ? Math.max(...observedStepCandidates) : undefined;
+      const observedTotal =
+        (isExplicitSamplingProgress ? rawTotal : undefined) ?? previewTotal ?? nativeLiveTotal;
       const stageElapsedMs =
         typeof prog?.stage_elapsed_ms === 'number' && prog.stage_elapsed_ms > 0
           ? prog.stage_elapsed_ms
@@ -4296,35 +4417,28 @@ async function generateViaNativeSdCpp(options: {
         polledTeMs = stageElapsedMs;
       }
 
-      if (isSamplingStepEvent) {
+      if (stage === 'sampling' || observedStep !== undefined) {
         const stepNowMs = Date.now();
         if (!hasEnteredSampling) {
           samplingStartWallMs = stepNowMs - stageElapsedMs;
+          lastSamplingStepWallMs = stepNowMs;
         }
         hasEnteredSampling = true;
-        lastSamplingStepWallMs = stepNowMs;
         if (stageElapsedMs > polledDitMs) {
           polledDitMs = stageElapsedMs;
         }
-        if (rawCompleted !== undefined && rawCompleted >= 0) {
-          lastSamplingStep = rawCompleted;
+        if (observedTotal !== undefined && observedTotal > 0) {
+          lastSamplingTotal = observedTotal;
         }
-        if (rawTotal !== undefined && rawTotal > 0) {
-          lastSamplingTotal = rawTotal;
-        }
-      } else if (stage === 'sampling' && typeof job?.preview?.step === 'number' && job.preview.step > 0) {
-        const stepNowMs = Date.now();
-        if (!hasEnteredSampling) {
-          samplingStartWallMs = stepNowMs - stageElapsedMs;
-        }
-        hasEnteredSampling = true;
-        lastSamplingStepWallMs = stepNowMs;
-        if (stageElapsedMs > polledDitMs) {
-          polledDitMs = stageElapsedMs;
-        }
-        lastSamplingStep = Math.max(lastSamplingStep, job.preview.step);
-        if (typeof job?.preview?.total_steps === 'number' && job.preview.total_steps > 0) {
-          lastSamplingTotal = job.preview.total_steps;
+        if (observedStep !== undefined) {
+          const clampedObserved = Math.min(lastSamplingTotal, observedStep);
+          if (clampedObserved > lastSamplingStep) {
+            lastSamplingStep = clampedObserved;
+            lastSamplingStepWallMs = stepNowMs;
+          }
+        } else if (isExplicitSamplingProgress && rawCompleted !== undefined && rawCompleted >= 0) {
+          lastSamplingStep = Math.max(lastSamplingStep, Math.min(lastSamplingTotal, rawCompleted));
+          lastSamplingStepWallMs = stepNowMs;
         }
       }
 
@@ -4361,16 +4475,20 @@ async function generateViaNativeSdCpp(options: {
 
       let secPerStep: number | undefined;
       let etaSeconds: number | undefined;
+      const samplingElapsedForEtaMs =
+        stageElapsedMs > 0 && stage === 'sampling'
+          ? stageElapsedMs
+          : samplingStartWallMs > 0
+            ? Math.max(0, Date.now() - samplingStartWallMs)
+            : 0;
       if (
-        isSamplingStepEvent &&
-        rawCompleted !== undefined &&
-        rawCompleted > 0 &&
-        lastSamplingTotal >= rawCompleted &&
-        typeof prog?.stage_elapsed_ms === 'number' &&
-        prog.stage_elapsed_ms > 0
+        hasEnteredSampling &&
+        lastSamplingStep > 0 &&
+        lastSamplingTotal >= lastSamplingStep &&
+        samplingElapsedForEtaMs > 0
       ) {
-        secPerStep = prog.stage_elapsed_ms / 1000 / rawCompleted;
-        etaSeconds = Math.max(0, Math.round((lastSamplingTotal - rawCompleted) * secPerStep));
+        secPerStep = samplingElapsedForEtaMs / 1000 / lastSamplingStep;
+        etaSeconds = Math.max(0, Math.round((lastSamplingTotal - lastSamplingStep) * secPerStep));
       }
 
       // Honest 3-stage pipeline progress (Prep 2-9% -> TE 10-24% -> DiT 25-85% -> VAE/PNG 86-99%; 100% only on completion)
@@ -4454,13 +4572,21 @@ async function generateViaNativeSdCpp(options: {
       }
 
       const displayStage =
-        !hasEnteredSampling &&
-        hasJobEnteredConditioning &&
-        effectiveStage !== 'conditioning' &&
-        effectiveStage !== 'sampling'
-          ? 'conditioning'
-          : effectiveStage;
-      const phaseText = formatSdCppStagePhase(displayStage, detail, rawCompleted, rawTotal);
+        hasEnteredSampling && !isPostSamplingStage
+          ? 'sampling'
+          : !hasEnteredSampling &&
+              hasJobEnteredConditioning &&
+              effectiveStage !== 'conditioning' &&
+              effectiveStage !== 'sampling'
+            ? 'conditioning'
+            : effectiveStage;
+      const displayCompleted =
+        displayStage === 'sampling'
+          ? (observedStep ?? (lastSamplingStep > 0 ? lastSamplingStep : rawCompleted))
+          : rawCompleted;
+      const displayTotal =
+        displayStage === 'sampling' ? (observedTotal ?? lastSamplingTotal) : rawTotal;
+      const phaseText = formatSdCppStagePhase(displayStage, detail, displayCompleted, displayTotal);
       const effAccel = nativeStatus?.backend || initialBackendLabel || '';
       const effFallback = nativeStatus?.fallbackReason || initialFallbackReason;
       const effDiag = formatDiagWithPreview(nativeStatus?.diagSummary || initialDiagSummary);
@@ -4611,7 +4737,7 @@ async function generateViaLanaLocalSd(
     }
     const dataUrl = /^https?:\/\//i.test(b64OrUrl) || b64OrUrl.startsWith('data:')
       ? b64OrUrl
-      : ensureDataUrl(b64OrUrl, detectImageMime(base64ToUint8(b64OrUrl)));
+      : ensureDataUrl(b64OrUrl, detectImageMimeFromBase64(b64OrUrl));
     return {
       dataUrl,
       seed: usedSeed,
@@ -4702,12 +4828,13 @@ async function generateViaLanaLocalSd(
         params.onProgress?.({
           phase: `자동 업스케일 (${sdStudio.autoUpscaleScale || 2}x) 처리 중...`,
         });
+        const upscaleImageB64 = await resolveImageSourceToBase64(result.dataUrl);
         const upscaleRes = await resolveRemoteOrJsonCall({
           targetUrl: `${rootBase}/sdapi/v1/extra-single-image`,
           method: 'POST',
           token,
           payload: {
-            image: stripDataUrlPrefix(result.dataUrl),
+            image: upscaleImageB64,
             upscaling_resize: sdStudio.autoUpscaleScale || 2,
             upscaler_1:
               sdStudio.hiresFix?.upscalerModel?.trim() ||
@@ -4720,8 +4847,7 @@ async function generateViaLanaLocalSd(
         });
         const upData = upscaleRes.data as { image?: string } | undefined;
         if (typeof upData?.image === 'string' && upData.image.trim().length > 64) {
-          const upBytes = base64ToUint8(upData.image);
-          const upMime = detectImageMime(upBytes);
+          const upMime = detectImageMimeFromBase64(upData.image);
           result = {
             ...result,
             dataUrl: ensureDataUrl(upData.image, upMime),
@@ -6152,10 +6278,17 @@ export async function startSdStudioGeneration(
       resultTimingSummary: res.timingSummary || '',
     });
 
-    const dims = await probeImageDimensions(res.dataUrl);
+    const dims =
+      res.width && res.height
+        ? { width: res.width, height: res.height }
+        : await probeImageDimensions(res.dataUrl);
     const galleryItem: GeneratedImageItem = {
       id: `sd-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       dataUrl: res.dataUrl,
+      ...(res.nativePath ? { nativePath: res.nativePath } : {}),
+      ...(res.thumbnailDataUrl ? { thumbnailDataUrl: res.thumbnailDataUrl } : {}),
+      ...(res.fileSize ? { fileSize: res.fileSize } : {}),
+      ...(res.mimeType ? { mimeType: res.mimeType } : {}),
       mediaType: 'image',
       prompt: input.prompt,
       negativePrompt: input.negativePrompt,

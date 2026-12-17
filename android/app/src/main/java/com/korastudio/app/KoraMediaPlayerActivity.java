@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -89,6 +90,9 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
     };
 
     private static final float[] SPEED_PRESETS = new float[] { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f };
+    private static final int ORIENTATION_AUTO = 0;
+    private static final int ORIENTATION_LANDSCAPE = 1;
+    private static final int ORIENTATION_PORTRAIT = 2;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private AudioManager audioManager;
@@ -130,6 +134,7 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
     private LinearLayout topChromeBar;
     private TextView titleText;
     private TextView trackCountBadge;
+    private TextView rotateChip;
     private TextView subToggleChip;
     private TextView bgToggleChip;
     private TextView aspectChip;
@@ -147,6 +152,7 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
     private boolean touchLocked = false;
     private boolean userScrubbingSeekBar = false;
     private int currentScaleModeIdx = 0;
+    private int orientationMode = ORIENTATION_AUTO;
     private float currentPinchZoom = 1.0f;
 
     private int gestureMode = GESTURE_NONE;
@@ -404,11 +410,7 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
             : defaultKoSub;
 
         try {
-            if (!initialTrack.isAudio) {
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-            } else {
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-            }
+            applyOrientationMode(orientationMode, false);
 
             KoraMediaPlaybackService.startQueue(
                 this,
@@ -594,8 +596,9 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
         audioStageSubtitle.setGravity(Gravity.CENTER);
         audioStageCard.addView(audioStageSubtitle);
 
+        int audioStageWidth = Math.min(dp(340), Math.max(dp(240), getResources().getDisplayMetrics().widthPixels - dp(40)));
         FrameLayout.LayoutParams audioCardLp = new FrameLayout.LayoutParams(
-            dp(340),
+            audioStageWidth,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.CENTER
         );
@@ -774,6 +777,10 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
         trackCountBadge.setOnClickListener(v -> showQueuePickerDialog());
         addChipWithGap(actionsRow, trackCountBadge);
 
+        rotateChip = makeChipButton("🔄 자동회전", false);
+        rotateChip.setOnClickListener(v -> cycleOrientationMode());
+        addChipWithGap(actionsRow, rotateChip);
+
         subToggleChip = makeChipButton("한글자막 OFF", false);
         subToggleChip.setOnClickListener(v -> toggleKoreanSubtitles());
         addChipWithGap(actionsRow, subToggleChip);
@@ -869,7 +876,10 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
 
         bottomChromeBar.addView(seekRow);
 
-        // Row 2: Transport & Aspect / Speed / Lock controls
+        // Row 2: Transport & Aspect / Speed / Lock controls (scrollable on narrow portrait widths)
+        HorizontalScrollView controlsScroll = new HorizontalScrollView(this);
+        controlsScroll.setHorizontalScrollBarEnabled(false);
+        controlsScroll.setFillViewport(true);
         LinearLayout controlsRow = new LinearLayout(this);
         controlsRow.setOrientation(LinearLayout.HORIZONTAL);
         controlsRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -934,7 +944,11 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
         aspectChip.setOnClickListener(v -> cycleAspectRatioMode());
         addChipWithGap(controlsRow, aspectChip);
 
-        bottomChromeBar.addView(controlsRow);
+        controlsScroll.addView(controlsRow, new HorizontalScrollView.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        bottomChromeBar.addView(controlsScroll);
 
         rootContainer.addView(bottomChromeBar, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1456,7 +1470,72 @@ public class KoraMediaPlayerActivity extends AppCompatActivity implements KoraMe
         ));
 
         speedChip.setText(formatSpeedLabel(KoraMediaPlaybackService.getUserPlaybackRate()));
+        syncRotateChip();
         syncPlayPauseButton();
+    }
+
+    private void cycleOrientationMode() {
+        int next = (orientationMode + 1) % 3;
+        applyOrientationMode(next, true);
+        scheduleAutoHideControls();
+    }
+
+    private void applyOrientationMode(int mode, boolean showFeedback) {
+        orientationMode = mode;
+        int requested;
+        String label;
+        if (mode == ORIENTATION_LANDSCAPE) {
+            requested = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+            label = "🔄 가로고정";
+        } else if (mode == ORIENTATION_PORTRAIT) {
+            requested = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+            label = "🔄 세로고정";
+        } else {
+            requested = ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
+            label = "🔄 자동회전";
+        }
+        setRequestedOrientation(requested);
+        syncRotateChip();
+        if (showFeedback) {
+            showCenterHud("화면 회전", label, 0, false);
+            uiHandler.removeCallbacks(hideCenterHudRunnable);
+            uiHandler.postDelayed(hideCenterHudRunnable, 700L);
+        }
+    }
+
+    private void syncRotateChip() {
+        if (rotateChip == null) return;
+        boolean locked = orientationMode != ORIENTATION_AUTO;
+        String label = orientationMode == ORIENTATION_LANDSCAPE
+            ? "🔄 가로고정"
+            : (orientationMode == ORIENTATION_PORTRAIT ? "🔄 세로고정" : "🔄 자동회전");
+        rotateChip.setText(label);
+        rotateChip.setBackground(makeRoundedBg(
+            locked ? Color.parseColor("#E60284C7") : Color.parseColor("#991E293B"),
+            dp(999),
+            locked ? Color.parseColor("#667DD3FC") : Color.parseColor("#33FFFFFF"),
+            dp(1)
+        ));
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyImmersiveFullscreen();
+        if (audioStageCard != null) {
+            ViewGroup.LayoutParams lp = audioStageCard.getLayoutParams();
+            if (lp != null) {
+                lp.width = Math.min(dp(340), Math.max(dp(240), getResources().getDisplayMetrics().widthPixels - dp(40)));
+                audioStageCard.setLayoutParams(lp);
+            }
+        }
+        if (vlcVideoLayout != null) {
+            MediaPlayer mp = KoraMediaPlaybackService.getMediaPlayer();
+            if (mp != null && !mp.isReleased()) {
+                mp.setVideoScale(SCALE_MODES[currentScaleModeIdx]);
+            }
+            vlcVideoLayout.requestLayout();
+        }
     }
 
     private void syncPlayPauseButton() {

@@ -585,6 +585,48 @@ export interface SdServerRuntimeStatus {
   hasHexagon?: boolean;
   detectedHtpDevices?: string[];
   hexagonArch?: number;
+  physicalCdspCount?: number;
+  liveStep?: number;
+  liveTotalSteps?: number;
+}
+
+export interface PollSdJobResult {
+  status?: string;
+  savedToDisk?: boolean;
+  filePath?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  fileSize?: number;
+  thumbnailDataUrl?: string;
+  generationInfo?: string;
+  progress?: {
+    stage?: string;
+    detail?: string;
+    unit?: string | null;
+    completed?: number | null;
+    total?: number | null;
+    stage_elapsed_ms?: number;
+    elapsed_ms?: number;
+  };
+  preview?: {
+    pass?: number;
+    step?: number;
+    total_steps?: number;
+    b64_json?: string;
+  } | null;
+  result?: {
+    output_format?: string;
+    images?: Array<{
+      index?: number;
+      b64_json?: string;
+      generation_info?: string;
+    }>;
+  } | null;
+  error?: {
+    code?: string;
+    message?: string;
+  } | null;
 }
 
 export interface ConvertSdModelParams {
@@ -775,6 +817,12 @@ export interface KoraOnDevicePlugin {
   startSdServer(options: StartSdServerParams): Promise<StartSdServerResult>;
   stopSdServer(): Promise<{ ok: boolean }>;
   getSdServerStatus(): Promise<SdServerRuntimeStatus>;
+  pollSdJob(options: {
+    url: string;
+    token?: string;
+    timeoutMs?: number;
+    saveCompletedToDisk?: boolean;
+  }): Promise<PollSdJobResult>;
   convertSdModel(options: ConvertSdModelParams): Promise<ConvertSdModelResult>;
   unloadAllLocalEngines(options?: {
     excludeAiCore?: boolean;

@@ -28,7 +28,7 @@ import {
   testImageBackendConnection,
 } from '../utils/imageBackends';
 import {
-  loadGalleryImagesFromIdb,
+  loadRecentGalleryImagesFromIdb,
   probeImageDimensions,
   saveGalleryImageToIdb,
 } from '../utils/imageGalleryIdb';
@@ -74,6 +74,7 @@ import {
 import {
   buildSettingsPatchForSdModelSwitch,
   createSdModelConfig,
+  extractSdModelWorkStateFromSettings,
   getSelectedSdModelConfig,
   loadLoraMetadataMap,
   resolveSdStudioSettings,
@@ -159,6 +160,7 @@ export interface RonaHostBridgeOptions {
   onDeleteLtmMemories?: (ids: string[]) => void;
   onUpdateSettings?: (patch: Partial<EngineSettings>) => void;
   onOpenModelHub?: (ctx?: ModelHubLaunchContext) => void;
+  onOpenSdModelConfig?: (opts?: { modelId?: string; isNew?: boolean }) => Promise<boolean>;
   onPickGalleryImage?: (opts?: { title?: string; subtitle?: string }) => Promise<RonaGalleryItem | null>;
   onToast?: (message: string, opts?: { tone?: 'info' | 'success' | 'warning' | 'error'; durationMs?: number }) => void;
   onNavigate?: (target: RonaNavigationTarget) => void;
@@ -376,10 +378,15 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
       baseModel: v.baseModel,
     };
   }
+  const activeModelId = studio.selectedModelId || selected?.id || '';
+  const activeWork = activeModelId ? studio.sdPerModelSettings?.[activeModelId] : undefined;
   return {
     imageBackend: settings.imageBackend,
     selectedModelId: studio.selectedModelId || selected?.id || '',
     sdModelName: settings.sdModelName || selected?.name || '',
+    prompt: settings.imgPositivePrompt || '',
+    promptPrefixId: activeWork?.promptPrefixId || '',
+    promptPrefixText: settings.imgPromptPrefix || '',
     width: settings.imgWidth,
     height: settings.imgHeight,
     steps: settings.imgSteps,
@@ -387,6 +394,8 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
     sampler: settings.imgSampler,
     scheduler: settings.imgScheduler,
     seed: settings.imgSeed,
+    clipSkip: studio.generationOptions?.clipSkip,
+    vaeTileSize: studio.vaeTiling?.tileSizeX,
     negativePrompt: settings.imgNegativePrompt,
     denoisingStrength: settings.imgDenoisingStrength,
     activeLoras: (settings.activeLoras || []).map((l) => ({
@@ -477,6 +486,121 @@ export function createRonaHostBridge(
     const next = { ...options.getSettings(), ...patch };
     options.onUpdateSettings?.(patch);
     return next;
+  };
+
+  const applyStudioWorkFieldsToSettings = (
+    base: EngineSettings,
+    fields: Record<string, unknown>
+  ): { patch: Partial<EngineSettings>; promptPrefixIdOverride?: string } => {
+    const studio = resolveSdStudioSettings(base.sdStudio);
+    const patch: Partial<EngineSettings> = {};
+    if (typeof fields.prompt === 'string') patch.imgPositivePrompt = fields.prompt;
+    if (typeof fields.negativePrompt === 'string') patch.imgNegativePrompt = fields.negativePrompt;
+    if (typeof fields.promptPrefixText === 'string') patch.imgPromptPrefix = fields.promptPrefixText;
+    if (typeof fields.width === 'number' && Number.isFinite(fields.width) && fields.width >= 64) {
+      patch.imgWidth = Math.round(fields.width);
+    }
+    if (typeof fields.height === 'number' && Number.isFinite(fields.height) && fields.height >= 64) {
+      patch.imgHeight = Math.round(fields.height);
+    }
+    if (typeof fields.steps === 'number' && Number.isFinite(fields.steps) && fields.steps >= 1) {
+      patch.imgSteps = Math.round(fields.steps);
+    }
+    if (typeof fields.cfgScale === 'number' && Number.isFinite(fields.cfgScale) && fields.cfgScale >= 0) {
+      patch.imgCfgScale = fields.cfgScale;
+    }
+    if (typeof fields.sampler === 'string') patch.imgSampler = fields.sampler;
+    if (typeof fields.scheduler === 'string') patch.imgScheduler = fields.scheduler;
+    if (typeof fields.seed === 'number' && Number.isFinite(fields.seed)) {
+      patch.imgSeed = Math.round(fields.seed);
+    }
+    if (typeof fields.denoisingStrength === 'number' && Number.isFinite(fields.denoisingStrength)) {
+      patch.imgDenoisingStrength = fields.denoisingStrength;
+    }
+    if (Array.isArray(fields.activeLoras) || Array.isArray(fields.loras)) {
+      const rawLoras = Array.isArray(fields.activeLoras) ? fields.activeLoras : (fields.loras as unknown[]);
+      patch.activeLoras = rawLoras
+        .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
+        .map((l, idx) => ({
+          id: typeof l.id === 'string' && l.id ? l.id : `lora-${idx}-${Date.now()}`,
+          name: typeof l.name === 'string' ? l.name : 'LoRA',
+          weight: typeof l.weight === 'number' ? l.weight : 0.8,
+          filePath: typeof l.path === 'string' ? l.path : typeof l.filePath === 'string' ? l.filePath : undefined,
+          enabled: l.enabled !== false,
+        }));
+    }
+
+    let nextStudio = studio;
+    let studioChanged = false;
+    if ('clipSkip' in fields) {
+      const cs = fields.clipSkip;
+      const nextClip =
+        typeof cs === 'number' && Number.isFinite(cs) && cs >= 1 ? Math.round(cs) : undefined;
+      nextStudio = {
+        ...nextStudio,
+        generationOptions: {
+          ...nextStudio.generationOptions,
+          clipSkip: nextClip,
+        },
+      };
+      studioChanged = true;
+    }
+    if ('vaeTileSize' in fields) {
+      const vt = fields.vaeTileSize;
+      const nextTile =
+        typeof vt === 'number' && Number.isFinite(vt) && vt >= 64 ? Math.round(vt) : undefined;
+      nextStudio = {
+        ...nextStudio,
+        vaeTiling: {
+          ...nextStudio.vaeTiling,
+          tileSizeX: nextTile,
+        },
+      };
+      studioChanged = true;
+    }
+    if (studioChanged) {
+      patch.sdStudio = nextStudio;
+    }
+    const promptPrefixIdOverride =
+      typeof fields.promptPrefixId === 'string' ? fields.promptPrefixId : undefined;
+    return { patch, promptPrefixIdOverride };
+  };
+
+  const syncActivePerModelWorkState = (
+    base: EngineSettings,
+    patch: Partial<EngineSettings>,
+    promptPrefixIdOverride?: string
+  ): Partial<EngineSettings> => {
+    const baseStudio = resolveSdStudioSettings(base.sdStudio);
+    const mergedStudio = patch.sdStudio
+      ? resolveSdStudioSettings({ ...baseStudio, ...patch.sdStudio })
+      : baseStudio;
+    const mergedSettings: EngineSettings = {
+      ...base,
+      ...patch,
+      sdStudio: mergedStudio,
+    };
+    const activeId =
+      mergedStudio.selectedModelId || getSelectedSdModelConfig(mergedSettings)?.id || '';
+    if (!activeId) return patch;
+    const extracted = extractSdModelWorkStateFromSettings(mergedSettings);
+    const resolvedPrefixId =
+      promptPrefixIdOverride !== undefined
+        ? promptPrefixIdOverride
+        : extracted.promptPrefixId || mergedStudio.sdPerModelSettings?.[activeId]?.promptPrefixId || '';
+    return {
+      ...patch,
+      sdStudio: {
+        ...mergedStudio,
+        sdPerModelSettings: {
+          ...(mergedStudio.sdPerModelSettings || {}),
+          [activeId]: {
+            ...extracted,
+            promptPrefixId: resolvedPrefixId,
+          },
+        },
+      },
+    };
   };
 
   const handleAssetRequest = async (req: RonaWireAssetReq) => {
@@ -737,7 +861,7 @@ export function createRonaHostBridge(
         case 'images.updateStudioState': {
           const base = options.getSettings();
           const studio = resolveSdStudioSettings(base.sdStudio);
-          const patch: Partial<EngineSettings> = {};
+          const { patch, promptPrefixIdOverride } = applyStudioWorkFieldsToSettings(base, params);
           const validBackends: ImageBackendMode[] = [
             'sd',
             'comfyui',
@@ -749,29 +873,10 @@ export function createRonaHostBridge(
           if (typeof params.imageBackend === 'string' && validBackends.includes(params.imageBackend as ImageBackendMode)) {
             patch.imageBackend = params.imageBackend as ImageBackendMode;
           }
-          if (typeof params.width === 'number' && params.width >= 64) patch.imgWidth = Math.round(params.width);
-          if (typeof params.height === 'number' && params.height >= 64) patch.imgHeight = Math.round(params.height);
-          if (typeof params.steps === 'number' && params.steps >= 1) patch.imgSteps = Math.round(params.steps);
-          if (typeof params.cfgScale === 'number' && params.cfgScale >= 0) patch.imgCfgScale = params.cfgScale;
-          if (typeof params.sampler === 'string') patch.imgSampler = params.sampler;
-          if (typeof params.scheduler === 'string') patch.imgScheduler = params.scheduler;
-          if (typeof params.seed === 'number') patch.imgSeed = Math.round(params.seed);
-          if (typeof params.negativePrompt === 'string') patch.imgNegativePrompt = params.negativePrompt;
-          if (typeof params.denoisingStrength === 'number') patch.imgDenoisingStrength = params.denoisingStrength;
-          if (Array.isArray(params.activeLoras)) {
-            patch.activeLoras = params.activeLoras
-              .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
-              .map((l, idx) => ({
-                id: typeof l.id === 'string' && l.id ? l.id : `lora-${idx}-${Date.now()}`,
-                name: typeof l.name === 'string' ? l.name : 'LoRA',
-                weight: typeof l.weight === 'number' ? l.weight : 0.8,
-                filePath: typeof l.path === 'string' ? l.path : typeof l.filePath === 'string' ? l.filePath : undefined,
-                enabled: l.enabled !== false,
-              }));
-          }
 
-          let nextModels = studio.models;
-          const activeModelId = studio.selectedModelId || getSelectedSdModelConfig(base)?.id || '';
+          const activeStudio = patch.sdStudio ? resolveSdStudioSettings(patch.sdStudio) : studio;
+          let nextModels = activeStudio.models;
+          const activeModelId = activeStudio.selectedModelId || getSelectedSdModelConfig(base)?.id || '';
           if (
             activeModelId &&
             (typeof params.backendAccelerator === 'string' ||
@@ -785,7 +890,7 @@ export function createRonaHostBridge(
           ) {
             const asTri = (v: unknown, cur?: SdTriState): SdTriState | undefined =>
               v === 'on' || v === 'off' || v === 'default' ? v : cur;
-            nextModels = studio.models.map((m) =>
+            nextModels = activeStudio.models.map((m) =>
               m.id !== activeModelId
                 ? m
                 : {
@@ -801,15 +906,16 @@ export function createRonaHostBridge(
                   }
             );
             patch.sdStudio = {
-              ...studio,
+              ...activeStudio,
               models: nextModels,
               ...(params.vaeTiling === 'on' || params.vaeTiling === 'off' || params.vaeTiling === 'default'
-                ? { vaeTiling: { ...studio.vaeTiling, enabled: params.vaeTiling } }
+                ? { vaeTiling: { ...activeStudio.vaeTiling, enabled: params.vaeTiling } }
                 : {}),
             };
           }
 
-          const updated = applySettingsPatch(patch);
+          const finalPatch = syncActivePerModelWorkState(base, patch, promptPrefixIdOverride);
+          const updated = applySettingsPatch(finalPatch);
           sendOk(await buildSdStudioSnapshot(updated));
           return;
         }
@@ -865,32 +971,29 @@ export function createRonaHostBridge(
             typeof params.backend === 'string' && validBackends.includes(params.backend as ImageBackendMode)
               ? (params.backend as ImageBackendMode)
               : base.imageBackend;
-          const customLoras: ActiveLoraItem[] | undefined = Array.isArray(params.loras)
-            ? params.loras
-                .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
-                .map((l, idx) => ({
-                  id: typeof l.id === 'string' && l.id ? l.id : `lora-gen-${idx}`,
-                  name: typeof l.name === 'string' ? l.name : 'LoRA',
-                  weight: typeof l.weight === 'number' ? l.weight : 0.8,
-                  filePath: typeof l.path === 'string' ? l.path : undefined,
-                  enabled: l.enabled !== false,
-                }))
-            : undefined;
-          const effSettings: EngineSettings = {
+          const { patch: workPatch, promptPrefixIdOverride } = applyStudioWorkFieldsToSettings(base, {
+            ...params,
+            prompt,
+          });
+          const rawEffSettings: EngineSettings = {
             ...base,
+            ...workPatch,
             imageBackend: requestedBackend,
-            ...(typeof params.width === 'number' ? { imgWidth: Math.round(params.width) } : {}),
-            ...(typeof params.height === 'number' ? { imgHeight: Math.round(params.height) } : {}),
-            ...(typeof params.steps === 'number' ? { imgSteps: Math.round(params.steps) } : {}),
-            ...(typeof params.cfgScale === 'number' ? { imgCfgScale: params.cfgScale } : {}),
-            ...(typeof params.seed === 'number' ? { imgSeed: Math.round(params.seed) } : {}),
-            ...(typeof params.sampler === 'string' ? { imgSampler: params.sampler } : {}),
-            ...(typeof params.scheduler === 'string' ? { imgScheduler: params.scheduler } : {}),
-            ...(typeof params.negativePrompt === 'string' ? { imgNegativePrompt: params.negativePrompt } : {}),
-            ...(typeof params.denoisingStrength === 'number'
-              ? { imgDenoisingStrength: params.denoisingStrength }
+            ...(workPatch.sdStudio
+              ? { sdStudio: resolveSdStudioSettings({ ...resolveSdStudioSettings(base.sdStudio), ...workPatch.sdStudio }) }
               : {}),
-            ...(customLoras ? { activeLoras: customLoras } : {}),
+          };
+          const syncedGenPatch = syncActivePerModelWorkState(
+            base,
+            {
+              ...workPatch,
+              ...(rawEffSettings.sdStudio ? { sdStudio: rawEffSettings.sdStudio } : {}),
+            },
+            promptPrefixIdOverride
+          );
+          const effSettings: EngineSettings = {
+            ...rawEffSettings,
+            ...(syncedGenPatch.sdStudio ? { sdStudio: syncedGenPatch.sdStudio } : {}),
           };
 
           const controller = new AbortController();
@@ -933,12 +1036,19 @@ export function createRonaHostBridge(
             const elapsedMs = Date.now() - startedAt;
             let galleryItemId: string | undefined;
             if (params.saveToGallery !== false && result.dataUrl) {
-              const dims = await probeImageDimensions(result.dataUrl);
+              const dims =
+                result.width && result.height
+                  ? { width: result.width, height: result.height }
+                  : await probeImageDimensions(result.dataUrl);
               galleryItemId = `rona-gal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
               await saveGalleryImageToIdb(
                 {
                   id: galleryItemId,
                   dataUrl: result.dataUrl,
+                  ...(result.nativePath ? { nativePath: result.nativePath } : {}),
+                  ...(result.thumbnailDataUrl ? { thumbnailDataUrl: result.thumbnailDataUrl } : {}),
+                  ...(result.fileSize ? { fileSize: result.fileSize } : {}),
+                  ...(result.mimeType ? { mimeType: result.mimeType } : {}),
                   mediaType: 'image',
                   prompt,
                   negativePrompt: effSettings.imgNegativePrompt,
@@ -977,13 +1087,14 @@ export function createRonaHostBridge(
         // ==================== Gallery Bridge ====================
 
         case 'gallery.list': {
-          const all = await loadGalleryImagesFromIdb();
           const offset = typeof params.offset === 'number' && params.offset > 0 ? Math.floor(params.offset) : 0;
           const limit = typeof params.limit === 'number' && params.limit > 0 ? Math.floor(params.limit) : 50;
+          const page = await loadRecentGalleryImagesFromIdb(limit, offset);
           sendOk(
-            all.slice(offset, offset + limit).map((item) => ({
+            page.map((item) => ({
               id: item.id,
               dataUrl: item.dataUrl,
+              thumbnailDataUrl: item.thumbnailDataUrl,
               mediaType: item.mediaType || 'image',
               prompt: item.prompt,
               negativePrompt: item.negativePrompt,
@@ -1336,13 +1447,38 @@ export function createRonaHostBridge(
 
         case 'models.selectSdModel': {
           const modelId = typeof params.modelId === 'string' ? params.modelId : '';
-          const base = options.getSettings();
+          let base = options.getSettings();
+          if (params.currentWorkState && typeof params.currentWorkState === 'object') {
+            const { patch: curPatch, promptPrefixIdOverride } = applyStudioWorkFieldsToSettings(
+              base,
+              params.currentWorkState as Record<string, unknown>
+            );
+            const syncedCur = syncActivePerModelWorkState(base, curPatch, promptPrefixIdOverride);
+            base = {
+              ...base,
+              ...syncedCur,
+              ...(syncedCur.sdStudio ? { sdStudio: resolveSdStudioSettings(syncedCur.sdStudio) } : {}),
+            };
+          }
           const studio = resolveSdStudioSettings(base.sdStudio);
           const target = studio.models.find((m) => m.id === modelId);
           if (!target) throw new Error('선택한 SD 모델을 찾을 수 없습니다.');
           const patch = buildSettingsPatchForSdModelSwitch(base, target);
           const updated = applySettingsPatch({ ...patch, imageBackend: 'sd' });
           sendOk(await buildSdStudioSnapshot(updated));
+          return;
+        }
+
+        case 'models.openSdModelConfig': {
+          if (!options.onOpenSdModelConfig) {
+            sendOk(null);
+            return;
+          }
+          await options.onOpenSdModelConfig({
+            modelId: typeof params.modelId === 'string' ? params.modelId : undefined,
+            isNew: Boolean(params.isNew),
+          });
+          sendOk(await buildSdStudioSnapshot(options.getSettings()));
           return;
         }
 
@@ -1380,16 +1516,11 @@ export function createRonaHostBridge(
           const nextModels = existing
             ? studio.models.map((m) => (m.id === id ? mergedModel : m))
             : [mergedModel, ...studio.models];
-          syncSdModelsRegistry(nextModels, base.activeLoras || []);
-          const nextStudio = {
-            ...studio,
-            models: nextModels,
-            selectedModelId: id,
-          };
+          const switchPatch = buildSettingsPatchForSdModelSwitch(base, mergedModel, { nextModels });
+          syncSdModelsRegistry(nextModels, switchPatch.activeLoras || base.activeLoras || []);
           const updated = applySettingsPatch({
+            ...switchPatch,
             imageBackend: 'sd',
-            sdModelName: mergedModel.name,
-            sdStudio: nextStudio,
           });
           sendOk(await buildSdStudioSnapshot(updated));
           return;
@@ -1408,16 +1539,36 @@ export function createRonaHostBridge(
             }
           }
           const nextModels = studio.models.filter((m) => m.id !== modelId);
-          const nextSelected =
-            studio.selectedModelId === modelId ? nextModels[0]?.id || '' : studio.selectedModelId;
-          syncSdModelsRegistry(nextModels, base.activeLoras || []);
-          const updated = applySettingsPatch({
-            sdStudio: {
-              ...studio,
-              models: nextModels,
-              selectedModelId: nextSelected,
-            },
-          });
+          const nextPerModel = { ...(studio.sdPerModelSettings || {}) };
+          delete nextPerModel[modelId];
+          const clearedSelected = studio.selectedModelId === modelId;
+          let deletePatch: Partial<EngineSettings>;
+          if (clearedSelected && nextModels.length > 0) {
+            const baseWithoutDeleted: EngineSettings = {
+              ...base,
+              sdStudio: {
+                ...studio,
+                models: nextModels,
+                selectedModelId: '',
+                sdPerModelSettings: nextPerModel,
+              },
+            };
+            deletePatch = buildSettingsPatchForSdModelSwitch(baseWithoutDeleted, nextModels[0], {
+              nextModels,
+            });
+          } else {
+            deletePatch = {
+              ...(clearedSelected ? { sdModelName: '' } : {}),
+              sdStudio: {
+                ...studio,
+                models: nextModels,
+                selectedModelId: clearedSelected ? '' : studio.selectedModelId,
+                sdPerModelSettings: nextPerModel,
+              },
+            };
+          }
+          syncSdModelsRegistry(nextModels, deletePatch.activeLoras || base.activeLoras || []);
+          const updated = applySettingsPatch(deletePatch);
           sendOk(await buildSdStudioSnapshot(updated));
           return;
         }

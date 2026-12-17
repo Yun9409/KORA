@@ -278,6 +278,15 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean sdHtpDevicesProbed = false;
     private volatile List<String> sdDetectedHtpDevices = Collections.emptyList();
     private volatile int sdDetectedHexagonArch = 0;
+    private volatile int sdDetectedPhysicalCdspCount = 1;
+    private volatile String sdHexagonSupportCheckedDir = null;
+    private volatile boolean sdHexagonSupportCached = false;
+    private volatile int sdLiveStep = 0;
+    private volatile int sdLiveTotalSteps = 0;
+    private static final Pattern SD_PROGRESS_STEP_PAT = Pattern.compile(
+        "\\|\\s*(\\d+)\\s*/\\s*(\\d+)\\s*-\\s*[\\d.]+\\s*(?:s/it|it/s)",
+        Pattern.CASE_INSENSITIVE
+    );
     private volatile String sdFallbackReason = "";
     private volatile String sdDiagnosticSummary = "";
     private volatile String sdLoadedComponentsSummary = "";
@@ -1714,22 +1723,31 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private boolean hasSdHexagonSupport(String nativeDir) {
-        if (nativeDir == null || nativeDir.isEmpty() || !hasFastRpcDriverOrDevice()) {
+        if (nativeDir == null || nativeDir.isEmpty()) {
             return false;
         }
-        File dir = new File(nativeDir);
-        if (!dir.isDirectory()) return false;
-        if (new File(dir, "libggml-hexagon.so").exists()) return true;
-        File[] files = dir.listFiles();
-        if (files != null) {
-            for (File f : files) {
-                String n = f.getName().toLowerCase(Locale.ROOT);
-                if (n.startsWith("libggml-htp-sd-") && n.endsWith(".so")) {
-                    return true;
+        if (nativeDir.equals(sdHexagonSupportCheckedDir)) {
+            return sdHexagonSupportCached;
+        }
+        boolean supported = false;
+        if (hasFastRpcDriverOrDevice()) {
+            File dir = new File(nativeDir);
+            if (dir.isDirectory()) {
+                File[] files = dir.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        String n = f.getName().toLowerCase(Locale.ROOT);
+                        if (n.startsWith("libggml-htp-sd-") && n.endsWith(".so")) {
+                            supported = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
-        return false;
+        sdHexagonSupportCached = supported;
+        sdHexagonSupportCheckedDir = nativeDir;
+        return supported;
     }
 
     private synchronized List<String> probeSdHexagonDevices(File sdBin) {
@@ -1779,6 +1797,8 @@ public class KoraOnDevicePlugin extends Plugin {
             reader.join(600L);
             Pattern htpPat = Pattern.compile("\\b(HTP[0-3])\\b", Pattern.CASE_INSENSITIVE);
             Pattern archPat = Pattern.compile("v(73|75|79|81|85)\\b", Pattern.CASE_INSENSITIVE);
+            Pattern physPat = Pattern.compile("\\b(?:phys=|instance-id\\s+)(\\d+)\\b", Pattern.CASE_INSENSITIVE);
+            final HashSet<Integer> physIds = new HashSet<>();
             synchronized (lines) {
                 for (String line : lines) {
                     String lower = line.toLowerCase(Locale.ROOT);
@@ -1795,7 +1815,16 @@ public class KoraOnDevicePlugin extends Plugin {
                             detectedArch = Integer.parseInt(am.group(1));
                         } catch (NumberFormatException ignored) {}
                     }
+                    Matcher pm = physPat.matcher(line);
+                    while (pm.find()) {
+                        try {
+                            physIds.add(Integer.parseInt(pm.group(1)));
+                        } catch (NumberFormatException ignored) {}
+                    }
                 }
+            }
+            if (!physIds.isEmpty()) {
+                sdDetectedPhysicalCdspCount = Math.max(1, physIds.size());
             }
         } catch (Throwable ignored) {
             if (proc != null) {
@@ -5879,7 +5908,161 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("hasHexagon", hasSdHexagonSupport(getContext().getApplicationInfo().nativeLibraryDir));
         ret.put("detectedHtpDevices", new JSONArray(sdDetectedHtpDevices));
         ret.put("hexagonArch", sdDetectedHexagonArch);
+        ret.put("physicalCdspCount", sdDetectedPhysicalCdspCount);
+        ret.put("liveStep", alive ? sdLiveStep : 0);
+        ret.put("liveTotalSteps", alive ? sdLiveTotalSteps : 0);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pollSdJob(PluginCall call) {
+        final String pollUrl = safeTrimStr(call.getString("url", ""));
+        final String token = safeTrimStr(call.getString("token", ""));
+        final int timeoutMs = Math.max(2000, Math.min(60000, safeInt(call, "timeoutMs", 15000)));
+        final boolean saveCompletedToDisk = safeBool(call, "saveCompletedToDisk", true);
+
+        if (!pollUrl.startsWith("http://127.0.0.1:") && !pollUrl.startsWith("http://localhost:")) {
+            call.reject("Invalid local SD poll URL");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL u = new URL(pollUrl);
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(Math.min(timeoutMs, 5000));
+                conn.setReadTimeout(timeoutMs);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Cache-Control", "no-store");
+                if (!token.isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + token);
+                }
+
+                int code = conn.getResponseCode();
+                InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                if (is != null) {
+                    byte[] buf = new byte[16384];
+                    int read;
+                    while ((read = is.read(buf)) != -1) {
+                        baos.write(buf, 0, read);
+                    }
+                    is.close();
+                }
+                final String body = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                if (code < 200 || code >= 300) {
+                    final String snippet = body.length() > 260 ? body.substring(0, 260) : body;
+                    call.reject("HTTP " + code + (snippet.isEmpty() ? "" : (": " + snippet)));
+                    return;
+                }
+
+                final JSONObject root = body.isEmpty() ? new JSONObject() : new JSONObject(body);
+                final String status = root.optString("status", "");
+                if ("completed".equals(status) && saveCompletedToDisk) {
+                    JSONObject resultObj = root.optJSONObject("result");
+                    JSONArray imagesArr = resultObj != null ? resultObj.optJSONArray("images") : null;
+                    JSONObject firstImg = (imagesArr != null && imagesArr.length() > 0) ? imagesArr.optJSONObject(0) : null;
+                    String rawB64 = firstImg != null ? firstImg.optString("b64_json", "") : "";
+                    if (!rawB64.isEmpty()) {
+                        int commaIdx = rawB64.indexOf(',');
+                        if (rawB64.startsWith("data:") && commaIdx >= 0) {
+                            rawB64 = rawB64.substring(commaIdx + 1);
+                        }
+                        byte[] imgBytes = Base64.decode(rawB64, Base64.DEFAULT);
+                        String mime = "image/png";
+                        String ext = ".png";
+                        if (imgBytes.length >= 3 && (imgBytes[0] & 0xFF) == 0xFF && (imgBytes[1] & 0xFF) == 0xD8) {
+                            mime = "image/jpeg";
+                            ext = ".jpg";
+                        } else if (imgBytes.length >= 12
+                            && imgBytes[0] == 'R' && imgBytes[1] == 'I' && imgBytes[2] == 'F' && imgBytes[3] == 'F'
+                            && imgBytes[8] == 'W' && imgBytes[9] == 'E' && imgBytes[10] == 'B' && imgBytes[11] == 'P') {
+                            mime = "image/webp";
+                            ext = ".webp";
+                        }
+
+                        File outDir = new File(getContext().getFilesDir(), "rona_generated_images");
+                        if (!outDir.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            outDir.mkdirs();
+                        }
+                        ensureNoMediaFile(outDir, false);
+                        File outFile = new File(outDir, "sd_" + System.currentTimeMillis() + "_" + (int) (Math.random() * 100000) + ext);
+                        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                            fos.write(imgBytes);
+                            fos.flush();
+                        }
+
+                        BitmapFactory.Options boundsOpts = new BitmapFactory.Options();
+                        boundsOpts.inJustDecodeBounds = true;
+                        BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.length, boundsOpts);
+                        int imgW = Math.max(0, boundsOpts.outWidth);
+                        int imgH = Math.max(0, boundsOpts.outHeight);
+
+                        String thumbDataUrl = "";
+                        try {
+                            int maxSrcDim = Math.max(imgW, imgH);
+                            int sampleSize = 1;
+                            while (maxSrcDim / (sampleSize * 2) >= 320) {
+                                sampleSize *= 2;
+                            }
+                            BitmapFactory.Options thumbOpts = new BitmapFactory.Options();
+                            thumbOpts.inSampleSize = sampleSize;
+                            Bitmap decoded = BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.length, thumbOpts);
+                            if (decoded != null) {
+                                Bitmap thumbBmp = decoded;
+                                int dw = decoded.getWidth();
+                                int dh = decoded.getHeight();
+                                if (dw > 320 || dh > 320) {
+                                    float scale = 320f / (float) Math.max(dw, dh);
+                                    int tw = Math.max(1, Math.round(dw * scale));
+                                    int th = Math.max(1, Math.round(dh * scale));
+                                    thumbBmp = Bitmap.createScaledBitmap(decoded, tw, th, true);
+                                    if (thumbBmp != decoded) {
+                                        decoded.recycle();
+                                    }
+                                }
+                                ByteArrayOutputStream thumbOut = new ByteArrayOutputStream();
+                                thumbBmp.compress(Bitmap.CompressFormat.JPEG, 82, thumbOut);
+                                thumbBmp.recycle();
+                                thumbDataUrl = "data:image/jpeg;base64," + Base64.encodeToString(thumbOut.toByteArray(), Base64.NO_WRAP);
+                            }
+                        } catch (Throwable ignoredThumb) {
+                            thumbDataUrl = "";
+                        }
+
+                        Object genInfoVal = firstImg != null ? firstImg.opt("generation_info") : null;
+                        final String genInfoStr = genInfoVal instanceof JSONObject
+                            ? genInfoVal.toString()
+                            : (genInfoVal != null && genInfoVal != JSONObject.NULL ? String.valueOf(genInfoVal) : "");
+
+                        JSObject completedRet = new JSObject();
+                        completedRet.put("status", "completed");
+                        completedRet.put("savedToDisk", true);
+                        completedRet.put("filePath", outFile.getAbsolutePath());
+                        completedRet.put("mimeType", mime);
+                        completedRet.put("width", imgW);
+                        completedRet.put("height", imgH);
+                        completedRet.put("fileSize", imgBytes.length);
+                        completedRet.put("thumbnailDataUrl", thumbDataUrl);
+                        completedRet.put("generationInfo", genInfoStr);
+                        call.resolve(completedRet);
+                        return;
+                    }
+                }
+
+                call.resolve(JSObject.fromJSONObject(root));
+            } catch (Exception e) {
+                call.reject("SD job poll failed: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        });
     }
 
     @PluginMethod
@@ -6413,6 +6596,8 @@ public class KoraOnDevicePlugin extends Plugin {
         sdTimingCycleDone = false;
         sdTimingCycleOpen = false;
         sdLastTimingSummary = "";
+        sdLiveStep = 0;
+        sdLiveTotalSteps = 0;
         sdVulkanCompatLevel = effCompat;
         sdVulkanSafeActive = isSafeOrCompat;
         synchronized (sdLogRing) {
@@ -6663,11 +6848,21 @@ public class KoraOnDevicePlugin extends Plugin {
             sdBackendOffloadSuffix = "";
             sdActiveBackend = "CPU";
         } else if (useHexagon) {
-            final List<String> htpList = (selectedHtpDevices != null && !selectedHtpDevices.isEmpty())
+            final List<String> requestedList = (selectedHtpDevices != null && !selectedHtpDevices.isEmpty())
                 ? selectedHtpDevices
                 : Collections.singletonList("HTP0");
-            final String primaryHtp = htpList.get(0);
-            final String diffusionHtp = htpList.size() > 1 ? String.join("&", htpList) : primaryHtp;
+            // On single physical CDSP mobile SoCs, fanning out into 4 virtual HTP sessions with disk streaming
+            // multiplies FastRPC/VTCM/graph-cut overhead without adding NPU hardware or avoiding disk streaming.
+            final List<String> effectiveHtpList;
+            if (requestedList.size() > 1 && sdDetectedPhysicalCdspCount <= 1) {
+                effectiveHtpList = useParamsEviction
+                    ? Collections.singletonList(requestedList.get(0))
+                    : requestedList.subList(0, Math.min(2, requestedList.size()));
+            } else {
+                effectiveHtpList = requestedList;
+            }
+            final String primaryHtp = effectiveHtpList.get(0);
+            final String diffusionHtp = effectiveHtpList.size() > 1 ? String.join("&", effectiveHtpList) : primaryHtp;
             final boolean offloadTeToCpuHex = "on".equalsIgnoreCase(keepClipOnCpu);
             final boolean offloadVaeToCpuHex = forceVaeOnCpu || "on".equalsIgnoreCase(keepVaeOnCpu);
             final boolean offloadCnToCpuHex = !controlNetPath.isEmpty() && "on".equalsIgnoreCase(keepControlNetOnCpu);
@@ -6683,21 +6878,23 @@ public class KoraOnDevicePlugin extends Plugin {
             resolvedBackendArg = String.join(",", backendParts);
             cmd.add("--backend");
             cmd.add(resolvedBackendArg);
-            if (htpList.size() > 1) {
+            if (effectiveHtpList.size() > 1) {
                 cmd.add("--split-mode");
                 cmd.add("layer");
             }
             cmd.add("--auto-fit");
             cmd.add(effAutoFitArg);
 
+            final int sessionDiv = Math.max(1, effectiveHtpList.size());
             if (vramBudgetMb > 0) {
-                double userVramGiB = Math.max(1.0, Math.min(12.0, vramBudgetMb / 1024.0));
+                double userVramGiB = Math.max(1.0, Math.min(12.0, (vramBudgetMb / 1024.0) / sessionDiv));
                 cmd.add("--max-vram");
                 cmd.add(String.format(Locale.US, "%.2f", userVramGiB));
             } else {
                 double archCapGiB = resolveSdHexagonArchCapGiB(sdDetectedHexagonArch);
                 double hexAvailHeadroom = availGiB > 0.0 ? Math.max(1.0, availGiB - 2.2) : archCapGiB;
-                double safeHexVramGiB = Math.max(1.0, Math.min(hexAvailHeadroom, archCapGiB));
+                double perSessionHeadroom = Math.max(1.0, hexAvailHeadroom / sessionDiv);
+                double safeHexVramGiB = Math.max(1.0, Math.min(perSessionHeadroom, archCapGiB));
                 cmd.add("--max-vram");
                 cmd.add(String.format(Locale.US, "%.2f", safeHexVramGiB));
             }
@@ -6722,7 +6919,7 @@ public class KoraOnDevicePlugin extends Plugin {
             if (offloadVaeToCpuHex) suffixParts.add("VAE:CPU");
             if (offloadCnToCpuHex) suffixParts.add("CN:CPU");
             sdBackendOffloadSuffix = suffixParts.isEmpty() ? "" : (" · " + String.join(" · ", suffixParts));
-            String htpLabel = htpList.size() > 1 ? String.join("+", htpList) : primaryHtp;
+            String htpLabel = effectiveHtpList.size() > 1 ? String.join("+", effectiveHtpList) : primaryHtp;
             sdActiveBackend = "Hexagon NPU (" + htpLabel + ")" + sdBackendOffloadSuffix;
         } else if (useOpenCl) {
             List<String> backendOverrides = new ArrayList<>();
@@ -6876,8 +7073,16 @@ public class KoraOnDevicePlugin extends Plugin {
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
         int maxHtpIdx = 0;
-        if (useHexagon && selectedHtpDevices != null) {
-            for (String dev : selectedHtpDevices) {
+        final List<String> activeHtpDevices;
+        if (useHexagon && selectedHtpDevices != null && !selectedHtpDevices.isEmpty()) {
+            if (selectedHtpDevices.size() > 1 && sdDetectedPhysicalCdspCount <= 1) {
+                activeHtpDevices = useParamsEviction
+                    ? Collections.singletonList(selectedHtpDevices.get(0))
+                    : selectedHtpDevices.subList(0, Math.min(2, selectedHtpDevices.size()));
+            } else {
+                activeHtpDevices = selectedHtpDevices;
+            }
+            for (String dev : activeHtpDevices) {
                 if (dev != null && dev.length() == 4 && dev.startsWith("HTP")) {
                     int idx = dev.charAt(3) - '0';
                     if (idx > maxHtpIdx && idx <= 3) {
@@ -6885,6 +7090,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
             }
+        } else {
+            activeHtpDevices = selectedHtpDevices;
         }
         final int htpSessionCount = useHexagon ? Math.max(1, Math.min(4, maxHtpIdx + 1)) : 1;
         configureNativeAcceleratorEnv(pb, useCpuOnly ? "cpu" : (useHexagon ? "hexagon" : (useOpenCl ? "opencl" : "vulkan")), htpSessionCount, isSafeOrCompat);
@@ -6915,12 +7122,17 @@ public class KoraOnDevicePlugin extends Plugin {
             sdEnv.remove("LD_LIBRARY_PATH");
             sdEnv.remove("GGML_HEXAGON_ARCH");
             sdEnv.remove("GGML_HEXAGON_POWER_MODE");
-            String hexDevicesStr = (selectedHtpDevices != null && !selectedHtpDevices.isEmpty())
-                ? String.join(",", selectedHtpDevices)
+            String hexDevicesStr = (activeHtpDevices != null && !activeHtpDevices.isEmpty())
+                ? String.join(",", activeHtpDevices)
                 : "HTP0";
+            String collapseNote = (selectedHtpDevices != null && activeHtpDevices != null
+                && selectedHtpDevices.size() > activeHtpDevices.size())
+                ? (",collapsed=" + selectedHtpDevices.size() + "->" + activeHtpDevices.size() + "(cdsp=" + sdDetectedPhysicalCdspCount + ")")
+                : "";
             sdEnv.put("GGML_HEXAGON_DEVICES", String.valueOf(htpSessionCount));
             sdEnv.put("KORA_OPENCL_DISABLE", "1");
             oclTuningDiag = " | htp(devices=" + hexDevicesStr + ",sessions=" + htpSessionCount
+                + collapseNote
                 + ",libhtp=" + (!safeTrimStr(sdEnv.get("GGML_HEXAGON_LIBHTP_DIR")).isEmpty() ? "ok" : "missing") + ")";
         } else if (useOpenCl) {
             // CRITICAL (1:1 parity with llama-server OpenCL in configureNativeAcceleratorEnv):
@@ -7114,7 +7326,8 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         });
 
-        long deadline = System.currentTimeMillis() + 120_000L;
+        final long bootTimeoutMs = useHexagon ? 45_000L : 90_000L;
+        long deadline = System.currentTimeMillis() + bootTimeoutMs;
         while (System.currentTimeMillis() < deadline) {
             if (!proc.isAlive()) {
                 try {
@@ -7221,6 +7434,8 @@ public class KoraOnDevicePlugin extends Plugin {
         sdTimingCycleDone = false;
         sdTimingCycleOpen = false;
         sdLastTimingSummary = "";
+        sdLiveStep = 0;
+        sdLiveTotalSteps = 0;
         synchronized (sdLogRing) {
             sdLogRing.clear();
         }
@@ -7423,6 +7638,22 @@ public class KoraOnDevicePlugin extends Plugin {
                     sdCurrentStage = "loading";
                 }
             }
+
+            Matcher stepMatcher = SD_PROGRESS_STEP_PAT.matcher(line);
+            if (stepMatcher.find()) {
+                try {
+                    int parsedStep = Integer.parseInt(stepMatcher.group(1));
+                    int parsedTotal = Integer.parseInt(stepMatcher.group(2));
+                    if (parsedTotal > 0 && parsedStep >= 0 && parsedStep <= parsedTotal) {
+                        openSdTimingCycleIfNeeded(false);
+                        sdCurrentStage = "sampling";
+                        if (parsedStep > sdLiveStep || parsedTotal != sdLiveTotalSteps) {
+                            sdLiveStep = parsedStep;
+                            sdLiveTotalSteps = parsedTotal;
+                        }
+                    }
+                } catch (NumberFormatException ignored) {}
+            }
         }
         synchronized (sdLogRing) {
             if (sdLogRing.size() >= 100) sdLogRing.removeFirst();
@@ -7467,6 +7698,8 @@ public class KoraOnDevicePlugin extends Plugin {
             sdTimingCycleDone = false;
             sdTimingCycleOpen = true;
             sdLastTimingSummary = "";
+            sdLiveStep = 0;
+            sdLiveTotalSteps = 0;
             sdTimingCycleId++;
         }
     }

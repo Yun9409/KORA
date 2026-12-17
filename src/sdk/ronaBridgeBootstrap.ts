@@ -411,11 +411,17 @@ export function buildRonaBootstrapScript(options: {
       getStatus: function () { return sendRpc('models.getStatus'); },
       listSdVault: function () { return sendRpc('models.listSdVault'); },
       pickSdFile: function (opts) { return sendRpc('models.pickSdFile', opts || {}); },
-      selectSdModel: function (modelId) { return sendRpc('models.selectSdModel', { modelId: modelId }); },
+      selectSdModel: function (modelId, currentWorkState) {
+        return sendRpc('models.selectSdModel', {
+          modelId: modelId,
+          currentWorkState: currentWorkState || undefined
+        });
+      },
       saveSdModel: function (model) { return sendRpc('models.saveSdModel', { model: model || {} }); },
       deleteSdModel: function (modelId, deleteVaultFile) {
         return sendRpc('models.deleteSdModel', { modelId: modelId, deleteVaultFile: Boolean(deleteVaultFile) });
       },
+      openSdModelConfig: function (opts) { return sendRpc('models.openSdModelConfig', opts || {}); },
       saveLoraMeta: function (key, meta) { return sendRpc('models.saveLoraMeta', { key: key, meta: meta || {} }); },
       convertSdModel: function (opts) { return sendRpc('models.convertSdModel', opts || {}); },
       stopSdEngine: function () { return sendRpc('models.stopSdEngine'); },

@@ -20,7 +20,13 @@ export function resolveGalleryPosterUrl(item?: Partial<GeneratedImageItem> | nul
   if (item.thumbnailDataUrl && item.thumbnailDataUrl.startsWith('data:image/')) {
     return item.thumbnailDataUrl;
   }
-  if (item.dataUrl && item.dataUrl.startsWith('data:image/')) {
+  if (
+    item.dataUrl &&
+    (item.dataUrl.startsWith('data:image/') ||
+      item.dataUrl.startsWith('http://localhost/') ||
+      item.dataUrl.startsWith('https://localhost/') ||
+      item.dataUrl.startsWith('capacitor://'))
+  ) {
     return item.dataUrl;
   }
   return '';
@@ -980,9 +986,140 @@ export async function loadGalleryImagesFromIdb(): Promise<GeneratedImageItem[]> 
   }
 }
 
+export async function loadRecentGalleryImagesFromIdb(
+  limit: number,
+  offset = 0,
+): Promise<GeneratedImageItem[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  const safeLimit = Math.max(1, Math.floor(limit));
+  const safeOffset = Math.max(0, Math.floor(offset));
+  const needCount = safeOffset + safeLimit;
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openGalleryDb();
+    const result = await new Promise<GeneratedImageItem[] | null>((resolve) => {
+      try {
+        const tx = db!.transaction(STORE_IMAGES, 'readonly');
+        const store = tx.objectStore(STORE_IMAGES);
+        if (!store.indexNames.contains('createdAt')) {
+          resolve(null);
+          return;
+        }
+        const index = store.index('createdAt');
+        const cursorReq = index.openCursor(null, 'prev');
+        const collected: GeneratedImageItem[] = [];
+        const seenIds = new Set<string>();
+        const seenHashes = new Set<string>();
+        const seenFingerprints = new Set<string>();
+        const seenNativePaths = new Set<string>();
+        const seenMediaUris = new Set<string>();
+        const seenNameSizeKeys = new Set<string>();
+
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (!cursor) {
+            resolve(collected);
+            return;
+          }
+          const item = cursor.value as GeneratedImageItem;
+          if (
+            isRenderableGalleryItem(item) &&
+            !isExcludedGameGalleryItem(item) &&
+            !isGalleryItemTombstoned(toTombstoneTarget(item))
+          ) {
+            const hash = (item.contentHash || '').trim().toLowerCase();
+            const fp = computeDataUrlFingerprint(item.dataUrl);
+            const normPath = normalizeNativePath(item.nativePath);
+            const uri = (item.mediaUri || '').trim();
+            const fn = extractCandidateFileName(item);
+            const size =
+              item.fileSize && item.fileSize > 0
+                ? item.fileSize
+                : estimateDataUrlByteSize(item.dataUrl);
+            const nsKey = buildNameSizeKey(fn, size);
+            const isDup =
+              seenIds.has(item.id) ||
+              (hash !== '' && seenHashes.has(hash)) ||
+              (fp !== '' && seenFingerprints.has(fp)) ||
+              (normPath !== '' && seenNativePaths.has(normPath)) ||
+              (uri !== '' && seenMediaUris.has(uri)) ||
+              (nsKey !== '' && seenNameSizeKeys.has(nsKey));
+            if (!isDup) {
+              seenIds.add(item.id);
+              if (hash) seenHashes.add(hash);
+              if (fp) seenFingerprints.add(fp);
+              if (normPath) seenNativePaths.add(normPath);
+              if (uri) seenMediaUris.add(uri);
+              if (nsKey) seenNameSizeKeys.add(nsKey);
+              collected.push(item);
+              if (collected.length >= needCount) {
+                resolve(collected);
+                return;
+              }
+            }
+          }
+          cursor.continue();
+        };
+        cursorReq.onerror = () => resolve(null);
+        tx.onerror = () => resolve(null);
+        tx.onabort = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (result !== null) {
+      return result.slice(safeOffset, safeOffset + safeLimit);
+    }
+  } catch {
+    // Fallback to full load below
+  } finally {
+    db?.close();
+  }
+  const full = await loadGalleryImagesFromIdb();
+  return full.slice(safeOffset, safeOffset + safeLimit);
+}
+
 export function probeImageDimensions(
   dataUrl: string,
 ): Promise<{ width: number; height: number }> {
+  // Fast synchronous IHDR parse for PNG data URLs without decoding full bitmap on main thread
+  if (typeof dataUrl === 'string' && /^data:image\/png;base64,/i.test(dataUrl)) {
+    try {
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx > 0) {
+        const headB64 = dataUrl.slice(commaIdx + 1, commaIdx + 45).replace(/\s+/g, '');
+        if (headB64.length >= 32) {
+          const bin = atob(headB64.slice(0, 32));
+          if (
+            bin.length >= 24 &&
+            bin.charCodeAt(0) === 0x89 &&
+            bin.charCodeAt(1) === 0x50 &&
+            bin.charCodeAt(2) === 0x4e &&
+            bin.charCodeAt(3) === 0x47 &&
+            bin.slice(12, 16) === 'IHDR'
+          ) {
+            const w =
+              ((bin.charCodeAt(16) << 24) |
+                (bin.charCodeAt(17) << 16) |
+                (bin.charCodeAt(18) << 8) |
+                bin.charCodeAt(19)) >>>
+              0;
+            const h =
+              ((bin.charCodeAt(20) << 24) |
+                (bin.charCodeAt(21) << 16) |
+                (bin.charCodeAt(22) << 8) |
+                bin.charCodeAt(23)) >>>
+              0;
+            if (w > 0 && h > 0 && w <= 32768 && h <= 32768) {
+              return Promise.resolve({ width: w, height: h });
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall through to Image probe
+    }
+  }
   return new Promise((resolve) => {
     if (typeof Image === 'undefined') {
       resolve({ width: 1024, height: 1024 });
