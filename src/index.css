@@ -1056,6 +1056,27 @@
   }
 }
 
+/* Suspend GPU backdrop-filter blur compositing while local SD image generation is running
+   so WebView Skia blur passes do not contend with Adreno OpenCL / Vulkan compute queues */
+:root[data-sd-generating="true"] .kora-header,
+:root[data-sd-generating="true"] .kora-glass-bar,
+:root[data-sd-generating="true"] .kora-composer-bar,
+:root[data-sd-generating="true"] .kora-glass-dark,
+:root[data-sd-generating="true"] .kora-liquid-t1 {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-sd-generating="true"] .kora-header,
+:root[data-sd-generating="true"] .kora-glass-bar,
+:root[data-sd-generating="true"] .kora-composer-bar {
+  background-color: var(--kora-surface-1);
+}
+
+:root[data-sd-generating="true"] .kora-glass-dark {
+  background-color: rgba(14, 16, 22, 0.94);
+}
+
 /* Ensure both light and dark native <select> option popups stay legible */
 select option,
 select optgroup {

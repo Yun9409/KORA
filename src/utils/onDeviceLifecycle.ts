@@ -928,6 +928,7 @@ function withLocalEngineLock<T>(fn: () => Promise<T>): Promise<T> {
 function dispatchEngineMemoryTrim(): void {
   try {
     if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kora:engine-memory-trim'));
       window.dispatchEvent(new CustomEvent('kora:engine-unloaded'));
     }
   } catch {
@@ -2109,6 +2110,13 @@ export async function dedicateResourcesForLocalImageGeneration(options?: {
   onStatus?: (msg: string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kora:engine-memory-trim'));
+    }
+  } catch {
+    // Ignore event dispatch failure
+  }
   if (!isNativeAndroidApp()) return;
 
   // Fast-path: when sd-server is already alive and no local LLM/LiteRT/AICore/MLKit is active,
@@ -2254,6 +2262,9 @@ export async function runWithImageBackendLifecycle<T>(
     if (localImage) {
       activeImageRequests += 1;
       acquiredImageSlot = true;
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.sdGenerating = 'true';
+      }
       activityId = pushLocalActivity('image', options?.activityLabel || '로컬 이미지 (SD) 생성 중…');
       await dedicateResourcesForLocalImageGeneration({
         onStatus: options?.onStatus,
@@ -2269,6 +2280,9 @@ export async function runWithImageBackendLifecycle<T>(
   } finally {
     if (acquiredImageSlot) {
       activeImageRequests = Math.max(0, activeImageRequests - 1);
+      if (activeImageRequests === 0 && typeof document !== 'undefined') {
+        delete document.documentElement.dataset.sdGenerating;
+      }
     }
     if (activityId !== -1) {
       popLocalActivity(activityId);

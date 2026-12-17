@@ -157,6 +157,120 @@ function buildLanaSliderProgressStyle(value: number, min: number, max: number): 
   } as React.CSSProperties;
 }
 
+const LanaElapsedBadge: React.FC<{
+  generating: boolean;
+  startedAt: number | null;
+  finishedAt: number | null;
+  totalElapsedSec: number | null;
+  className: string;
+}> = React.memo(({ generating, startedAt, finishedAt, totalElapsedSec, className }) => {
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!generating || startedAt === null) return;
+    setNowTickMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowTickMs(Date.now());
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [generating, startedAt]);
+
+  const activeElapsedSec =
+    generating && startedAt !== null
+      ? Math.max(0, ((nowTickMs >= startedAt ? nowTickMs : Date.now()) - startedAt) / 1000)
+      : totalElapsedSec !== null
+        ? totalElapsedSec
+        : startedAt !== null && finishedAt !== null
+          ? Math.max(0, (finishedAt - startedAt) / 1000)
+          : null;
+
+  if (activeElapsedSec === null || !Number.isFinite(activeElapsedSec)) return null;
+  return <span className={className}>{`총 ${activeElapsedSec.toFixed(1)}초`}</span>;
+});
+
+const MODEL_POSTER_THUMB_MAX_CHARS = 65_536;
+const MODEL_POSTER_THUMB_MAX_DIM = 320;
+const modelPosterThumbCache = new Map<string, string>();
+
+const EMPTY_GALLERY_HINTS: GeneratedImageItem[] = [];
+const GALLERY_POSTER_PRESENCE_HINT: GeneratedImageItem[] = [
+  {
+    id: '__poster_presence__',
+    dataUrl: '',
+    prompt: '',
+    negativePrompt: '',
+    width: 0,
+    height: 0,
+    steps: 0,
+    cfgScale: 0,
+    sampler: '',
+    seed: 0,
+    model: '',
+    backend: 'sd',
+    createdAt: '',
+  },
+];
+
+function downscalePosterDataUrl(rawUrl: string): Promise<string> {
+  if (
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined' ||
+    !rawUrl.startsWith('data:image/') ||
+    rawUrl.length <= MODEL_POSTER_THUMB_MAX_CHARS
+  ) {
+    return Promise.resolve(rawUrl);
+  }
+  const cacheKey = `${rawUrl.length}:${rawUrl.slice(0, 64)}:${rawUrl.slice(-64)}`;
+  const cached = modelPosterThumbCache.get(cacheKey);
+  if (cached) return Promise.resolve(cached);
+
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || MODEL_POSTER_THUMB_MAX_DIM;
+        const h = img.naturalHeight || MODEL_POSTER_THUMB_MAX_DIM;
+        const scale = Math.min(1, MODEL_POSTER_THUMB_MAX_DIM / Math.max(w, h));
+        const tw = Math.max(1, Math.round(w * scale));
+        const th = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, tw, th);
+        let thumb = canvas.toDataURL('image/webp', 0.82);
+        if (!thumb.startsWith('data:image/webp')) {
+          thumb = canvas.toDataURL('image/jpeg', 0.82);
+        }
+        const compact = thumb && thumb.length < rawUrl.length ? thumb : rawUrl;
+        if (modelPosterThumbCache.size >= 32) {
+          const oldest = modelPosterThumbCache.keys().next().value;
+          if (oldest) modelPosterThumbCache.delete(oldest);
+        }
+        modelPosterThumbCache.set(cacheKey, compact);
+        resolve(compact);
+      } catch {
+        resolve(rawUrl);
+      }
+    };
+    img.onerror = () => resolve(rawUrl);
+    img.src = rawUrl;
+  });
+}
+
+async function compactModelPosterMap(rawMap: Map<string, string>): Promise<Map<string, string>> {
+  if (rawMap.size === 0) return rawMap;
+  const entries = await Promise.all(
+    Array.from(rawMap.entries()).map(async ([k, url]) => [k, await downscalePosterDataUrl(url)] as const)
+  );
+  return new Map(entries);
+}
+
 const TriTogglePills: React.FC<{
   label: string;
   value?: SdTriState;
@@ -281,8 +395,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const toggleCard = (id: string) =>
     setOpenCards((prev) => ({ ...prev, [id]: !prev[id] }));
 
-  // Live catalog, gallery tile mapping, KORA vault discovery
-  const [galleryItems, setGalleryItems] = useState<GeneratedImageItem[]>([]);
+  // Live catalog, per-model lightweight poster thumbnail map, KORA vault discovery
+  const [galleryLatestByModel, setGalleryLatestByModel] = useState<Map<string, string>>(
+    () => new Map()
+  );
   const [serverModels, setServerModels] = useState<string[]>([]);
   const [serverLoras, setServerLoras] = useState<string[]>([]);
   const [serverUpscalers, setServerUpscalers] = useState<string[]>([]);
@@ -359,29 +475,31 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     photoMakerPreviewDataUrl,
   } = sdGenState;
 
-  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
-
   useEffect(() => {
-    if (!generating || startedAt === null) return;
-    setNowTickMs(Date.now());
-    const timer = window.setInterval(() => {
-      setNowTickMs(Date.now());
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [generating, startedAt]);
+    if (typeof document === 'undefined') return;
+    if (generating) {
+      document.documentElement.dataset.sdGenerating = 'true';
+    } else {
+      delete document.documentElement.dataset.sdGenerating;
+    }
+    return () => {
+      if (!sdGenState.generating) {
+        delete document.documentElement.dataset.sdGenerating;
+      }
+    };
+  }, [generating, sdGenState.generating]);
 
-  const activeElapsedSec =
-    generating && startedAt !== null
-      ? Math.max(0, ((nowTickMs >= startedAt ? nowTickMs : Date.now()) - startedAt) / 1000)
-      : totalElapsedSec !== null
-        ? totalElapsedSec
-        : startedAt !== null && finishedAt !== null
-          ? Math.max(0, (finishedAt - startedAt) / 1000)
-          : null;
+  const settledElapsedSec = !generating
+    ? totalElapsedSec !== null
+      ? totalElapsedSec
+      : startedAt !== null && finishedAt !== null
+        ? Math.max(0, (finishedAt - startedAt) / 1000)
+        : null
+    : null;
 
-  const elapsedLabel =
-    activeElapsedSec !== null && Number.isFinite(activeElapsedSec)
-      ? `총 ${activeElapsedSec.toFixed(1)}초`
+  const settledElapsedLabel =
+    settledElapsedSec !== null && Number.isFinite(settledElapsedSec)
+      ? `총 ${settledElapsedSec.toFixed(1)}초`
       : '';
 
   const setInitImageDataUrl = useCallback(
@@ -401,10 +519,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     []
   );
 
+  const galleryLoadSeqRef = useRef(0);
   const loadGallery = useCallback(async () => {
+    const seq = ++galleryLoadSeqRef.current;
     try {
       const list = await loadGalleryImagesFromIdb();
-      setGalleryItems(list);
+      const rawMap = buildModelLatestImageMap(list);
+      const compactMap = await compactModelPosterMap(rawMap);
+      if (seq === galleryLoadSeqRef.current) {
+        setGalleryLatestByModel(compactMap);
+      }
     } catch {
       // Ignore IDB errors
     }
@@ -413,14 +537,22 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   useEffect(() => {
     void loadGallery();
     const onUpdated = () => void loadGallery();
+    const onTrimThumbCache = () => {
+      modelPosterThumbCache.clear();
+    };
     window.addEventListener('kora:gallery-updated', onUpdated);
-    return () => window.removeEventListener('kora:gallery-updated', onUpdated);
+    window.addEventListener('kora:memory-cleanup', onTrimThumbCache);
+    window.addEventListener('kora:engine-memory-trim', onTrimThumbCache);
+    return () => {
+      galleryLoadSeqRef.current += 1;
+      window.removeEventListener('kora:gallery-updated', onUpdated);
+      window.removeEventListener('kora:memory-cleanup', onTrimThumbCache);
+      window.removeEventListener('kora:engine-memory-trim', onTrimThumbCache);
+    };
   }, [loadGallery]);
 
-  const galleryLatestByModel = useMemo(
-    () => buildModelLatestImageMap(galleryItems),
-    [galleryItems]
-  );
+  const galleryPosterHints =
+    galleryLatestByModel.size > 0 ? GALLERY_POSTER_PRESENCE_HINT : EMPTY_GALLERY_HINTS;
 
   // Discover KORA private vault files + native sd-server state
   const refreshVaultFiles = useCallback(() => {
@@ -516,17 +648,17 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
   const activeModelPoster = useMemo(() => {
     if (selectedModel) {
-      return findLatestGalleryImageForModel(selectedModel, galleryLatestByModel, galleryItems);
+      return findLatestGalleryImageForModel(selectedModel, galleryLatestByModel, galleryPosterHints);
     }
     if (safeSdModelName.trim()) {
       return findLatestGalleryImageForModel(
         { id: safeSdModelName, name: safeSdModelName },
         galleryLatestByModel,
-        galleryItems
+        galleryPosterHints
       );
     }
     return null;
-  }, [selectedModel, safeSdModelName, galleryLatestByModel, galleryItems]);
+  }, [selectedModel, safeSdModelName, galleryLatestByModel, galleryPosterHints]);
 
   const tagDictEntries = useMemo(() => {
     if (!tagDictOpen) return [];
@@ -1080,11 +1212,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         <span className="text-[var(--kora-accent-text)] font-semibold truncate">
                           {genProgress?.phase || '생성 중...'}
                         </span>
-                        {elapsedLabel && (
-                          <span className="font-mono font-bold tabular-nums whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded-md bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] text-[10.5px]">
-                            {elapsedLabel}
-                          </span>
-                        )}
+                        <LanaElapsedBadge
+                          generating={generating}
+                          startedAt={startedAt}
+                          finishedAt={finishedAt}
+                          totalElapsedSec={totalElapsedSec}
+                          className="font-mono font-bold tabular-nums whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded-md bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] text-[10.5px]"
+                        />
                       </div>
                       <span className="text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap shrink-0">
                         {progressPercent}% · {currentStep}/{totalSteps}
@@ -1095,7 +1229,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     </div>
                     <div className="w-full h-1.5 rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
                       <div
-                        className="h-full bg-[var(--kora-accent)] transition-all duration-200"
+                        className="h-full bg-[var(--kora-accent)] transition-[width] duration-200"
                         style={{ width: `${Math.min(100, Math.max(2, progressPercent))}%` }}
                       />
                     </div>
@@ -1141,9 +1275,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           <span className="font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
                             생성 완료
                           </span>
-                          {elapsedLabel && (
+                          {settledElapsedLabel && (
                             <span className="font-mono font-bold tabular-nums whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10.5px]">
-                              {elapsedLabel}
+                              {settledElapsedLabel}
                             </span>
                           )}
                         </div>
@@ -1239,11 +1373,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         <span className="font-semibold text-[var(--kora-accent-text)] truncate">
                           {genProgress?.phase || '생성 준비 중...'}
                         </span>
-                        {elapsedLabel && (
-                          <span className="font-mono font-bold tabular-nums whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded-md bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] text-[11px]">
-                            {elapsedLabel}
-                          </span>
-                        )}
+                        <LanaElapsedBadge
+                          generating={generating}
+                          startedAt={startedAt}
+                          finishedAt={finishedAt}
+                          totalElapsedSec={totalElapsedSec}
+                          className="font-mono font-bold tabular-nums whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded-md bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] text-[11px]"
+                        />
                       </div>
                       <span className="font-mono font-bold tabular-nums whitespace-nowrap shrink-0 text-slate-800 dark:text-slate-100">
                         {currentStep} / {totalSteps}
@@ -1251,7 +1387,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     </div>
                     <div className="w-full h-1.5 rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
                       <div
-                        className="h-full bg-[var(--kora-accent)] transition-all duration-200"
+                        className="h-full bg-[var(--kora-accent)] transition-[width] duration-200"
                         style={{ width: `${Math.min(100, Math.max(3, progressPercent))}%` }}
                       />
                     </div>
@@ -1289,11 +1425,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
             {genError && (
               <div className="rounded-2xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300 space-y-1">
-                {!generating && elapsedLabel && (
+                {!generating && settledElapsedLabel && (
                   <div className="flex items-center justify-between gap-2 text-[11px] font-mono min-w-0">
                     <span className="font-semibold truncate">생성 중단/오류</span>
                     <span className="font-mono font-bold tabular-nums whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded-md bg-rose-500/20 text-rose-700 dark:text-rose-200 text-[10.5px]">
-                      {elapsedLabel}
+                      {settledElapsedLabel}
                     </span>
                   </div>
                 )}
@@ -3807,7 +3943,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         selectedModelName={safeSdModelName}
         activeSdBackend={nativeSdState?.activeBackend}
         galleryLatestByModel={galleryLatestByModel}
-        galleryItems={galleryItems}
+        galleryItems={galleryPosterHints}
         loadingServer={loadingCatalog}
         onRefreshServer={() => void refreshServerCatalog()}
         onVaultFilesUpdated={refreshVaultFiles}

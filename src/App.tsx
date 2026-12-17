@@ -1433,13 +1433,79 @@ export default function App() {
     };
   }, []);
 
-  // Memory Cleanup listener: release dormant RisuAI iframe & inactive character assets immediately
-  // on both manual cleanup and local engine unload / engine switch.
+  // Memory Cleanup listener: release dormant RisuAI iframe & inactive character assets
+  // on manual cleanup, OS low-memory trim, local engine unload, and pre-generation engine memory trim.
+  const risuVisitedRef = useRef(risuVisited);
+  risuVisitedRef.current = risuVisited;
+  const pendingRisuCardImportRef = useRef(pendingRisuCardImport);
+  pendingRisuCardImportRef.current = pendingRisuCardImport;
+
   useEffect(() => {
-    const onCleanup = () => {
-      if (activeTab !== 'risu') {
-        setRisuVisited(false);
+    const releaseDormantRisuSafely = (softEngineTrim: boolean) => {
+      if (
+        !risuVisitedRef.current ||
+        activeTabRef.current === 'risu' ||
+        pendingRisuCardImportRef.current !== null
+      ) {
+        return;
       }
+      const iframe = document.querySelector('iframe[title="RisuAI"]') as HTMLIFrameElement | null;
+      const win = iframe?.contentWindow as
+        | (Window & { __koraFlushRisuDb?: () => Promise<unknown> | void })
+        | null
+        | undefined;
+
+      // On soft engine trim (before local SD/LLM inference), preserve the dormant iframe
+      // if the user left an unsent message draft typed in RisuAI's chat composer textarea.
+      if (softEngineTrim && iframe) {
+        try {
+          const doc = iframe.contentDocument;
+          if (doc) {
+            const textareas = Array.from(doc.querySelectorAll('textarea'));
+            const hasChatComposerDraft =
+              textareas.length > 0 &&
+              textareas.length <= 2 &&
+              textareas.some((ta) => !ta.readOnly && !ta.disabled && ta.value.trim().length > 0);
+            if (hasChatComposerDraft) {
+              try {
+                void win?.__koraFlushRisuDb?.();
+              } catch {
+                // Ignore cross-frame timing errors
+              }
+              return;
+            }
+          }
+        } catch {
+          // Proceed with flush & release if document inspection fails
+        }
+      }
+
+      let finalized = false;
+      const finalizeUnmount = () => {
+        if (finalized) return;
+        finalized = true;
+        if (activeTabRef.current !== 'risu' && pendingRisuCardImportRef.current === null) {
+          setRisuVisited(false);
+        }
+      };
+
+      try {
+        if (win && typeof win.__koraFlushRisuDb === 'function') {
+          const guardTimer = window.setTimeout(finalizeUnmount, 450);
+          void Promise.resolve(win.__koraFlushRisuDb()).finally(() => {
+            window.clearTimeout(guardTimer);
+            finalizeUnmount();
+          });
+          return;
+        }
+      } catch {
+        // Fall through to immediate unmount
+      }
+      finalizeUnmount();
+    };
+
+    const onCleanup = (ev: Event) => {
+      releaseDormantRisuSafely(ev.type === 'kora:engine-memory-trim');
       setCharacters((prev) => {
         const keepId = activeTab === 'chat' || activeTab === 'workshop' ? activeCharId : '';
         if (!keepId) hydratedAssetCharIdRef.current = null;
@@ -1450,9 +1516,11 @@ export default function App() {
     };
     window.addEventListener('kora:memory-cleanup', onCleanup);
     window.addEventListener('kora:engine-unloaded', onCleanup);
+    window.addEventListener('kora:engine-memory-trim', onCleanup);
     return () => {
       window.removeEventListener('kora:memory-cleanup', onCleanup);
       window.removeEventListener('kora:engine-unloaded', onCleanup);
+      window.removeEventListener('kora:engine-memory-trim', onCleanup);
     };
   }, [activeTab, activeCharId]);
 
