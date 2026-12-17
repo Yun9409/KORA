@@ -1205,6 +1205,79 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   transform: scale(1.12);
 }
 
+/* Lana theme-consistent range slider (track, fill, thumb, focus use Arona/Plana --kora-accent tokens) */
+input[type="range"].lana-range-slider {
+  --lana-track-bg: rgba(148, 163, 184, 0.26);
+  -webkit-appearance: none;
+  appearance: none;
+  accent-color: var(--kora-accent);
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].lana-range-slider:focus-visible {
+  outline: 2px solid var(--kora-accent);
+  outline-offset: 2px;
+  border-radius: 9999px;
+}
+
+input[type="range"].lana-range-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border: 0;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--kora-accent) 0%,
+    var(--kora-accent) var(--lana-slider-progress, 50%),
+    var(--lana-track-bg) var(--lana-slider-progress, 50%),
+    var(--lana-track-bg) 100%
+  );
+}
+
+input[type="range"].lana-range-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
+  border-radius: 9999px;
+  background: var(--kora-accent);
+  border: 2px solid var(--kora-accent-ink);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.24);
+  transition: transform 140ms var(--ease-out);
+}
+
+input[type="range"].lana-range-slider::-webkit-slider-thumb:hover {
+  background: var(--kora-accent-hover);
+  transform: scale(1.08);
+}
+
+input[type="range"].lana-range-slider::-moz-range-track {
+  height: 6px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--lana-track-bg);
+}
+
+input[type="range"].lana-range-slider::-moz-range-progress {
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--kora-accent);
+}
+
+input[type="range"].lana-range-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--kora-accent);
+  border: 2px solid var(--kora-accent-ink);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.24);
+}
+
 /* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

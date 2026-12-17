@@ -129,6 +129,34 @@ const TRI_OPTIONS: Array<{ id: SdTriState; label: string }> = [
   { id: 'off', label: '끔' },
 ];
 
+function summarizeSdBackendBadge(raw?: string): string {
+  const clean = (raw || '').trim();
+  if (!clean) return '';
+  const head = clean.split('·')[0]?.trim() || clean;
+  if (/^opencl/i.test(head)) {
+    const adrenoMatch = head.match(/Adreno(?:\(TM\))?\s*([0-9A-Za-z]+)/i);
+    if (adrenoMatch?.[1]) return `OpenCL · Adreno ${adrenoMatch[1]}`;
+    if (/adreno/i.test(head)) return 'OpenCL · Adreno';
+    return 'OpenCL GPU';
+  }
+  if (/^vulkan/i.test(head)) {
+    if (/호환/.test(head)) return 'Vulkan · 호환';
+    if (/안전/.test(head)) return 'Vulkan · 안전';
+    return 'Vulkan GPU';
+  }
+  if (/^cpu$/i.test(head)) return 'CPU';
+  return head.length > 26 ? `${head.slice(0, 24)}…` : head;
+}
+
+function buildLanaSliderProgressStyle(value: number, min: number, max: number): React.CSSProperties {
+  const span = max - min;
+  const clamped = Math.min(max, Math.max(min, Number.isFinite(value) ? value : min));
+  const pct = span > 0 ? ((clamped - min) / span) * 100 : 0;
+  return {
+    '--lana-slider-progress': `${pct.toFixed(2)}%`,
+  } as React.CSSProperties;
+}
+
 const TriTogglePills: React.FC<{
   label: string;
   value?: SdTriState;
@@ -621,12 +649,42 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     }
   };
 
+  const [loraWeightDrafts, setLoraWeightDrafts] = useState<Record<string, number>>({});
+  const loraWeightDraftsRef = useRef<Record<string, number>>({});
+  loraWeightDraftsRef.current = loraWeightDrafts;
+
   const updateActiveLoras = useCallback(
     (nextLoras: ActiveLoraItem[]) => {
       commitSettings({ activeLoras: nextLoras });
       syncSdModelsRegistry(resolveSdStudioSettings(latestSettingsRef.current.sdStudio).models, nextLoras);
     },
     [commitSettings]
+  );
+
+  const flushLoraWeightDraft = useCallback(
+    (loraId?: string) => {
+      const drafts = loraWeightDraftsRef.current;
+      const keys = loraId ? (loraId in drafts ? [loraId] : []) : Object.keys(drafts);
+      if (keys.length === 0) return;
+      const curLoras = latestSettingsRef.current.activeLoras || [];
+      let changed = false;
+      const nextLoras = curLoras.map((item) => {
+        if (keys.includes(item.id) && typeof drafts[item.id] === 'number' && drafts[item.id] !== item.weight) {
+          changed = true;
+          return { ...item, weight: drafts[item.id] };
+        }
+        return item;
+      });
+      setLoraWeightDrafts((prev) => {
+        const copy = { ...prev };
+        for (const k of keys) delete copy[k];
+        return copy;
+      });
+      if (changed) {
+        updateActiveLoras(nextLoras);
+      }
+    },
+    [updateActiveLoras]
   );
 
   const studioLoraDrag = useLongPressReorder(settings.activeLoras || [], updateActiveLoras);
@@ -678,7 +736,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       return;
     }
 
-    // Persist active model settings immediately before generation
+    // Flush any in-flight LoRA slider draft & persist active model settings before generation
+    flushLoraWeightDraft();
     commitSettings({});
 
     await startSdStudioGeneration({
@@ -718,6 +777,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         : 0;
   const livePreviewUrl =
     generating && studio.showDiffusionProcess ? genProgress?.previewDataUrl : undefined;
+  const fullBackendLabel = (genProgress?.accelerator || nativeSdState?.activeBackend || '').trim();
+  const compactBackendBadge = summarizeSdBackendBadge(fullBackendLabel);
+  const previewInteractive = !livePreviewUrl && !generating;
 
   const inputCls =
     'kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none';
@@ -728,7 +790,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
       <div className="shrink-0 px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2 border-b border-[var(--kora-border)] bg-[var(--kora-header)]">
         <div className="min-w-0 flex items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold max-w-[220px] sm:max-w-xs truncate ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold max-w-[240px] sm:max-w-sm truncate ${
               selectedModel?.kind === 'api' && selectedModel.apiEndpoint
                 ? 'kora-badge-accent'
                 : (genProgress?.fallbackReason || nativeSdState?.fallbackReason)
@@ -739,7 +801,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       ? 'kora-badge-accent'
                       : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
             }`}
-            title={genProgress?.accelerator || nativeSdState?.activeBackend || undefined}
+            title={fullBackendLabel || undefined}
           >
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -756,7 +818,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               {selectedModel?.kind === 'api' && selectedModel.apiEndpoint
                 ? '원격 API'
                 : nativeSdState?.running || generating
-                  ? (genProgress?.accelerator || nativeSdState?.activeBackend || '내장 SD 실행 중')
+                  ? (compactBackendBadge || '내장 SD 실행 중')
                   : serverModels.length > 0
                     ? '연결됨'
                     : nativeSdState?.hasBinary
@@ -766,53 +828,55 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenGallery}
-            className="kora-btn-glass h-8 w-8 sm:w-auto sm:px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
-            title="통합 갤러리"
-            aria-label="통합 갤러리"
-          >
-            <Images className="w-3.5 h-3.5 text-[var(--kora-accent)]" />
-            <span className="hidden sm:inline">갤러리</span>
-          </button>
-          {onOpenModelHub && (
+        {!generating && (
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() =>
-                onOpenModelHub({
-                  tab: 'civitai',
-                  mode: 'image',
-                  civitaiType: 'Checkpoint',
-                  hfFilter: 'sd_dit',
-                })
-              }
-              className="kora-btn-tonal h-8 px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+              onClick={onOpenGallery}
+              className="kora-btn-glass h-8 w-8 sm:w-auto sm:px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+              title="통합 갤러리"
+              aria-label="통합 갤러리"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">허브</span>
+              <Images className="w-3.5 h-3.5 text-[var(--kora-accent)]" />
+              <span className="hidden sm:inline">갤러리</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void handleProbeConnection()}
-            className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-200"
-            title="연결 테스트"
-            aria-label="연결 테스트"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingCatalog ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-200"
-            title="엔진 설정"
-            aria-label="엔진 설정"
-          >
-            <Settings className="w-3.5 h-3.5" />
-          </button>
-        </div>
+            {onOpenModelHub && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenModelHub({
+                    tab: 'civitai',
+                    mode: 'image',
+                    civitaiType: 'Checkpoint',
+                    hfFilter: 'sd_dit',
+                  })
+                }
+                className="kora-btn-tonal h-8 px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">허브</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleProbeConnection()}
+              className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-200"
+              title="연결 테스트"
+              aria-label="연결 테스트"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingCatalog ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-200"
+              title="엔진 설정"
+              aria-label="엔진 설정"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Main Scroll Area */}
@@ -848,11 +912,15 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={generating}
                 onClick={() => {
+                  if (generating) return;
                   setPickerOpenAdd(false);
                   setPickerOpen(true);
                 }}
-                className="kora-surface-interactive flex-1 min-w-0 rounded-2xl px-3 py-2 flex items-center gap-2.5 text-left"
+                className={`kora-surface-interactive flex-1 min-w-0 rounded-2xl px-3 py-2 flex items-center gap-2.5 text-left ${
+                  generating ? 'opacity-90 cursor-default' : ''
+                }`}
               >
                 {activeModelPoster ? (
                   <img
@@ -902,51 +970,55 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     )}
                   </div>
                 </div>
-                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                {!generating && <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />}
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setPickerOpenAdd(true);
-                  setPickerOpen(true);
-                }}
-                className="kora-btn-tonal h-[54px] px-3 rounded-2xl text-xs font-semibold flex items-center gap-1 shrink-0"
-                title="모델 추가"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">추가</span>
-              </button>
+              {!generating && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickerOpenAdd(true);
+                      setPickerOpen(true);
+                    }}
+                    className="kora-btn-tonal h-[54px] px-3 rounded-2xl text-xs font-semibold flex items-center gap-1 shrink-0"
+                    title="모델 추가"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">추가</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  refreshVaultFiles();
-                  if (selectedModel) {
-                    setEditingIsNew(false);
-                    setEditingModel(selectedModel);
-                  } else {
-                    setEditingIsNew(true);
-                    const isDit = isDitModelCandidate({ name: safeSdModelName });
-                    setEditingModel(
-                      createSdModelConfig({
-                        id: `sd-model-${Date.now()}`,
-                        name: safeSdModelName || 'Custom Lana Model',
-                        kind: isDit ? 'dit' : 'checkpoint',
-                        checkpointPath: isDit ? undefined : safeSdModelName || undefined,
-                        diffusionModelPath: isDit ? safeSdModelName || undefined : undefined,
-                        weightType: isDit ? 'q4_0' : 'default',
-                        downloaded: true,
-                      })
-                    );
-                  }
-                }}
-                className="kora-btn-glass h-[54px] px-3 rounded-2xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shrink-0"
-                title="모델 설정"
-              >
-                <Sliders className="w-4 h-4 text-[var(--kora-accent)]" />
-                <span className="hidden sm:inline">모델 설정</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      refreshVaultFiles();
+                      if (selectedModel) {
+                        setEditingIsNew(false);
+                        setEditingModel(selectedModel);
+                      } else {
+                        setEditingIsNew(true);
+                        const isDit = isDitModelCandidate({ name: safeSdModelName });
+                        setEditingModel(
+                          createSdModelConfig({
+                            id: `sd-model-${Date.now()}`,
+                            name: safeSdModelName || 'Custom Lana Model',
+                            kind: isDit ? 'dit' : 'checkpoint',
+                            checkpointPath: isDit ? undefined : safeSdModelName || undefined,
+                            diffusionModelPath: isDit ? safeSdModelName || undefined : undefined,
+                            weightType: isDit ? 'q4_0' : 'default',
+                            downloaded: true,
+                          })
+                        );
+                      }
+                    }}
+                    className="kora-btn-glass h-[54px] px-3 rounded-2xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shrink-0"
+                    title="모델 설정"
+                  >
+                    <Sliders className="w-4 h-4 text-[var(--kora-accent)]" />
+                    <span className="hidden sm:inline">모델 설정</span>
+                  </button>
+                </>
+              )}
             </div>
 
             {selectedModel && getMissingRequiredSdComponents(selectedModel).missingLabels.length > 0 && (
@@ -961,35 +1033,31 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               </div>
             )}
 
-            {nativeSdState?.running && nativeSdState.diagSummary && !generating && (
-              <div className="kora-glass-tile rounded-xl px-2.5 py-1.5 text-[10px] font-mono leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
-                {nativeSdState.diagSummary}
-              </div>
-            )}
-
             {/* Stage-First Lana Canvas */}
             {livePreviewUrl || resultImageUrl ? (
               <div className="kora-surface rounded-3xl p-2.5 sm:p-3 space-y-2.5">
                 <div
-                  role={livePreviewUrl ? undefined : 'button'}
-                  tabIndex={livePreviewUrl ? undefined : 0}
-                  onClick={livePreviewUrl ? undefined : onOpenGallery}
+                  role={previewInteractive ? 'button' : undefined}
+                  tabIndex={previewInteractive ? 0 : undefined}
+                  onClick={previewInteractive ? onOpenGallery : undefined}
                   onKeyDown={(e) => {
-                    if (!livePreviewUrl && (e.key === 'Enter' || e.key === ' ')) {
+                    if (previewInteractive && (e.key === 'Enter' || e.key === ' ')) {
                       e.preventDefault();
                       onOpenGallery();
                     }
                   }}
                   className={`group relative rounded-2xl overflow-hidden flex items-center justify-center ${
-                    livePreviewUrl ? '' : 'cursor-pointer'
+                    previewInteractive ? 'cursor-pointer' : ''
                   }`}
-                  title={livePreviewUrl ? undefined : '탭하여 통합 갤러리로 이동'}
+                  title={previewInteractive ? '탭하여 통합 갤러리로 이동' : undefined}
                 >
                   <img
                     src={livePreviewUrl || resultImageUrl}
                     alt="Lana generated preview"
                     decoding="async"
-                    className="w-full h-auto max-h-[70vh] object-contain rounded-2xl mx-auto block"
+                    className={`w-full h-auto max-h-[70vh] object-contain rounded-2xl mx-auto block ${
+                      generating && !livePreviewUrl ? 'opacity-75' : ''
+                    }`}
                   />
                   {livePreviewUrl || generating ? (
                     <span className="kora-glass-dark absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full text-[10.5px] font-mono font-bold text-white">
@@ -1031,66 +1099,79 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         style={{ width: `${Math.min(100, Math.max(2, progressPercent))}%` }}
                       />
                     </div>
-                    {(genProgress?.accelerator || nativeSdState?.activeBackend || genProgress?.timingSummary) && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-slate-600 dark:text-slate-300">
-                        {(genProgress?.accelerator || nativeSdState?.activeBackend) && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold">
-                            {genProgress?.accelerator || nativeSdState?.activeBackend}
-                          </span>
-                        )}
-                        {genProgress?.timingSummary && (
-                          <span className="break-words">⏱ {genProgress.timingSummary}</span>
-                        )}
-                      </div>
-                    )}
-                    {(genProgress?.lastLog || genProgress?.diagSummary || nativeSdState?.diagSummary) && (
-                      <div className="rounded-xl bg-slate-900/[0.04] dark:bg-black/30 px-2.5 py-1.5 text-[10px] font-mono text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
-                        {genProgress?.diagSummary || nativeSdState?.diagSummary}
-                        {genProgress?.lastLog ? `\n${genProgress.lastLog}` : ''}
-                      </div>
+                    {(fullBackendLabel ||
+                      genProgress?.timingSummary ||
+                      genProgress?.lastLog ||
+                      genProgress?.diagSummary ||
+                      nativeSdState?.diagSummary) && (
+                      <details className="group pt-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        <summary className="cursor-pointer select-none inline-flex items-center gap-1 font-semibold text-slate-500 dark:text-slate-400 hover:text-[var(--kora-accent-text)]">
+                          <span>상세 타이밍 · 엔진 로그</span>
+                        </summary>
+                        <div className="mt-1.5 rounded-xl bg-slate-900/[0.04] dark:bg-black/30 px-2.5 py-2 space-y-1 text-slate-600 dark:text-slate-300">
+                          {fullBackendLabel && (
+                            <div className="font-semibold text-[var(--kora-accent-text)] break-words">
+                              {fullBackendLabel}
+                            </div>
+                          )}
+                          {genProgress?.timingSummary && (
+                            <div className="break-words">⏱ {genProgress.timingSummary}</div>
+                          )}
+                          {(genProgress?.diagSummary || nativeSdState?.diagSummary || genProgress?.lastLog) && (
+                            <div className="whitespace-pre-wrap break-all opacity-90">
+                              {genProgress?.diagSummary || nativeSdState?.diagSummary}
+                              {genProgress?.lastLog ? `\n${genProgress.lastLog}` : ''}
+                            </div>
+                          )}
+                        </div>
+                      </details>
                     )}
                   </div>
                 )}
 
-                {!livePreviewUrl && resultImageUrl && (
+                {!generating && !livePreviewUrl && resultImageUrl && (
                   <div className="space-y-2 px-0.5">
                     <div className="space-y-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                      {!generating && elapsedLabel && (
-                        <div
-                          role="status"
-                          aria-live="polite"
-                          className="flex items-center justify-between gap-2 text-[11px] font-mono min-w-0"
-                        >
-                          <div className="min-w-0 flex items-center gap-1.5">
-                            <span className="font-semibold text-emerald-600 dark:text-emerald-400 truncate">
-                              생성 완료
-                            </span>
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono min-w-0"
+                      >
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          <span className="font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                            생성 완료
+                          </span>
+                          {elapsedLabel && (
                             <span className="font-mono font-bold tabular-nums whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10.5px]">
                               {elapsedLabel}
                             </span>
-                          </div>
-                          {(genProgress?.accelerator || nativeSdState?.activeBackend) && (
-                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] truncate max-w-[190px] shrink-0">
-                              {genProgress?.accelerator || nativeSdState?.activeBackend}
-                            </span>
                           )}
                         </div>
-                      )}
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="truncate">
+                        <span className="truncate text-[10.5px]">
                           {resultModelName} {resultSeed !== null ? `· seed ${resultSeed}` : ''}
                         </span>
-                        {(generating || !elapsedLabel) &&
-                          (genProgress?.accelerator || nativeSdState?.activeBackend) && (
-                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]">
-                              {genProgress?.accelerator || nativeSdState?.activeBackend}
-                            </span>
-                          )}
                       </div>
-                      {resultTimingSummary && (
-                        <p className="text-[10.5px] leading-relaxed break-words text-slate-600 dark:text-slate-300">
-                          ⏱ {resultTimingSummary}
-                        </p>
+                      {(resultTimingSummary || fullBackendLabel || nativeSdState?.diagSummary) && (
+                        <details className="group pt-0.5 text-[10.5px] font-mono">
+                          <summary className="cursor-pointer select-none inline-flex items-center gap-1 font-semibold text-slate-500 dark:text-slate-400 hover:text-[var(--kora-accent-text)]">
+                            <span>상세 타이밍 · 엔진 정보</span>
+                          </summary>
+                          <div className="mt-1.5 rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] px-2.5 py-2 space-y-1 text-slate-600 dark:text-slate-300">
+                            {fullBackendLabel && (
+                              <p className="font-semibold text-[var(--kora-accent-text)] break-words">
+                                {fullBackendLabel}
+                              </p>
+                            )}
+                            {resultTimingSummary && (
+                              <p className="leading-relaxed break-words">⏱ {resultTimingSummary}</p>
+                            )}
+                            {nativeSdState?.diagSummary && (
+                              <p className="text-[10px] leading-relaxed whitespace-pre-wrap break-all opacity-85">
+                                {nativeSdState.diagSummary}
+                              </p>
+                            )}
+                          </div>
+                        </details>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1130,10 +1211,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               <div className="flex flex-col items-center gap-2.5 py-1">
                 <button
                   type="button"
-                  onClick={onOpenGallery}
+                  disabled={generating}
+                  onClick={generating ? undefined : onOpenGallery}
                   aria-label="통합 갤러리 열기"
-                  title="탭하여 RONA 통합 갤러리로 이동"
-                  className="kora-press aspect-square w-full max-w-[232px] sm:max-w-[256px] mx-auto bg-transparent border-0 p-2 flex items-center justify-center rounded-3xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--kora-accent)]"
+                  title={generating ? undefined : '탭하여 RONA 통합 갤러리로 이동'}
+                  className={`kora-press aspect-square w-full max-w-[232px] sm:max-w-[256px] mx-auto bg-transparent border-0 p-2 flex items-center justify-center rounded-3xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--kora-accent)] ${
+                    generating ? 'cursor-default opacity-90' : ''
+                  }`}
                 >
                   <img
                     src="/icons/lana-ribbon-arona.png"
@@ -1171,23 +1255,32 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         style={{ width: `${Math.min(100, Math.max(3, progressPercent))}%` }}
                       />
                     </div>
-                    {(genProgress?.accelerator || nativeSdState?.activeBackend || genProgress?.timingSummary) && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-slate-600 dark:text-slate-300">
-                        {(genProgress?.accelerator || nativeSdState?.activeBackend) && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold">
-                            {genProgress?.accelerator || nativeSdState?.activeBackend}
-                          </span>
-                        )}
-                        {genProgress?.timingSummary && (
-                          <span className="break-words">⏱ {genProgress.timingSummary}</span>
-                        )}
-                      </div>
-                    )}
-                    {(genProgress?.lastLog || genProgress?.diagSummary || nativeSdState?.diagSummary) && (
-                      <div className="rounded-xl bg-slate-900/[0.04] dark:bg-black/30 px-2.5 py-1.5 text-[10px] font-mono text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
-                        {genProgress?.diagSummary || nativeSdState?.diagSummary}
-                        {genProgress?.lastLog ? `\n${genProgress.lastLog}` : ''}
-                      </div>
+                    {(fullBackendLabel ||
+                      genProgress?.timingSummary ||
+                      genProgress?.lastLog ||
+                      genProgress?.diagSummary ||
+                      nativeSdState?.diagSummary) && (
+                      <details className="group pt-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        <summary className="cursor-pointer select-none inline-flex items-center gap-1 font-semibold text-slate-500 dark:text-slate-400 hover:text-[var(--kora-accent-text)]">
+                          <span>상세 타이밍 · 엔진 로그</span>
+                        </summary>
+                        <div className="mt-1.5 rounded-xl bg-slate-900/[0.04] dark:bg-black/30 px-2.5 py-2 space-y-1 text-slate-600 dark:text-slate-300">
+                          {fullBackendLabel && (
+                            <div className="font-semibold text-[var(--kora-accent-text)] break-words">
+                              {fullBackendLabel}
+                            </div>
+                          )}
+                          {genProgress?.timingSummary && (
+                            <div className="break-words">⏱ {genProgress.timingSummary}</div>
+                          )}
+                          {(genProgress?.diagSummary || nativeSdState?.diagSummary || genProgress?.lastLog) && (
+                            <div className="whitespace-pre-wrap break-all opacity-90">
+                              {genProgress?.diagSummary || nativeSdState?.diagSummary}
+                              {genProgress?.lastLog ? `\n${genProgress.lastLog}` : ''}
+                            </div>
+                          )}
+                        </div>
+                      </details>
                     )}
                   </div>
                 )}
@@ -1287,7 +1380,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         onClick={() => setTagDictOpen(true)}
                         className="kora-btn-glass h-7 px-2.5 rounded-lg text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
                       >
-                        <BookOpen className="w-3 h-3 text-pink-400" />
+                        <BookOpen className="w-3 h-3 text-[var(--kora-accent)]" />
                         태그 사전
                       </button>
                     </div>
@@ -1410,10 +1503,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                           max={1}
                           step={0.05}
                           value={safeDenoising}
+                          style={buildLanaSliderProgressStyle(safeDenoising, 0.05, 1)}
                           onChange={(e) =>
                             commitSettings({ imgDenoisingStrength: Number(e.target.value) })
                           }
-                          className="w-full accent-[var(--kora-accent)]"
+                          className="lana-range-slider w-full"
                         />
                       </div>
                     </div>
@@ -1647,6 +1741,10 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       const displayName = loraMeta?.displayName || lora.name;
                       const triggers = loraMeta?.triggerWords || [];
                       const isEditingMeta = editingLoraMetaId === lora.id;
+                      const effectiveWeight =
+                        typeof loraWeightDrafts[lora.id] === 'number'
+                          ? loraWeightDrafts[lora.id]
+                          : lora.weight;
                       return (
                         <div key={lora.id} className="space-y-1">
                           {dropPos === 'top' && (
@@ -1667,7 +1765,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                               isDragging
                                 ? 'relative z-30 scale-[1.02] shadow-xl ring-2 ring-[var(--kora-accent)]/75 border-[var(--kora-accent)] bg-white dark:bg-[#1B2230] select-none'
                                 : enabled
-                                  ? 'bg-slate-900/[0.04] dark:bg-white/[0.05] border-pink-500/25'
+                                  ? 'bg-slate-900/[0.04] dark:bg-white/[0.05] border-[var(--kora-border-hover)]'
                                   : 'bg-slate-900/[0.02] dark:bg-white/[0.02] border-slate-200/50 dark:border-white/[0.05] opacity-75'
                             }`}
                           >
@@ -1746,10 +1844,17 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const nextVal = Number((effectiveWeight - 0.5).toFixed(2));
+                                  setLoraWeightDrafts((prev) => {
+                                    if (!(lora.id in prev)) return prev;
+                                    const copy = { ...prev };
+                                    delete copy[lora.id];
+                                    return copy;
+                                  });
                                   const next = [...(settings.activeLoras || [])];
                                   next[idx] = {
                                     ...lora,
-                                    weight: Number((lora.weight - 0.5).toFixed(2)),
+                                    weight: nextVal,
                                   };
                                   updateActiveLoras(next);
                                 }}
@@ -1762,21 +1867,32 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                 min={-15}
                                 max={15}
                                 step={0.1}
-                                value={Math.min(15, Math.max(-15, lora.weight))}
+                                value={Math.min(15, Math.max(-15, effectiveWeight))}
+                                style={buildLanaSliderProgressStyle(effectiveWeight, -15, 15)}
                                 onChange={(e) => {
-                                  const next = [...(settings.activeLoras || [])];
-                                  next[idx] = { ...lora, weight: Number(e.target.value) };
-                                  updateActiveLoras(next);
+                                  const v = Number(e.target.value);
+                                  setLoraWeightDrafts((prev) => ({ ...prev, [lora.id]: v }));
                                 }}
-                                className="flex-1 accent-pink-500"
+                                onPointerUp={() => flushLoraWeightDraft(lora.id)}
+                                onTouchEnd={() => flushLoraWeightDraft(lora.id)}
+                                onKeyUp={() => flushLoraWeightDraft(lora.id)}
+                                onBlur={() => flushLoraWeightDraft(lora.id)}
+                                className="lana-range-slider flex-1"
                               />
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const nextVal = Number((effectiveWeight + 0.5).toFixed(2));
+                                  setLoraWeightDrafts((prev) => {
+                                    if (!(lora.id in prev)) return prev;
+                                    const copy = { ...prev };
+                                    delete copy[lora.id];
+                                    return copy;
+                                  });
                                   const next = [...(settings.activeLoras || [])];
                                   next[idx] = {
                                     ...lora,
-                                    weight: Number((lora.weight + 0.5).toFixed(2)),
+                                    weight: nextVal,
                                   };
                                   updateActiveLoras(next);
                                 }}
@@ -1785,11 +1901,17 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                                 +
                               </button>
                               <NumericInput
-                                value={lora.weight}
+                                value={effectiveWeight}
                                 allowFloat
                                 allowNegative
                                 fallbackOnEmpty={1}
                                 onChange={(v) => {
+                                  setLoraWeightDrafts((prev) => {
+                                    if (!(lora.id in prev)) return prev;
+                                    const copy = { ...prev };
+                                    delete copy[lora.id];
+                                    return copy;
+                                  });
                                   const next = [...(settings.activeLoras || [])];
                                   next[idx] = {
                                     ...lora,
@@ -2133,10 +2255,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         max={2048}
                         step={8}
                         value={Math.min(2048, Math.max(512, safeWidth))}
+                        style={buildLanaSliderProgressStyle(safeWidth, 512, 2048)}
                         onChange={(e) =>
                           commitSettings({ imgWidth: Number(e.target.value) })
                         }
-                        className="flex-1 accent-[var(--kora-accent)]"
+                        className="lana-range-slider flex-1"
                       />
                       <button
                         type="button"
@@ -2182,10 +2305,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         max={2048}
                         step={8}
                         value={Math.min(2048, Math.max(512, safeHeight))}
+                        style={buildLanaSliderProgressStyle(safeHeight, 512, 2048)}
                         onChange={(e) =>
                           commitSettings({ imgHeight: Number(e.target.value) })
                         }
-                        className="flex-1 accent-[var(--kora-accent)]"
+                        className="lana-range-slider flex-1"
                       />
                       <button
                         type="button"
@@ -3780,7 +3904,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           >
             <div className="px-4 py-3 flex items-center justify-between border-b border-slate-200/70 dark:border-white/[0.08]">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <BookOpen className="w-4 h-4 text-pink-400" />
+                <BookOpen className="w-4 h-4 text-[var(--kora-accent)]" />
                 한/영 Danbooru 태그 사전
               </h3>
               <button

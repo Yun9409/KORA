@@ -1090,7 +1090,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
           <div className={`${tileCls} rounded-2xl overflow-hidden`}>
             {renderAccordionHeader(
               'loras',
-              <Layers className="w-4 h-4 text-pink-400 shrink-0" />,
+              <Layers className="w-4 h-4 text-[var(--kora-accent)] shrink-0" />,
               'LoRA · 임베딩',
               (draft.pinnedLoras?.length || 0) > 0
                 ? `${draft.pinnedLoras!.length}개 고정`
@@ -1156,7 +1156,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                     return (
                       <div key={l.id} className="space-y-1">
                         {dropPos === 'top' && (
-                          <div className="h-1 rounded-full bg-[#3B9EFF] shadow-[0_0_8px_rgba(59,158,255,0.75)]" />
+                          <div className="h-1 rounded-full bg-[var(--kora-accent)] shadow-sm" />
                         )}
                         <div
                           ref={(el) => pinnedLoraDrag.registerItemRef(idx, el)}
@@ -1171,9 +1171,9 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                           }
                           className={`space-y-2 rounded-xl px-2.5 py-2 border transition-colors ${
                             isDragging
-                              ? 'relative z-30 scale-[1.02] shadow-xl ring-2 ring-[#3B9EFF]/75 border-[#3B9EFF] bg-white dark:bg-[#1B2230] select-none'
+                              ? 'relative z-30 scale-[1.02] shadow-xl ring-2 ring-[var(--kora-accent)]/75 border-[var(--kora-accent)] bg-white dark:bg-[#1B2230] select-none'
                               : enabled
-                                ? 'bg-slate-900/[0.04] dark:bg-white/[0.04] border-pink-500/25'
+                                ? 'bg-slate-900/[0.04] dark:bg-white/[0.04] border-[var(--kora-border-hover)]'
                                 : 'bg-slate-900/[0.02] dark:bg-white/[0.02] border-slate-200/50 dark:border-white/[0.05] opacity-75'
                           }`}
                         >
@@ -1193,7 +1193,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                                 patchDraft({ pinnedLoras: next });
                               }}
                               className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 ${
-                                enabled ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
+                                enabled ? 'bg-[var(--kora-accent)]' : 'bg-slate-400/40'
                               }`}
                             >
                               <div
@@ -1237,12 +1237,17 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                               max={15}
                               step={0.1}
                               value={Math.min(15, Math.max(-15, l.weight))}
+                              style={
+                                {
+                                  '--lana-slider-progress': `${(((Math.min(15, Math.max(-15, l.weight)) + 15) / 30) * 100).toFixed(2)}%`,
+                                } as React.CSSProperties
+                              }
                               onChange={(e) => {
                                 const next = [...(draft.pinnedLoras || [])];
                                 next[idx] = { ...l, weight: Number(e.target.value) };
                                 patchDraft({ pinnedLoras: next });
                               }}
-                              className="flex-1 accent-pink-500"
+                              className="lana-range-slider flex-1"
                             />
                             <NumericInput
                               value={l.weight}
