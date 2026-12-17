@@ -3412,13 +3412,15 @@ function buildSdCppImgGenPayload(options: {
   }
 
   if (resolvedLoras.length > 0) {
-    payload.lora = resolvedLoras;
+    payload.lora = [...resolvedLoras].sort((a, b) => a.path.localeCompare(b.path));
   }
 
-  // Nightmare-aligned smart VAE tiling:
-  // - When 'default' and free RAM >= 4.5 GiB (4608 MB), decode 512~1024+ txt2img in 1 untiled pass (no 9~25-tile 256px CPU split).
-  // - When tiling IS enabled without custom tile sizes, default to 512x512 large tiles instead of sd.cpp's 256px fallback.
-  // - sd.cpp automatically retries with halved tiles if an untiled decode ever hits GGML_STATUS_ALLOC_FAILED.
+  // Smart low-overlap VAE tiling:
+  // - Untiled 1024x1024 AutoEncoderKL im2col requests ~6-9 GiB host workspace on unified-RAM mobile SoCs,
+  //   which triggers Residency::ensure_host_capacity idle eviction (dropping ConditioningCache/DiT) and retries
+  //   at default overlap=0.5 (3x3 = 9 tiles).
+  // - Decode <=768x768 (<=640x640 img2img) in 1 untiled pass when RAM is roomy; for >768x768 (e.g. 1024x1024),
+  //   split into 2x2 large tiles (544x544 at overlap=0.125 -> 64px seamless blend, 1.13x pixels vs 2.25x for 9 tiles).
   const vt = sdStudio.vaeTiling;
   const modelVaePref = selectedModel?.vaeTilingDefault;
   const effectiveVaeMode =
@@ -3429,19 +3431,13 @@ function buildSdCppImgGenPayload(options: {
         : 'default';
   const pixels = width * height;
   const isImg2Img = Boolean(params.initImageDataUrl);
-  // When sd-server is already running (reused), DiT weights are already allocated in RAM,
-  // so 1.5 GiB free headroom is sufficient for untiled VAE decode; cold boot checks 4 GiB.
-  const roomyThresholdMb = serverReused ? 1536 : 4096;
+  const roomyThresholdMb = serverReused ? 1536 : 3584;
   const hasRoomyRam = availRamMb === undefined || availRamMb <= 0 || availRamMb >= roomyThresholdMb;
   const autoTileAbovePixels = !hasRoomyRam
     ? 512 * 512
     : isImg2Img
-      ? totalRamMb && totalRamMb >= 10240
-        ? 1024 * 1024
-        : 640 * 640
-      : totalRamMb && totalRamMb >= 10240
-        ? 1536 * 1536
-        : 1024 * 1024;
+      ? 640 * 640
+      : 768 * 768;
   const vaeTilingEnabled =
     effectiveVaeMode === 'on'
       ? true
@@ -3459,27 +3455,29 @@ function buildSdCppImgGenPayload(options: {
     typeof vt.relSizeX === 'number' && Number.isFinite(vt.relSizeX) && vt.relSizeX > 0;
   const hasCustomRelY =
     typeof vt.relSizeY === 'number' && Number.isFinite(vt.relSizeY) && vt.relSizeY > 0;
-  const defaultTileSize =
-    hasRoomyRam ||
-    (totalRamMb &&
-      totalRamMb >= 10240 &&
-      (availRamMb === undefined || availRamMb <= 0 || availRamMb >= 2560))
-      ? 768
-      : 512;
+  const pickAxisTileSize = (axisPx: number): number => {
+    if (!hasRoomyRam) return 512;
+    if (axisPx <= 768) return Math.max(256, axisPx);
+    if (axisPx <= 1344) {
+      const twoTileAligned16 = Math.ceil((axisPx + 64) / 32) * 16;
+      return Math.max(512, Math.min(672, twoTileAligned16));
+    }
+    return 544;
+  };
   if (hasCustomTileX) {
     vaeTilingParams.tile_size_w = Math.round(vt.tileSizeX!);
   } else if (vaeTilingEnabled && !hasCustomRelX) {
-    vaeTilingParams.tile_size_w = defaultTileSize;
+    vaeTilingParams.tile_size_w = pickAxisTileSize(width);
   }
   if (hasCustomTileY) {
     vaeTilingParams.tile_size_h = Math.round(vt.tileSizeY!);
   } else if (vaeTilingEnabled && !hasCustomRelY) {
-    vaeTilingParams.tile_size_h = defaultTileSize;
+    vaeTilingParams.tile_size_h = pickAxisTileSize(height);
   }
   if (typeof vt.targetOverlap === 'number' && Number.isFinite(vt.targetOverlap) && vt.targetOverlap > 0) {
     vaeTilingParams.target_overlap = vt.targetOverlap;
-  } else if (vaeTilingEnabled) {
-    vaeTilingParams.target_overlap = 0.25;
+  } else {
+    vaeTilingParams.target_overlap = 0.125;
   }
   if (hasCustomRelX) {
     vaeTilingParams.rel_size_w = vt.relSizeX;
@@ -3849,6 +3847,7 @@ async function generateViaNativeSdCpp(options: {
   const OPENCL_KERNEL_LOAD_TIMEOUT_MS = 75_000;
   const PREPARE_STALL_TIMEOUT_MS = 180_000;
   let samplingStartWallMs = 0;
+  let lastSamplingStepWallMs = 0;
   let postSamplingStartWallMs = 0;
   let polledTeMs = 0;
   let polledDitMs = 0;
@@ -4004,10 +4003,20 @@ async function generateViaNativeSdCpp(options: {
           throw new Error('SD 생성이 완료되었지만 결과 이미지(b64_json)가 비어 있습니다.');
         }
         if (isNativeLoopback) {
-          const finalSt = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
-          if (finalSt) {
-            nativeStatus = finalSt;
-            cachedNativeStatus = finalSt;
+          for (let flushAttempt = 0; flushAttempt < 4; flushAttempt++) {
+            const finalSt = await KoraOnDevice.getSdServerStatus().catch(() => cachedNativeStatus);
+            if (finalSt) {
+              nativeStatus = finalSt;
+              cachedNativeStatus = finalSt;
+            }
+            const flushedCycleDone =
+              typeof nativeStatus?.timingCycleId === 'number' &&
+              nativeStatus.timingCycleId > preSubmitCycleId &&
+              (nativeStatus.timingCycleDone === true || Boolean(nativeStatus.timingSummary?.trim()));
+            if (flushedCycleDone || flushAttempt === 3) {
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 50));
           }
         }
         const nowWall = Date.now();
@@ -4045,13 +4054,19 @@ async function generateViaNativeSdCpp(options: {
               : samplingStartWallMs > teAnchorWallMs
                 ? samplingStartWallMs - teAnchorWallMs
                 : 0;
+        const effectivePostSamplingWallMs =
+          postSamplingStartWallMs > samplingStartWallMs
+            ? postSamplingStartWallMs
+            : lastSamplingStepWallMs > samplingStartWallMs
+              ? lastSamplingStepWallMs
+              : 0;
         const fallbackDitMs =
           finalNativeDitMs > 0
             ? finalNativeDitMs
             : polledDitMs > 0
               ? polledDitMs
               : samplingStartWallMs > 0
-                ? (postSamplingStartWallMs > samplingStartWallMs ? postSamplingStartWallMs : nowWall) -
+                ? (effectivePostSamplingWallMs > 0 ? effectivePostSamplingWallMs : nowWall) -
                   samplingStartWallMs
                 : 0;
         const fallbackVaeMs =
@@ -4059,8 +4074,8 @@ async function generateViaNativeSdCpp(options: {
             ? finalNativeVaeMs
             : polledVaeMs > 0
               ? polledVaeMs
-              : postSamplingStartWallMs > 0
-                ? Math.max(100, nowWall - postSamplingStartWallMs)
+              : effectivePostSamplingWallMs > 0
+                ? Math.max(100, nowWall - effectivePostSamplingWallMs)
                 : 0;
         const jobPrepMs =
           nativeThreeStage && nativeExecSumMs > 0
@@ -4249,10 +4264,12 @@ async function generateViaNativeSdCpp(options: {
       }
 
       if (isSamplingStepEvent) {
+        const stepNowMs = Date.now();
         if (!hasEnteredSampling) {
-          samplingStartWallMs = Date.now() - stageElapsedMs;
+          samplingStartWallMs = stepNowMs - stageElapsedMs;
         }
         hasEnteredSampling = true;
+        lastSamplingStepWallMs = stepNowMs;
         if (stageElapsedMs > polledDitMs) {
           polledDitMs = stageElapsedMs;
         }
@@ -4263,10 +4280,12 @@ async function generateViaNativeSdCpp(options: {
           lastSamplingTotal = rawTotal;
         }
       } else if (stage === 'sampling' && typeof job?.preview?.step === 'number' && job.preview.step > 0) {
+        const stepNowMs = Date.now();
         if (!hasEnteredSampling) {
-          samplingStartWallMs = Date.now() - stageElapsedMs;
+          samplingStartWallMs = stepNowMs - stageElapsedMs;
         }
         hasEnteredSampling = true;
+        lastSamplingStepWallMs = stepNowMs;
         if (stageElapsedMs > polledDitMs) {
           polledDitMs = stageElapsedMs;
         }

@@ -289,6 +289,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile int sdStageDitSteps = 0;
     private volatile long sdStageVaeMs = 0L;
     private volatile boolean sdTimingCycleDone = false;
+    private volatile boolean sdTimingCycleOpen = false;
     private volatile long sdTimingCycleId = 0L;
     private volatile String sdLastTimingSummary = "";
     private final Deque<String> sdLogRing = new ArrayDeque<>();
@@ -5306,6 +5307,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     int effThreads = requestedThreads > 0
                         ? Math.max(1, Math.min(availCores, requestedThreads))
                         : detectPerformanceCoreCount();
+                    final int sdBatchCpuThreads = requestedThreads > 0
+                        ? effThreads
+                        : detectSdBatchCpuThreadCount(availCores, effThreads);
 
                     File sdCliBin = getNativeBinary("libsd_cli.so");
                     SdConvertOutcome outcome = convertSdModelInternal(
@@ -5947,6 +5951,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     int effThreads = requestedThreads > 0
                         ? Math.max(1, Math.min(availCores, requestedThreads))
                         : detectPerformanceCoreCount();
+                    final int sdBatchCpuThreads = requestedThreads > 0
+                        ? effThreads
+                        : detectSdBatchCpuThreadCount(availCores, effThreads);
 
                     if (hasSdCli && isQuantizedGgufWeightType(normWeightType)) {
                         if (!effDiff.isEmpty() && isConvertibleSourceModelPath(effDiff)) {
@@ -6003,12 +6010,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     List<String> openClRawStderrLines = new ArrayList<>();
                     for (int mi = 0; mi < modeOrder.size(); mi++) {
                         String candidateMode = modeOrder.get(mi);
-                        int openClCpuThreads = availCores >= 6
-                            ? Math.max(4, Math.min(6, effThreads))
-                            : Math.max(2, Math.min(availCores, effThreads));
                         int modeThreads = requestedThreads > 0
                             ? effThreads
-                            : ("opencl".equals(candidateMode) ? openClCpuThreads : effThreads);
+                            : sdBatchCpuThreads;
                         launchErr = launchSdServer(
                             sdBin, port, effDisplayName, effModelDir, effLoraDir,
                             effCkpt, effDiff, resHighNoise, resUncond,
@@ -6154,6 +6158,7 @@ public class KoraOnDevicePlugin extends Plugin {
         sdStageDitSteps = 0;
         sdStageVaeMs = 0L;
         sdTimingCycleDone = false;
+        sdTimingCycleOpen = false;
         sdLastTimingSummary = "";
         sdVulkanCompatLevel = effCompat;
         sdVulkanSafeActive = isSafeOrCompat;
@@ -6336,7 +6341,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
         // Shared mobile memory & execution safeguards (keep segment prefetch ON; never pass --disable-prefetch)
         cmd.add("--conditioning-cache-size");
-        cmd.add("2");
+        cmd.add("8");
         cmd.add("--batched-cfg");
         cmd.add("off");
         // Enable --mmap on OpenCL and CPU so CPU text encoders (e.g. Qwen 3.5 9B) use reclaimable OS page cache;
@@ -6347,21 +6352,22 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("--mmap");
         }
         if ("on".equalsIgnoreCase(vaeTiling)) {
-            String cliTileSize = (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (4L * 1024L * 1024L * 1024L))
-                ? "768x768"
+            String cliTileSize = (rawMemAvailBytes <= 0L || rawMemAvailBytes >= (3L * 1024L * 1024L * 1024L))
+                ? "544x544"
                 : "512x512";
             cmd.add("--vae-tiling");
             cmd.add("--vae-tile-size");
             cmd.add(cliTileSize);
             cmd.add("--vae-tile-overlap");
-            cmd.add("0.25");
+            cmd.add("0.125");
         }
 
         final boolean useParamsEviction = !"off".equalsIgnoreCase(offloadParamsToCpu);
+        // Never offload ~160-335 MiB VAE to disk (vae=disk removed): keep VAE resident in RAM across runs.
         final String paramsBackendArg = useParamsEviction
             ? (ditFitsResident
-                ? (vaeFitsResident ? "te=disk" : "te=disk,vae=disk")
-                : (vaeFitsResident ? "diffusion=disk,te=disk" : "all=disk"))
+                ? "te=disk"
+                : (vaeFitsResident ? "diffusion=disk,te=disk" : "diffusion=disk,te=disk"))
             : "resident";
         if (useParamsEviction) {
             cmd.add("--params-backend");
@@ -6394,6 +6400,11 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add(resolvedBackendArg);
             cmd.add("--auto-fit");
             cmd.add(effAutoFitArg);
+            if (!"off".equalsIgnoreCase(flashAttn)) {
+                resolvedAttnArg = "on".equalsIgnoreCase(flashAttn) ? "flash" : "off,diffusion=flash,vae=flash";
+                cmd.add("--attn-type");
+                cmd.add(resolvedAttnArg);
+            }
             sdBackendOffloadSuffix = "";
             sdActiveBackend = "CPU";
         } else if (useOpenCl) {
@@ -6445,7 +6456,8 @@ public class KoraOnDevicePlugin extends Plugin {
             } else if ("off".equalsIgnoreCase(flashAttn) && !"on".equalsIgnoreCase(diffusionFlashAttn)) {
                 resolvedAttnArg = "off";
             } else {
-                resolvedAttnArg = "off,diffusion=flash";
+                // Enable NEON FP16 Flash Attention on CPU VAE while keeping OpenCL DK=512 JIT untouched
+                resolvedAttnArg = offloadVaeToCpuOpenCl ? "off,diffusion=flash,vae=flash" : "off,diffusion=flash";
             }
             cmd.add("--attn-type");
             cmd.add(resolvedAttnArg);
@@ -6522,7 +6534,7 @@ public class KoraOnDevicePlugin extends Plugin {
             } else if ("off".equalsIgnoreCase(flashAttn) && !"on".equalsIgnoreCase(diffusionFlashAttn)) {
                 resolvedAttnArg = "off";
             } else {
-                resolvedAttnArg = "off,diffusion=flash";
+                resolvedAttnArg = offloadVaeToCpu ? "off,diffusion=flash,vae=flash" : "off,diffusion=flash";
             }
             cmd.add("--attn-type");
             cmd.add(resolvedAttnArg);
@@ -6850,6 +6862,7 @@ public class KoraOnDevicePlugin extends Plugin {
         sdStageDitSteps = 0;
         sdStageVaeMs = 0L;
         sdTimingCycleDone = false;
+        sdTimingCycleOpen = false;
         sdLastTimingSummary = "";
         synchronized (sdLogRing) {
             sdLogRing.clear();
@@ -6937,30 +6950,24 @@ public class KoraOnDevicePlugin extends Plugin {
 
             int stageMarkerIdx = line.indexOf("[KORA-STAGE]");
             if (stageMarkerIdx >= 0) {
+                if (line.contains("stage=conditioning")) {
+                    openSdTimingCycleIfNeeded(true);
+                    sdCurrentStage = "conditioning";
+                } else if (line.contains("stage=sampling")) {
+                    openSdTimingCycleIfNeeded(false);
+                    sdCurrentStage = "sampling";
+                } else if (line.contains("stage=vae_decode")) {
+                    openSdTimingCycleIfNeeded(false);
+                    sdCurrentStage = "vae_decode";
+                }
                 long teVal = parseKoraStageMetricLong(line, "te_ms=");
                 if (teVal >= 0L) {
-                    if (sdTimingCycleDone) {
-                        sdStageTeMs = 0L;
-                        sdStageDitMs = 0L;
-                        sdStageDitSteps = 0;
-                        sdStageVaeMs = 0L;
-                        sdTimingCycleDone = false;
-                        sdLastTimingSummary = "";
-                        sdTimingCycleId++;
-                    }
+                    openSdTimingCycleIfNeeded(true);
                     sdStageTeMs += teVal;
                 }
                 long ditVal = parseKoraStageMetricLong(line, "dit_ms=");
                 if (ditVal >= 0L) {
-                    if (sdTimingCycleDone) {
-                        sdStageTeMs = 0L;
-                        sdStageDitMs = 0L;
-                        sdStageDitSteps = 0;
-                        sdStageVaeMs = 0L;
-                        sdTimingCycleDone = false;
-                        sdLastTimingSummary = "";
-                        sdTimingCycleId++;
-                    }
+                    openSdTimingCycleIfNeeded(false);
                     sdStageDitMs += ditVal;
                     long stepsVal = parseKoraStageMetricLong(line, "steps=");
                     if (stepsVal > 0L) {
@@ -6969,8 +6976,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 long vaeVal = parseKoraStageMetricLong(line, "vae_ms=");
                 if (vaeVal >= 0L) {
+                    openSdTimingCycleIfNeeded(false);
                     sdStageVaeMs += vaeVal;
                     sdTimingCycleDone = true;
+                    sdTimingCycleOpen = false;
                     double teSec = sdStageTeMs / 1000.0;
                     double ditSec = sdStageDitMs / 1000.0;
                     double vaeSec = sdStageVaeMs / 1000.0;
@@ -6995,36 +7004,41 @@ public class KoraOnDevicePlugin extends Plugin {
 
             if (lower.contains("cl_out_of_resources") || lower.contains("cl_mem_object_allocation_failure") || lower.contains("cl_invalid_work_group_size") || lower.contains("backend 'gpuopencl' was not found")) {
                 sdCurrentStage = "error";
+                sdTimingCycleOpen = false;
                 sdOpenClRuntimeFailed = true;
                 sdLastCrashReason = "OpenCL GPU 실행 오류(메모리 부족 또는 커널 비호환)";
             } else if (lower.contains("[kora-ocl-err]") || lower.contains("kernel compile error") || lower.contains("cl_build_program_failure") || lower.contains("clbuildprogram") || lower.contains("opencl error creating program") || lower.contains("cl_invalid_kernel") || lower.contains("cl_invalid_program")) {
                 sdCurrentStage = "error";
+                sdTimingCycleOpen = false;
                 sdOpenClRuntimeFailed = true;
                 sdLastCrashReason = "OpenCL 커널 빌드/실행 오류: " + (line.length() > 160 ? line.substring(0, 160) : line);
             } else if (lower.contains("errordevicelost") || lower.contains("vk_error_device_lost") || lower.contains("devicelosterror") || lower.contains("device lost on vulkan")) {
                 sdCurrentStage = "error";
+                sdTimingCycleOpen = false;
                 sdLastCrashReason = "Vulkan GPU 장치 손실(ErrorDeviceLost / 드라이버 타임아웃)";
             } else if (lower.contains("outofdevicememory") || lower.contains("out of device memory")) {
                 sdCurrentStage = "error";
+                sdTimingCycleOpen = false;
                 sdLastCrashReason = "GPU 메모리 부족(OutOfDeviceMemory)";
             } else if (lower.contains("[kora-crash]")) {
                 sdCurrentStage = "error";
+                sdTimingCycleOpen = false;
                 sdLastCrashReason = line;
             } else if (lower.contains("sampling completed") || lower.contains("decode_first_stage") || lower.contains("vae decode") || lower.contains("decoding latent")) {
                 sdCurrentStage = "vae_decode";
             } else if (lower.contains("generating image:")) {
-                sdStageTeMs = 0L;
-                sdStageDitMs = 0L;
-                sdStageDitSteps = 0;
-                sdStageVaeMs = 0L;
-                sdTimingCycleDone = false;
-                sdLastTimingSummary = "";
-                sdTimingCycleId++;
+                openSdTimingCycleIfNeeded(true);
                 sdCurrentStage = "conditioning";
             } else if (lower.contains("get_learned_condition") || lower.contains("conditioning") || lower.contains("prompt encoding") || lower.contains("encode_prompt") || lower.contains("conditioning cache hit")) {
+                openSdTimingCycleIfNeeded(true);
                 sdCurrentStage = "conditioning";
+            } else if (lower.contains("sampling started:")) {
+                openSdTimingCycleIfNeeded(false);
+                sdCurrentStage = "sampling";
             } else if (lower.contains("loading ") || lower.contains("new_sd_ctx")) {
-                sdCurrentStage = "loading";
+                if (!sdTimingCycleOpen) {
+                    sdCurrentStage = "loading";
+                }
             }
         }
         synchronized (sdLogRing) {
@@ -7057,6 +7071,55 @@ public class KoraOnDevicePlugin extends Plugin {
         } catch (NumberFormatException ignored) {
             return -1L;
         }
+    }
+
+    private void openSdTimingCycleIfNeeded(boolean reopenAfterSampling) {
+        if (!sdTimingCycleOpen
+                || sdTimingCycleDone
+                || (reopenAfterSampling && (sdStageDitMs > 0L || sdStageVaeMs > 0L))) {
+            sdStageTeMs = 0L;
+            sdStageDitMs = 0L;
+            sdStageDitSteps = 0;
+            sdStageVaeMs = 0L;
+            sdTimingCycleDone = false;
+            sdTimingCycleOpen = true;
+            sdLastTimingSummary = "";
+            sdTimingCycleId++;
+        }
+    }
+
+    private int detectSdBatchCpuThreadCount(int availCores, int basePerfThreads) {
+        int safeAvail = Math.max(2, availCores);
+        try {
+            long[] freqs = new long[safeAvail];
+            long peak = 0L;
+            for (int i = 0; i < safeAvail; i++) {
+                File f = new File("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq");
+                if (f.isFile() && f.canRead()) {
+                    String s = readFileUtf8(f).trim();
+                    if (!s.isEmpty()) {
+                        long v = Long.parseLong(s);
+                        freqs[i] = v;
+                        if (v > peak) peak = v;
+                    }
+                }
+            }
+            if (peak > 0L) {
+                long threshold = (long) (peak * 0.65);
+                int perf = 0;
+                for (long v : freqs) {
+                    if (v >= threshold) perf++;
+                }
+                if (perf > 0) {
+                    return safeAvail < 4 ? safeAvail : Math.max(basePerfThreads, Math.min(8, perf));
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall back to GPU tier / base perf threads
+        }
+        return isUltraFlagshipAdrenoGpu()
+            ? Math.max(basePerfThreads, Math.min(8, safeAvail))
+            : Math.max(2, basePerfThreads);
     }
 
     private String getSdLogTail() {

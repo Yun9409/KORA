@@ -1113,13 +1113,56 @@ jobs:
               lora_dgl_cpp.write_text(ld_src.replace(ld_anchor, ld_repl, 1), encoding="utf-8")
               print(f"Patched {lora_dgl_cpp} to guard OpenCL/GPU quantized LoRA merge against unsupported CPY")
 
-          # 3c) Exact C++ 3-stage timing logs ([KORA-STAGE] te_ms / dit_ms / vae_ms)
+          # 3c) Preserve Disk-mode TextEncoder ConditioningCache across idle-resource eviction
+          #     + Exact C++ 3-stage timing logs ([KORA-STAGE] stage / te_ms / dit_ms / vae_ms)
+          ctx_cpp = sd_root / "src/dgl/context.cpp"
+          if not ctx_cpp.is_file():
+              raise RuntimeError(f"Missing {ctx_cpp}")
+          csrc = ctx_cpp.read_text(encoding="utf-8")
+          evict_old = (
+              "    bool Context::evict_idle_resource() {\n"
+              "        auto oldest = resources.end();\n"
+              "        for (auto it = resources.begin(); it != resources.end(); ++it) {\n"
+              "            if (it->second.value.idle() &&\n"
+              "                (oldest == resources.end() || it->second.last_use < oldest->second.last_use))\n"
+              "                oldest = it;\n"
+              "        }"
+          )
+          evict_new = (
+              "    bool Context::evict_idle_resource() {\n"
+              "        auto oldest = resources.end();\n"
+              "        for (auto it = resources.begin(); it != resources.end(); ++it) {\n"
+              "            if (!it->second.value.idle())\n"
+              "                continue;\n"
+              "            const auto kind = it->second.value.type().kind;\n"
+              "            if (kind == Kind::Lora)\n"
+              "                continue;\n"
+              "            if (kind == Kind::TextEncoder) {\n"
+              "                if (auto locked = it->second.value.lock()) {\n"
+              "                    if (model_from_value(*locked).model_weights->memory().mode == models::ModelManager::ResidencyMode::Disk)\n"
+              "                        continue;\n"
+              "                }\n"
+              "            }\n"
+              "            if (oldest == resources.end() || it->second.last_use < oldest->second.last_use)\n"
+              "                oldest = it;\n"
+              "        }"
+          )
+          if "ModelManager::ResidencyMode::Disk" not in csrc or "kind == Kind::TextEncoder" not in csrc:
+              if evict_old not in csrc:
+                  raise RuntimeError(f"Missing Context::evict_idle_resource anchor in {ctx_cpp}")
+              ctx_cpp.write_text(csrc.replace(evict_old, evict_new, 1), encoding="utf-8")
+
           te_cpp = sd_root / "src/dgl/models/text_encoder.cpp"
           if te_cpp.is_file():
               tesrc = te_cpp.read_text(encoding="utf-8")
+              te_inc_anchor = '#include "core/util.h"'
+              if '#include "dgl/run_events.h"' not in tesrc and te_inc_anchor in tesrc:
+                  tesrc = tesrc.replace(te_inc_anchor, te_inc_anchor + '\n#include "dgl/run_events.h"', 1)
               te_anchor = "        return conditioning_cache_->get(*cond_stage_model, n_threads, resolved);"
               if "[KORA-STAGE] te_ms=" not in tesrc and te_anchor in tesrc:
                   te_repl = (
+                      '        report_run_progress("conditioning");\n'
+                      '        LOG_INFO("[KORA-STAGE] stage=conditioning");\n'
                       "        const int64_t kora_te_t0 = ggml_time_ms();\n"
                       "        auto kora_cond = conditioning_cache_->get(*cond_stage_model, n_threads, resolved);\n"
                       "        LOG_INFO(\"[KORA-STAGE] te_ms=%lld\", (long long)(ggml_time_ms() - kora_te_t0));\n"
@@ -1133,7 +1176,11 @@ jobs:
               sm_start = '        LOG_INFO("sampling started: method=%s, steps=%zu", options.method.c_str(), sigmas.size() - 1);'
               sm_end = "        observation.end(output);\n        return output;"
               if "[KORA-STAGE] dit_ms=" not in smsrc and sm_start in smsrc and sm_end in smsrc:
-                  smsrc = smsrc.replace(sm_start, sm_start + "\n        const int64_t kora_dit_t0 = ggml_time_ms();", 1)
+                  smsrc = smsrc.replace(
+                      sm_start,
+                      sm_start + '\n        LOG_INFO("[KORA-STAGE] stage=sampling");\n        const int64_t kora_dit_t0 = ggml_time_ms();',
+                      1,
+                  )
                   smsrc = smsrc.replace(
                       sm_end,
                       "        observation.end(output);\n"
@@ -1149,7 +1196,11 @@ jobs:
               v_start = '        report_run_progress("vae_decode");'
               v_end = "            if (!decoded.empty()) {\n                return decoded;\n            }"
               if "[KORA-STAGE] vae_ms=" not in vsrc and v_start in vsrc and v_end in vsrc:
-                  vsrc = vsrc.replace(v_start, v_start + "\n        const int64_t kora_vae_t0 = ggml_time_ms();", 1)
+                  vsrc = vsrc.replace(
+                      v_start,
+                      v_start + '\n        LOG_INFO("[KORA-STAGE] stage=vae_decode");\n        const int64_t kora_vae_t0 = ggml_time_ms();',
+                      1,
+                  )
                   vsrc = vsrc.replace(
                       v_end,
                       "            if (!decoded.empty()) {\n"
