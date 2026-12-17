@@ -3462,6 +3462,11 @@ function buildSdCppImgGenPayload(options: {
       const twoTileAligned16 = Math.ceil((axisPx + 64) / 32) * 16;
       return Math.max(512, Math.min(672, twoTileAligned16));
     }
+    if (axisPx <= 1600) {
+      // 3-tile band (e.g. 1024x1536 -> 544x576 = 313,344 px/tile < 832x1216's 327,680 & 768x768's 589,824):
+      // eliminates the 32px stride cliff at 1536px (2x3 = 6 tiles with 96px seamless overlap instead of 2x4 = 8 tiles).
+      return 576;
+    }
     return 544;
   };
   if (hasCustomTileX) {
@@ -3574,12 +3579,12 @@ function formatSdCppStagePhase(
       return 'SD 연산 그래프 실행 준비 중...';
     case 'conditioning':
       return detail === 'negative_prompt'
-        ? `프롬프트 인코딩 중 (부정 프롬프트)${countSuffix}...`
+        ? `TE 인코딩 중 · 부정 프롬프트${countSuffix}...`
         : detail === 'image_condition'
-          ? `참조 이미지 조건 인코딩 중${countSuffix}...`
-          : `프롬프트 인코딩 중 (텍스트 인코더)${countSuffix}...`;
+          ? `TE 인코딩 중 · 참조 이미지 조건${countSuffix}...`
+          : `TE 인코딩 중 · 텍스트 인코더${countSuffix}...`;
     case 'sampling': {
-      const stagePrefix = detail === 'high_noise' ? 'High-Noise 샘플링' : 'SD 샘플링';
+      const stagePrefix = detail === 'high_noise' ? 'DiT High-Noise 샘플링' : 'DiT 샘플링';
       if (hasCount) {
         return `${stagePrefix} 중 (${completed}/${total})`;
       }
@@ -3587,16 +3592,18 @@ function formatSdCppStagePhase(
     }
     case 'tiling':
       return hasCount
-        ? `VAE 타일 처리 중${countSuffix}...`
-        : 'VAE 타일 처리 중...';
+        ? `VAE 디코딩 중 · 타일 ${completed}/${total}...`
+        : 'VAE 디코딩 중 · 타일 처리...';
     case 'vae_encode':
       return `VAE 이미지 인코딩 중${countSuffix}...`;
     case 'vae_decode':
-      return `VAE 이미지 디코딩 중${countSuffix}...`;
+      return hasCount
+        ? `VAE 디코딩 중${countSuffix}...`
+        : 'VAE 디코딩 중 · 이미지 복원...';
     case 'upscaling':
       return `업스케일링 처리 중${countSuffix}...`;
     case 'encoding':
-      return '최종 PNG 인코딩 중...';
+      return 'VAE 디코딩 완료 · PNG 인코딩 중...';
     default:
       return 'SD 이미지 생성 중...';
   }
@@ -3852,6 +3859,7 @@ async function generateViaNativeSdCpp(options: {
   let polledTeMs = 0;
   let polledDitMs = 0;
   let polledVaeMs = 0;
+  let maxReportedPercent = 0;
 
   try {
     while (true) {
@@ -3860,7 +3868,12 @@ async function generateViaNativeSdCpp(options: {
         throw createAbortError();
       }
 
-      const shouldQueryNativeStatus = isNativeLoopback && (!hasEnteredSampling || pollTick === 0 || pollTick % 2 === 0);
+      const shouldQueryNativeStatus =
+        isNativeLoopback &&
+        (!hasEnteredSampling ||
+          lastSamplingStep >= lastSamplingTotal ||
+          pollTick === 0 ||
+          pollTick % 2 === 0);
       pollTick += 1;
 
       const [jobOutcome, freshNativeStatus] = await Promise.all([
@@ -4295,26 +4308,36 @@ async function generateViaNativeSdCpp(options: {
         }
       }
 
+      const effectiveStage =
+        hasEnteredSampling &&
+        stage === 'sampling' &&
+        lastSamplingStep >= lastSamplingTotal &&
+        (nativeStageForJob === 'vae_decode' ||
+          nativeStageForJob === 'tiling' ||
+          nativeStageForJob === 'encoding')
+          ? nativeStageForJob
+          : stage;
+
       const isPostSamplingStage =
         hasEnteredSampling &&
-        (stage === 'tiling' || stage === 'vae_decode' || stage === 'upscaling' || stage === 'encoding');
+        (effectiveStage === 'tiling' ||
+          effectiveStage === 'vae_decode' ||
+          effectiveStage === 'upscaling' ||
+          effectiveStage === 'encoding');
       if (isPostSamplingStage) {
         if (postSamplingStartWallMs === 0) {
           postSamplingStartWallMs = Date.now() - stageElapsedMs;
         }
-        if ((stage === 'tiling' || stage === 'vae_decode') && stageElapsedMs > polledVaeMs) {
+        if (
+          (effectiveStage === 'tiling' || effectiveStage === 'vae_decode') &&
+          stageElapsedMs > polledVaeMs
+        ) {
           polledVaeMs = stageElapsedMs;
         }
         if (lastSamplingStep < lastSamplingTotal) {
           lastSamplingStep = lastSamplingTotal;
         }
       }
-
-      const percent = isPostSamplingStage
-        ? 100
-        : hasEnteredSampling && lastSamplingTotal > 0
-          ? Math.min(100, Math.max(0, Math.round((lastSamplingStep / lastSamplingTotal) * 100)))
-          : 0;
 
       let secPerStep: number | undefined;
       let etaSeconds: number | undefined;
@@ -4330,6 +4353,77 @@ async function generateViaNativeSdCpp(options: {
         etaSeconds = Math.max(0, Math.round((lastSamplingTotal - rawCompleted) * secPerStep));
       }
 
+      // Honest 3-stage pipeline progress (Prep 2-9% -> TE 10-24% -> DiT 25-85% -> VAE/PNG 86-99%; 100% only on completion)
+      let rawStagePercent = 2;
+      if (isPostSamplingStage) {
+        if (effectiveStage === 'encoding') {
+          rawStagePercent = 99;
+        } else if (effectiveStage === 'upscaling') {
+          rawStagePercent = 97;
+        } else if (rawCompleted !== undefined && rawTotal !== undefined && rawTotal > 0) {
+          rawStagePercent =
+            86 + Math.min(12, Math.round((Math.min(rawCompleted, rawTotal) / rawTotal) * 12));
+        } else {
+          const vaeElapsedMs =
+            polledVaeMs > 0
+              ? polledVaeMs
+              : postSamplingStartWallMs > 0
+                ? Math.max(0, Date.now() - postSamplingStartWallMs)
+                : 0;
+          rawStagePercent =
+            86 + Math.min(12, Math.round(12 * (1 - Math.exp(-(vaeElapsedMs / 1000) / 14))));
+        }
+      } else if (hasEnteredSampling && lastSamplingTotal > 0) {
+        const clampedStep = Math.min(lastSamplingStep, lastSamplingTotal);
+        const stepSlice = 60 / lastSamplingTotal;
+        let intraStepFrac = 0;
+        if (clampedStep < lastSamplingTotal && lastSamplingStepWallMs > 0) {
+          const sinceLastStepSec = Math.max(0, (Date.now() - lastSamplingStepWallMs) / 1000);
+          const estStepSec = secPerStep && secPerStep > 0.5 ? secPerStep : 10;
+          intraStepFrac = Math.min(0.65, sinceLastStepSec / estStepSec);
+        }
+        rawStagePercent = Math.min(
+          85,
+          Math.max(25, Math.round(25 + (clampedStep + intraStepFrac) * stepSlice))
+        );
+      } else if (hasJobEnteredConditioning) {
+        const teElapsedMs =
+          nativeTeMsForJob > 0
+            ? nativeTeMsForJob
+            : polledTeMs > 0
+              ? polledTeMs
+              : teStartWallMs > 0
+                ? Math.max(0, Date.now() - teStartWallMs)
+                : 0;
+        const teElapsedSec = teElapsedMs / 1000;
+        if (rawCompleted !== undefined && rawTotal !== undefined && rawTotal > 0) {
+          rawStagePercent =
+            10 +
+            Math.min(
+              14,
+              Math.round(
+                (Math.min(rawCompleted, rawTotal) / rawTotal) * 10 +
+                  4 * (1 - Math.exp(-teElapsedSec / 30))
+              )
+            );
+        } else {
+          rawStagePercent = 10 + Math.min(14, Math.round(14 * (1 - Math.exp(-teElapsedSec / 35))));
+        }
+      } else if (
+        (effectiveStage === 'loading' || effectiveStage === 'preparing') &&
+        rawCompleted !== undefined &&
+        rawTotal !== undefined &&
+        rawTotal > 0
+      ) {
+        rawStagePercent =
+          2 + Math.min(7, Math.round((Math.min(rawCompleted, rawTotal) / rawTotal) * 7));
+      } else {
+        rawStagePercent =
+          2 + Math.min(7, Math.floor(Math.max(0, Date.now() - jobWallStartMs) / 3000));
+      }
+      maxReportedPercent = Math.min(99, Math.max(maxReportedPercent, rawStagePercent));
+      const percent = maxReportedPercent;
+
       // Deduplicate Base64 preview decoding: only construct dataUrl when preview pass/step actually advances
       if (showPreview && job?.preview?.b64_json && job.preview.b64_json.trim().length > 64) {
         const nextPreviewKey = `${job.preview.pass ?? 0}:${job.preview.step ?? -1}`;
@@ -4342,10 +4436,10 @@ async function generateViaNativeSdCpp(options: {
       const displayStage =
         !hasEnteredSampling &&
         hasJobEnteredConditioning &&
-        stage !== 'conditioning' &&
-        stage !== 'sampling'
+        effectiveStage !== 'conditioning' &&
+        effectiveStage !== 'sampling'
           ? 'conditioning'
-          : stage;
+          : effectiveStage;
       const phaseText = formatSdCppStagePhase(displayStage, detail, rawCompleted, rawTotal);
       const effAccel = nativeStatus?.backend || initialBackendLabel || '';
       const effFallback = nativeStatus?.fallbackReason || initialFallbackReason;

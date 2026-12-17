@@ -221,6 +221,7 @@ jobs:
         if: steps.native_skip.outputs.skip_llama != 'true'
         run: |
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
+          # Baseline bump: upstream llama.cpp >= b13407 (v1.2.0 / ggml v1.3.0 + Android Adreno A8X OpenCL optimizations)
           git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/native-build/llamacpp
           echo "Latest llama.cpp HEAD: $(git -C /tmp/native-build/llamacpp log -1 --oneline)"
           # Patch htp-drv.cpp FastRPC fallback paths + unbuffered stderr/signal crash logger in llama-server
@@ -232,20 +233,25 @@ jobs:
           ]:
               if drv.is_file():
                   src = drv.read_text(encoding="utf-8")
-                  old = '    dl_handle_ptr handle(dl_load_library(fs::path{ drv_name }));'
-                  new = (
-                      '    dl_handle_ptr handle(dl_load_library(fs::path{ drv_name }));\n'
-                      '    if (!handle) {\n'
-                      '        for (const char * alt : { "/vendor/lib64/libcdsprpc.so", "/system/vendor/lib64/libcdsprpc.so", "/odm/lib64/libcdsprpc.so" }) {\n'
-                      '            handle.reset(dl_load_library(fs::path{ alt }));\n'
-                      '            if (handle) { GGML_LOG_INFO("ggml-hex: Loaded driver via fallback %s\\n", alt); break; }\n'
-                      '        }\n'
-                      '    }'
-                  )
-                  if old in src:
-                      drv.write_text(src.replace(old, new, 1), encoding="utf-8")
-                      print(f"Patched {drv} with /vendor/lib64/libcdsprpc.so fallback")
+                  for old in [
+                      '    dl_handle_ptr handle { dl_load_library(path) };',
+                      '    dl_handle_ptr handle(dl_load_library(fs::path{ drv_name }));',
+                  ]:
+                      if old in src:
+                          new = (
+                              old + '\n'
+                              '    if (!handle) {\n'
+                              '        for (const char * alt : { "/vendor/lib64/libcdsprpc.so", "/system/vendor/lib64/libcdsprpc.so", "/odm/lib64/libcdsprpc.so" }) {\n'
+                              '            handle.reset(dl_load_library(fs::path{ alt }));\n'
+                              '            if (handle) { GGML_LOG_INFO("ggml-hex: Loaded driver via fallback %s\\n", alt); break; }\n'
+                              '        }\n'
+                              '    }'
+                          )
+                          drv.write_text(src.replace(old, new, 1), encoding="utf-8")
+                          print(f"Patched {drv} with /vendor/lib64/libcdsprpc.so fallback")
+                          break
           for srv_cand in [
+              Path("/tmp/native-build/llamacpp/tools/server/main.cpp"),
               Path("/tmp/native-build/llamacpp/tools/server/server.cpp"),
               Path("/tmp/native-build/llamacpp/examples/server/server.cpp"),
           ]:
@@ -278,7 +284,7 @@ jobs:
                       s = hdr + s.replace("int main(int argc, char ** argv) {", hook, 1)
                       srv_cand.write_text(s, encoding="utf-8")
                       print(f"Patched {srv_cand} with unbuffered stdio + crash signal logger")
-                  break
+                      break
           PY_LLAMA_PATCH
           {
             echo "LLAMA_SHA=$(git -C /tmp/native-build/llamacpp rev-parse HEAD)"
@@ -347,7 +353,7 @@ jobs:
           fi
           OCL_FLAGS="-DGGML_OPENCL=OFF"
           if [ -f /opt/ocl-sdk/lib/libOpenCL.a ] && [ -f /opt/ocl-sdk/include/CL/cl.h ]; then
-            OCL_FLAGS="-DGGML_OPENCL=ON -DGGML_OPENCL_EMBED_KERNELS=ON -DGGML_OPENCL_USE_ADRENO_KERNELS=ON -DGGML_OPENCL_SMALL_ALLOC=ON -DOpenCL_INCLUDE_DIR=/opt/ocl-sdk/include -DOpenCL_LIBRARY=/opt/ocl-sdk/lib/libOpenCL.a"
+            OCL_FLAGS="-DGGML_OPENCL=ON -DGGML_OPENCL_EMBED_KERNELS=ON -DGGML_OPENCL_USE_ADRENO_KERNELS=ON -DGGML_OPENCL_USE_ADRENO_BIN_KERNELS=ON -DGGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=ON -DOpenCL_INCLUDE_DIR=/opt/ocl-sdk/include -DOpenCL_LIBRARY=/opt/ocl-sdk/lib/libOpenCL.a"
           fi
           EXTRA_HEX_FLAGS=()
           if [ -n "$HEX_TOOLS" ] && [ -d "$HEX_TOOLS" ]; then
@@ -434,9 +440,10 @@ jobs:
             done
           else
             # Guaranteed single-binary Android NDK Static Vulkan GPU + OpenCL + CPU build
+            LLAMA_BUILD_DIR="/tmp/native-build/llamacpp/build"
             HOST_OCL_FLAGS="-DGGML_OPENCL=OFF"
             if [ -f /tmp/ocl-sdk/lib/libOpenCL.a ] && [ -f /tmp/ocl-sdk/include/CL/cl.h ]; then
-              HOST_OCL_FLAGS="-DGGML_OPENCL=ON -DGGML_OPENCL_EMBED_KERNELS=ON -DGGML_OPENCL_USE_ADRENO_KERNELS=ON -DGGML_OPENCL_SMALL_ALLOC=ON -DOpenCL_INCLUDE_DIR=/tmp/ocl-sdk/include -DOpenCL_LIBRARY=/tmp/ocl-sdk/lib/libOpenCL.a"
+              HOST_OCL_FLAGS="-DGGML_OPENCL=ON -DGGML_OPENCL_EMBED_KERNELS=ON -DGGML_OPENCL_USE_ADRENO_KERNELS=ON -DGGML_OPENCL_USE_ADRENO_BIN_KERNELS=ON -DGGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=ON -DOpenCL_INCLUDE_DIR=/tmp/ocl-sdk/include -DOpenCL_LIBRARY=/tmp/ocl-sdk/lib/libOpenCL.a"
             fi
             configure_host_llama() {
               local kleidi_flag="$1"
@@ -480,6 +487,17 @@ jobs:
             cmake --build /tmp/native-build/llamacpp/build --target llama-server -j"$(nproc)"
             LLAMA_BIN=$(find /tmp/native-build/llamacpp/build/bin -maxdepth 2 -type f -name "llama-server" | head -n 1)
             cp "$LLAMA_BIN" android/app/src/main/jniLibs/arm64-v8a/libllama_server.so
+          fi
+
+          # Stage optional Qualcomm Adreno A8X OpenCL binary kernel library (dlopen-loaded) only when 16KB-page aligned
+          ADRENO_KERN_SO=$(find "$LLAMA_BUILD_DIR" -maxdepth 3 -type f -name "libadreno-opencl-kernels.so" | head -n 1 || true)
+          if [ -n "$ADRENO_KERN_SO" ] && [ -f "$ADRENO_KERN_SO" ]; then
+            if readelf -l "$ADRENO_KERN_SO" 2>/dev/null | grep "LOAD" | awk '{print $NF}' | grep -qE '^0x(4000|8000|[1-9a-f][0-9a-f]{4,})$'; then
+              cp -f "$ADRENO_KERN_SO" android/app/src/main/jniLibs/arm64-v8a/libadreno-opencl-kernels.so
+              echo "Staged 16KB-aligned libadreno-opencl-kernels.so for Adreno A8X OpenCL acceleration"
+            else
+              echo "Skipping libadreno-opencl-kernels.so (PT_LOAD alignment < 16KB); builtin Adreno A8X dp4a kernels remain active"
+            fi
           fi
 
           STRIP_BIN=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-strip | head -n 1)

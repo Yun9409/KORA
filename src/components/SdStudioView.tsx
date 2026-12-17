@@ -901,12 +901,29 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const activeLoraCount = (settings.activeLoras || []).filter((l) => l.enabled !== false).length;
   const currentStep = genProgress?.step ?? 0;
   const totalSteps = genProgress?.totalSteps ?? Math.max(1, safeSteps);
-  const progressPercent =
+  const rawProgressPercent =
     typeof genProgress?.percent === 'number'
       ? genProgress.percent
-      : totalSteps > 0
-        ? Math.round((currentStep / totalSteps) * 100)
-        : 0;
+      : totalSteps > 0 && currentStep > 0
+        ? Math.min(85, 25 + Math.round((currentStep / totalSteps) * 60))
+        : 3;
+  const progressPercent = generating ? Math.min(99, Math.max(2, rawProgressPercent)) : rawProgressPercent;
+  const progressPhaseText = (genProgress?.phase || '').trim();
+  const isTePhase =
+    /TE 인코딩|텍스트 인코더|프롬프트 인코딩|참조 이미지 조건|conditioning/i.test(progressPhaseText);
+  const isVaePhase =
+    !isTePhase && /vae|타일|PNG 인코딩|이미지 복원|업스케일/i.test(progressPhaseText);
+  const isDitPhase =
+    !isTePhase &&
+    !isVaePhase &&
+    (/샘플링|sampling/i.test(progressPhaseText) || currentStep > 0);
+  const stageStepBadge = isVaePhase
+    ? 'VAE 디코딩'
+    : isDitPhase
+      ? `DiT ${currentStep}/${totalSteps}`
+      : isTePhase
+        ? 'TE 인코딩'
+        : '엔진 준비';
   const livePreviewUrl =
     generating && studio.showDiffusionProcess ? genProgress?.previewDataUrl : undefined;
   const fullBackendLabel = (genProgress?.accelerator || nativeSdState?.activeBackend || '').trim();
@@ -1194,8 +1211,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   {livePreviewUrl || generating ? (
                     <span className="kora-glass-dark absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full text-[10.5px] font-mono font-bold text-white">
                       {livePreviewUrl
-                        ? `LIVE · ${currentStep}/${totalSteps}`
-                        : `Step ${currentStep}/${totalSteps}`}
+                        ? `LIVE · ${isVaePhase ? 'VAE 디코딩' : `${currentStep}/${totalSteps}`}`
+                        : stageStepBadge}
                     </span>
                   ) : (
                     <span className="kora-glass-dark absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full text-[11px] font-semibold text-white opacity-85 group-hover:opacity-100 transition-opacity flex items-center gap-1">
@@ -1221,8 +1238,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         />
                       </div>
                       <span className="text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap shrink-0">
-                        {progressPercent}% · {currentStep}/{totalSteps}
-                        {typeof genProgress?.etaSeconds === 'number'
+                        {progressPercent}% · {stageStepBadge}
+                        {isDitPhase && typeof genProgress?.etaSeconds === 'number'
                           ? ` (~${genProgress.etaSeconds}s)`
                           : ''}
                       </span>
@@ -1382,7 +1399,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         />
                       </div>
                       <span className="font-mono font-bold tabular-nums whitespace-nowrap shrink-0 text-slate-800 dark:text-slate-100">
-                        {currentStep} / {totalSteps}
+                        {progressPercent}% · {stageStepBadge}
                       </span>
                     </div>
                     <div className="w-full h-1.5 rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
