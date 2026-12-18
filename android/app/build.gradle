@@ -77,7 +77,7 @@ dependencies {
     // Modular prebuilt Android AARs fetched & SHA256-verified from rona-artifacts.lock.json into android/.rona-m2
     implementation "com.rona:rona-engine-litertlm:1.1.0"
     implementation "com.rona:rona-engine-mlkit-genai:1.0.0"
-    implementation "com.rona:rona-core-media:1.0.1"
+    implementation "com.rona:rona-core-media:1.0.2"
     implementation "com.rona:rona-engine-asr:1.0.0"
     implementation "com.rona:rona-android-pc-overlay:1.0.0"
     implementation "com.rona:rona-android-webui-browser:1.0.0"

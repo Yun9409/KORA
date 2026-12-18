@@ -124,24 +124,24 @@
       ]
     },
     "rona-core-media": {
-      "version": "1.0.1",
-      "tag": "v1.0.1",
+      "version": "1.0.2",
+      "tag": "v1.0.2",
       "repo": "Yun9409/rona-core-media",
       "kind": "android-aar",
       "groupId": "com.rona",
       "artifactId": "rona-core-media",
       "assets": [
         {
-          "name": "rona-core-media-1.0.1.aar",
-          "url": "https://github.com/Yun9409/rona-core-media/releases/download/v1.0.1/rona-core-media-1.0.1.aar",
-          "size": 81913,
-          "sha256": "531958d36ad7358c2542eae14da92403d68402b2e964021969805ade0520df57"
+          "name": "rona-core-media-1.0.2.aar",
+          "url": "https://github.com/Yun9409/rona-core-media/releases/download/v1.0.2/rona-core-media-1.0.2.aar",
+          "size": 95777,
+          "sha256": "95624d67e95efc49e2be462d07d3348d1f780ae63227a939d4f7b0b9ec8574c6"
         },
         {
-          "name": "rona-core-media-1.0.1.pom",
-          "url": "https://github.com/Yun9409/rona-core-media/releases/download/v1.0.1/rona-core-media-1.0.1.pom",
-          "size": 1538,
-          "sha256": "5464178e3f8b12610431971c14a4f434690f6ee3e702dc1489d7e63668139628"
+          "name": "rona-core-media-1.0.2.pom",
+          "url": "https://github.com/Yun9409/rona-core-media/releases/download/v1.0.2/rona-core-media-1.0.2.pom",
+          "size": 1578,
+          "sha256": "7a5fb40cba0765c4139dff4cdc5dcf0ab9ed802b232c99be900b1ddcf29b861e"
         }
       ]
     },
