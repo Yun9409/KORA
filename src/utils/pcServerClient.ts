@@ -354,6 +354,13 @@ export function setPcServerCtxHint(modelId: string, ctx: number) {
   if (ctx > 0) ctxHints.set(modelId || '__default__', ctx);
 }
 
+const LLAMA_INT32_MAX = 2147483647;
+
+function sanitizeNonNegativeIntForServer(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.min(LLAMA_INT32_MAX, Math.round(value));
+}
+
 /**
  * Server 모드의 채팅은 서버의 OpenAI 호환 API(`/v1`)로 보냅니다.
  * 온디바이스 엔진은 전혀 건드리지 않습니다.
@@ -362,6 +369,11 @@ export function buildServerLlmSettings(settings: EngineSettings): EngineSettings
   const base = resolvePcServerBase(settings);
   const modelId = settings.pcServerLlmModelId || '';
   const hint = ctxHints.get(modelId) ?? ctxHints.get('__default__');
+  // 최신 llama-server는 repeat_last_n / dry_penalty_last_n 등에 음수(-1 등)를 거부(400)하므로
+  // 음수 센티넬은 undefined로 비워 JSON 요청 본문에서 제외합니다.
+  const safeRepeatRange = sanitizeNonNegativeIntForServer(settings.repeatPenaltyRange);
+  const safeDryPenaltyLastN = sanitizeNonNegativeIntForServer(settings.dryPenaltyLastN);
+  const safeDryAllowedLength = sanitizeNonNegativeIntForServer(settings.dryAllowedLength);
   return {
     ...settings,
     activeLlmRuntime: 'api',
@@ -369,6 +381,9 @@ export function buildServerLlmSettings(settings: EngineSettings): EngineSettings
     llmAccessToken: settings.pcServerAccessToken || '',
     llmModelName: modelId,
     llmExtraHeadersJson: '',
+    repeatPenaltyRange: safeRepeatRange as unknown as number,
+    dryPenaltyLastN: safeDryPenaltyLastN as unknown as number,
+    dryAllowedLength: safeDryAllowedLength as unknown as number,
     ...(hint && hint > 0 ? { contextSize: hint } : {}),
   };
 }
