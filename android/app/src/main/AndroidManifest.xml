@@ -30,21 +30,8 @@
 
         </activity>
 
-        <activity
-            android:name=".WebUiBrowserActivity"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
-            android:theme="@style/AppTheme.NoActionBar"
-            android:windowSoftInputMode="adjustResize"
-            android:exported="false" />
-
-        <activity
-            android:name=".KoraMediaPlayerActivity"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
-            android:screenOrientation="fullUser"
-            android:theme="@style/AppTheme.NoActionBar"
-            android:launchMode="singleTop"
-            android:supportsPictureInPicture="true"
-            android:exported="false" />
+        <!-- WebUiBrowserActivity, KoraMediaPlayerActivity, KoraPcImeOverlayService, and KoraMediaPlaybackService
+             are merged automatically from their modular AAR manifests. -->
 
         <service
             android:name=".KoraKeepAliveService"
@@ -56,19 +43,6 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keep local AI runtime and chat session alive while app is in background" />
         </service>
-
-        <service
-            android:name=".KoraPcImeOverlayService"
-            android:enabled="true"
-            android:exported="false"
-            android:stopWithTask="true" />
-
-        <service
-            android:name=".KoraMediaPlaybackService"
-            android:enabled="true"
-            android:exported="false"
-            android:stopWithTask="false"
-            android:foregroundServiceType="mediaPlayback" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

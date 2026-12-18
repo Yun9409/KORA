@@ -26,4 +26,14 @@ _tag_imports/
 __pycache__/
 *.pyc
 
+# SHA256 lockfile fetched artifacts (staged by scripts/fetch-lockfile-artifacts.mjs)
+.rona-cache/
+.rona-packages/
+android/.rona-m2/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/kora_ime_bridge*.exe
+public/kora-rpgmaker-bridge.js
+public/kora-risu-bridge.js
+
+
 

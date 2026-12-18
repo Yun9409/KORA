@@ -57,14 +57,6 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
-import com.google.ai.edge.litertlm.Backend;
-import com.google.ai.edge.litertlm.Contents;
-import com.google.ai.edge.litertlm.Conversation;
-import com.google.ai.edge.litertlm.ConversationConfig;
-import com.google.ai.edge.litertlm.Engine;
-import com.google.ai.edge.litertlm.EngineConfig;
-import com.google.ai.edge.litertlm.Message;
-import com.google.ai.edge.litertlm.SamplerConfig;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -187,6 +179,48 @@ public class KoraOnDevicePlugin extends Plugin {
     public void load() {
         super.load();
         sActivePlugin = new WeakReference<>(this);
+        KoraMediaVaultManager.ensureSubtitleBridgeRegistered();
+        RonaSubtitleHostBridge.setLlmDelegate(new RonaSubtitleHostBridge.LlmDelegate() {
+            @Override
+            public String prepareMediaSubtitleLlmSwap(Context ctx, File targetGguf, int requestedCtx) {
+                return prepareMediaSubtitleLlmSwapStatic(ctx, targetGguf, requestedCtx);
+            }
+
+            @Override
+            public void releaseMediaSubtitleLlmSwap(boolean restoreMainLlm) {
+                releaseMediaSubtitleLlmSwapStatic(restoreMainLlm);
+            }
+
+            @Override
+            public String getLocalLlamaCompletionsUrl() {
+                return getLocalLlamaCompletionsUrlStatic();
+            }
+
+            @Override
+            public String getLocalLlamaBearerToken() {
+                return getLocalLlamaBearerTokenStatic();
+            }
+
+            @Override
+            public boolean isAiCoreAvailable() {
+                return isAiCoreAvailableStatic();
+            }
+
+            @Override
+            public String translateViaAiCoreLightweight(String prompt) {
+                return translateViaAiCoreLightweightStatic(prompt);
+            }
+
+            @Override
+            public String getActiveMediaSwapModelName() {
+                return getActiveMediaSwapModelNameStatic();
+            }
+
+            @Override
+            public boolean hasSavedMainSlotSnapshot() {
+                return hasSavedMainSlotSnapshotStatic();
+            }
+        });
         IO_EXECUTOR.execute(this::ensureManagedGameDirsHiddenFromMediaStore);
     }
 
@@ -242,7 +276,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 && !"error".equals(plugin.sdCurrentStage);
             final boolean excludeSd = sdBusy || level < ComponentCallbacks2.TRIM_MEMORY_COMPLETE;
             IO_EXECUTOR.execute(() -> {
-                if (plugin.activeLiteRtConversation == null) {
+                if (!plugin.liteRtRuntime.hasActiveConversation()) {
                     plugin.ensureAllLocalEnginesUnloadedInternal(
                         "onTrimMemory(" + level + ")", false, excludeSd, null, false
                     );
@@ -595,40 +629,28 @@ public class KoraOnDevicePlugin extends Plugin {
     private final Object engineSwitchLock = new Object();
 
     // Embedded Google AI Edge LiteRT-LM state (.litertlm / .task)
-    private final Object liteRtLock = new Object();
-    private volatile Engine liteRtEngine = null;
-    private volatile Conversation activeLiteRtConversation = null;
-    private volatile String liteRtLoadedModel = "";
-    private volatile String liteRtLoadedPath = "";
-    private volatile String liteRtActiveBackend = "";
-    private volatile int liteRtLoadedMaxTokens = 0;
-    private volatile int liteRtRequestedMaxTokens = 0;
-    private volatile boolean liteRtContextFallbackApplied = false;
-    private volatile String liteRtContextFallbackReason = "";
-    private volatile boolean liteRtHasVision = false;
-    private volatile boolean liteRtSpeculativeEnabled = false;
-    private volatile boolean liteRtCancelRequested = false;
-    private volatile boolean lastLiteRtRepetitionAborted = false;
-    private volatile boolean lastLiteRtUtf8Corrupted = false;
-    private Conversation cachedLiteRtConversation = null;
-    private Engine cachedLiteRtEngineRef = null;
-    private String cachedLiteRtSystemPrompt = null;
-    private String cachedLiteRtSamplerKey = null;
-    private List<String> cachedLiteRtTranscript = null;
-    private String cachedLiteRtLastAltAssistantFp = null;
-    private String cachedLiteRtLastAltUserFp = null;
-    private static final java.util.regex.Pattern LITERT_TURN_CONTEXT_RE =
-        java.util.regex.Pattern.compile("(?s)^\\s*<turn_context>.*?</turn_context>\\s*");
-    private volatile Class<?> cachedLiteRtCallbackCls = null;
-    private volatile Class<?> cachedLiteRtConvCls = null;
-    private volatile Method cachedLiteRtSendAsyncStr = null;
-    private volatile Method cachedLiteRtSendAsyncMsg = null;
-    private volatile Method cachedLiteRtSendAsyncContents = null;
-    private volatile Method cachedLiteRtSendAsyncStrRep = null;
-    private volatile Method cachedLiteRtSendAsyncMsgRep = null;
-    private volatile Method cachedLiteRtSendAsyncContentsRep = null;
-    private volatile ServerSocket liteRtHttpServer = null;
-    private volatile int liteRtHttpPort = 8080;
+    private final KoraLiteRtEngine liteRtRuntime = new KoraLiteRtEngine(new KoraLiteRtEngine.HostBridge() {
+        @Override public Context getContext() { return KoraOnDevicePlugin.this.getContext(); }
+        @Override public ExecutorService getIoExecutor() { return IO_EXECUTOR; }
+        @Override public void ensureAllLocalEnginesUnloaded(String reason) { ensureAllLocalEnginesUnloadedInternal(reason); }
+        @Override public long getAvailableRamBytes() { return readRealMemoryStats().availBytes; }
+        @Override public void sweepBackgroundAppsIfAllowed() { if (Build.VERSION.SDK_INT < 34 || hasSuBinary()) sweepNonEssentialBackgroundApps(); }
+        @Override public String getOrCreateLocalLlmApiToken() { return KoraOnDevicePlugin.this.getOrCreateLocalLlmApiToken(); }
+        @Override public boolean isAllowedLocalHttpHostHeader(String h) { return KoraOnDevicePlugin.isAllowedLocalHttpHostHeader(h); }
+        @Override public void emitLiteRtDelta(String requestId, String delta) {
+            JSObject ev = new JSObject();
+            ev.put("requestId", requestId);
+            ev.put("delta", delta);
+            notifyListeners("liteRtChunk", ev);
+        }
+        @Override public void emitLiteRtReplace(String requestId, String text) {
+            JSObject ev = new JSObject();
+            ev.put("requestId", requestId);
+            ev.put("replace", true);
+            ev.put("text", text);
+            notifyListeners("liteRtChunk", ev);
+        }
+    });
 
     // Short TTL cache for thermal sysfs/hwmon polling to avoid redundant file reads on every turn
     private final Object thermalCacheLock = new Object();
@@ -1607,14 +1629,14 @@ public class KoraOnDevicePlugin extends Plugin {
             try {
                 MemoryStats mem = readRealMemoryStats();
                 boolean llamaAlive = llamaProcess != null && llamaProcess.isAlive();
-                boolean liteRtReady = liteRtEngine != null;
+                boolean liteRtReady = liteRtRuntime.isLoaded();
 
                 JSObject ret = new JSObject();
                 populateHardwareMetrics(ret, mem);
                 ret.put("llamaRunning", llamaAlive);
                 ret.put("llamaLoadedModel", llamaAlive ? llamaLoadedModel : "");
                 ret.put("liteRtLoaded", liteRtReady);
-                ret.put("liteRtLoadedModel", liteRtReady ? liteRtLoadedModel : "");
+                ret.put("liteRtRuntime.getLoadedModel()", liteRtReady ? liteRtRuntime.getLoadedModel() : "");
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("하드웨어 모니터링 조회 실패: " + e.getMessage());
@@ -1715,7 +1737,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("llamaRunning", false);
                 ret.put("llamaLoadedModel", "");
                 ret.put("liteRtLoaded", false);
-                ret.put("liteRtLoadedModel", "");
+                ret.put("liteRtRuntime.getLoadedModel()", "");
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("메모리 정리 중 오류가 발생했습니다: " + e.getMessage());
@@ -1793,7 +1815,7 @@ public class KoraOnDevicePlugin extends Plugin {
             try {
                 boolean llamaAlive = llamaProcess != null && llamaProcess.isAlive();
                 boolean sdAlive = sdProcess != null && sdProcess.isAlive();
-                boolean liteRtReady = liteRtEngine != null;
+                boolean liteRtReady = liteRtRuntime.isLoaded();
 
                 JSObject ret = new JSObject();
                 if (!light) {
@@ -1873,15 +1895,15 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("llamaUbatchSize", llamaAlive ? llamaEffectiveUbatchSize : 0);
                 ret.put("llamaBaseUrl", "http://127.0.0.1:" + llamaPort + "/v1");
                 ret.put("liteRtLoaded", liteRtReady);
-                ret.put("liteRtLoadedModel", liteRtReady ? liteRtLoadedModel : "");
-                ret.put("liteRtLoadedPath", liteRtReady ? liteRtLoadedPath : "");
-                ret.put("liteRtBackend", liteRtReady ? liteRtActiveBackend : "");
-                ret.put("liteRtMaxTokens", liteRtReady ? liteRtLoadedMaxTokens : 0);
-                ret.put("liteRtRequestedMaxTokens", liteRtReady ? liteRtRequestedMaxTokens : 0);
-                ret.put("liteRtContextFallbackApplied", liteRtReady && liteRtContextFallbackApplied);
-                ret.put("liteRtContextFallbackReason", liteRtReady ? liteRtContextFallbackReason : "");
-                ret.put("liteRtHasVision", liteRtReady && liteRtHasVision);
-                ret.put("liteRtSpeculative", liteRtReady && liteRtSpeculativeEnabled);
+                ret.put("liteRtRuntime.getLoadedModel()", liteRtReady ? liteRtRuntime.getLoadedModel() : "");
+                ret.put("liteRtRuntime.getLoadedPath()", liteRtReady ? liteRtRuntime.getLoadedPath() : "");
+                ret.put("liteRtBackend", liteRtReady ? liteRtRuntime.getActiveBackend() : "");
+                ret.put("liteRtMaxTokens", liteRtReady ? liteRtRuntime.getLoadedMaxTokens() : 0);
+                ret.put("liteRtRuntime.getRequestedMaxTokens()", liteRtReady ? liteRtRuntime.getRequestedMaxTokens() : 0);
+                ret.put("liteRtRuntime.isContextFallbackApplied()", liteRtReady && liteRtRuntime.isContextFallbackApplied());
+                ret.put("liteRtRuntime.getContextFallbackReason()", liteRtReady ? liteRtRuntime.getContextFallbackReason() : "");
+                ret.put("liteRtRuntime.hasVision()", liteRtReady && liteRtRuntime.hasVision());
+                ret.put("liteRtSpeculative", liteRtReady && liteRtRuntime.isSpeculativeEnabled());
                 ret.put("aiCoreLoaded", aiCoreBridge.isLoaded());
                 ret.put("aiCoreModelName", aiCoreBridge.getCachedModelName());
                 ret.put("aiCoreTokenLimit", aiCoreBridge.getCachedTokenLimit());
@@ -3037,8 +3059,8 @@ public class KoraOnDevicePlugin extends Plugin {
                             ? ctx.getExternalFilesDir(null)
                             : ctx.getFilesDir();
                         targetDir = new File(
-                            new File(fallbackBase, WebUiBrowserActivity.RONA_VAULT_DIR),
-                            WebUiBrowserActivity.KORA_VAULT_LLM_MODELS_SUBDIR
+                            new File(fallbackBase, RonaVaultContract.RONA_VAULT_DIR),
+                            RonaVaultContract.KORA_VAULT_LLM_MODELS_SUBDIR
                         );
                     } else {
                         targetDir = llmDir;
@@ -3350,7 +3372,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         llamaLoadedPath,
                         llamaLoadedMmprojPath,
                         llamaLoadedDraftPath,
-                        liteRtLoadedPath,
+                        liteRtRuntime.getLoadedPath(),
                         dlActive ? dlTargetPath : "",
                         dlActive && dlTargetPath != null && !dlTargetPath.isEmpty() ? (dlTargetPath + ".part") : "",
                     };
@@ -3480,7 +3502,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 File targetDir = getKoraVaultLlmModelsDir(ctx);
                 if (targetDir == null) {
                     File fallbackBase = ctx.getExternalFilesDir(null) != null ? ctx.getExternalFilesDir(null) : ctx.getFilesDir();
-                    targetDir = new File(new File(fallbackBase, WebUiBrowserActivity.RONA_VAULT_DIR), WebUiBrowserActivity.KORA_VAULT_LLM_MODELS_SUBDIR);
+                    targetDir = new File(new File(fallbackBase, RonaVaultContract.RONA_VAULT_DIR), RonaVaultContract.KORA_VAULT_LLM_MODELS_SUBDIR);
                 }
                 if (!targetDir.exists()) {
                     //noinspection ResultOfMethodCallIgnored
@@ -3639,9 +3661,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     if ((!resolvedPath.isEmpty() && (resolvedPath.equals(llamaLoadedPath)
                             || resolvedPath.equals(llamaLoadedMmprojPath)
                             || resolvedPath.equals(llamaLoadedDraftPath)
-                            || resolvedPath.equals(liteRtLoadedPath)))
+                            || resolvedPath.equals(liteRtRuntime.getLoadedPath())))
                         || (!effectiveName.isEmpty() && (effectiveName.equalsIgnoreCase(llamaLoadedModel)
-                            || effectiveName.equalsIgnoreCase(liteRtLoadedModel)))) {
+                            || effectiveName.equalsIgnoreCase(liteRtRuntime.getLoadedModel())))) {
                         ensureAllLocalEnginesUnloadedInternal("deleteLocalModelFile");
                     }
 
@@ -5087,7 +5109,7 @@ public class KoraOnDevicePlugin extends Plugin {
             ret.put("ok", true);
             ret.put("unloadedEngines", arr);
             ret.put("llamaRunning", llamaProcess != null && llamaProcess.isAlive());
-            ret.put("liteRtLoaded", liteRtEngine != null);
+            ret.put("liteRtLoaded", liteRtRuntime.isLoaded());
             ret.put("aiCoreLoaded", aiCoreBridge.isLoaded());
             populateHardwareMetrics(ret, after);
             call.resolve(ret);
@@ -5136,7 +5158,7 @@ public class KoraOnDevicePlugin extends Plugin {
             if (!excludeSd && stopSdInternal()) {
                 unloaded.add(prevSdName.isEmpty() ? "stable-diffusion.cpp" : prevSdName);
             }
-            String prevLiteRtName = liteRtLoadedModel;
+            String prevLiteRtName = liteRtRuntime.getLoadedModel();
             if (unloadLiteRtInternal()) {
                 unloaded.add(prevLiteRtName.isEmpty() ? "LiteRT-LM" : prevLiteRtName);
             }
@@ -5184,7 +5206,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     Process sdp = sdProcess;
                     boolean llamaGone = (p == null || !p.isAlive());
                     boolean sdGone = excludeSd || (sdp == null || !sdp.isAlive());
-                    boolean liteRtGone = (liteRtEngine == null);
+                    boolean liteRtGone = !liteRtRuntime.isLoaded();
                     boolean aiCoreGone = excludeAiCore || !aiCoreBridge.isLoaded();
                     if (llamaGone && sdGone && liteRtGone && aiCoreGone) {
                         try {
@@ -6691,7 +6713,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             if (mlKitBridge != null) {
                                 try { mlKitBridge.releaseFeature("all"); } catch (Throwable ignored) {}
                             }
-                            if (llamaProcess != null || liteRtEngine != null || aiCoreBridge.isLoaded()) {
+                            if (llamaProcess != null || liteRtRuntime.isLoaded() || aiCoreBridge.isLoaded()) {
                                 ensureAllLocalEnginesUnloadedInternal("startSdServer.reuse", false, true, null, true);
                             }
                             MemoryStats reuseMem = readRealMemoryStats();
@@ -8666,9 +8688,9 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         File appExt = ctx != null ? ctx.getExternalFilesDir(null) : null;
         File baseDir = appExt != null ? appExt : (ctx != null ? ctx.getFilesDir() : new File("."));
-        File fallbackRoot = new File(baseDir, WebUiBrowserActivity.RONA_VAULT_DIR);
+        File fallbackRoot = new File(baseDir, RonaVaultContract.RONA_VAULT_DIR);
         ensureNoMediaFile(fallbackRoot, false);
-        File fallbackDir = new File(fallbackRoot, WebUiBrowserActivity.KORA_VAULT_LLM_MODELS_SUBDIR);
+        File fallbackDir = new File(fallbackRoot, RonaVaultContract.KORA_VAULT_LLM_MODELS_SUBDIR);
         if (!fallbackDir.exists()) {
             //noinspection ResultOfMethodCallIgnored
             fallbackDir.mkdirs();
@@ -8927,471 +8949,20 @@ public class KoraOnDevicePlugin extends Plugin {
 
     // ==================== 2. Embedded Google AI Edge LiteRT-LM Engine (.litertlm / .task) ====================
 
-    private static int[] buildLiteRtTokenLadder(int startTokens, int floorTokens) {
-        int[] presets = new int[] { 65536, 32768, 16384, 8192, 4096, 2048, 1024 };
-        java.util.ArrayList<Integer> list = new java.util.ArrayList<>();
-        int clampedStart = Math.max(floorTokens, Math.min(65536, startTokens));
-        list.add(clampedStart);
-        for (int p : presets) {
-            if (p < clampedStart && p >= floorTokens) {
-                list.add(p);
-            }
-        }
-        int[] out = new int[list.size()];
-        for (int i = 0; i < list.size(); i++) {
-            out[i] = list.get(i);
-        }
-        return out;
-    }
-
-    private static boolean setLiteRtSpeculativeDecoding(boolean enabled) {
-        boolean applied = false;
-        try {
-            Class<?> expCls = Class.forName("com.google.ai.edge.litertlm.ExperimentalFlags");
-            Object target = null;
-            try {
-                Field instField = expCls.getField("INSTANCE");
-                instField.setAccessible(true);
-                target = instField.get(null);
-            } catch (Throwable ignored) {}
-            // LiteRT-LM 0.20+ uses boxed Boolean (java.lang.Boolean); 0.19.x used primitive boolean.
-            try {
-                Method setter = expCls.getMethod("setEnableSpeculativeDecoding", Boolean.class);
-                setter.setAccessible(true);
-                setter.invoke(target, Boolean.valueOf(enabled));
-                applied = true;
-            } catch (Throwable ignored) {}
-            if (!applied) {
-                try {
-                    Method setter = expCls.getMethod("setEnableSpeculativeDecoding", boolean.class);
-                    setter.setAccessible(true);
-                    setter.invoke(target, enabled);
-                    applied = true;
-                } catch (Throwable ignored) {}
-            }
-            if (!applied) {
-                try {
-                    Field flagField = expCls.getDeclaredField("enableSpeculativeDecoding");
-                    flagField.setAccessible(true);
-                    if (flagField.getType() == boolean.class) {
-                        flagField.setBoolean(target, enabled);
-                    } else {
-                        flagField.set(target, Boolean.valueOf(enabled));
-                    }
-                    applied = true;
-                } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
-        return applied;
-    }
-
-    /**
-     * Builds LiteRT-LM 0.20+ SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE / ON / OFF)
-     * via reflection so older SDK builds continue working cleanly.
-     */
-    private static Object buildLiteRtSpeculativeConfig(boolean enabled) {
-        try {
-            Class<?> modeCls = Class.forName("com.google.ai.edge.litertlm.SpeculativeDecodingMode");
-            Class<?> cfgCls = Class.forName("com.google.ai.edge.litertlm.SpeculativeDecodingConfig");
-            Object modeVal = null;
-            if (enabled) {
-                try {
-                    modeVal = modeCls.getField("ADAPTIVE").get(null);
-                } catch (Throwable ignored) {}
-                if (modeVal == null) {
-                    try {
-                        modeVal = modeCls.getField("ON").get(null);
-                    } catch (Throwable ignored) {}
-                }
-            } else {
-                try {
-                    modeVal = modeCls.getField("OFF").get(null);
-                } catch (Throwable ignored) {}
-            }
-            if (modeVal == null) return null;
-            try {
-                Constructor<?> ctor = cfgCls.getConstructor(modeCls);
-                return ctor.newInstance(modeVal);
-            } catch (Throwable ignored) {}
-            try {
-                Constructor<?> ctor = cfgCls.getConstructor(modeCls, Float.class);
-                return ctor.newInstance(modeVal, null);
-            } catch (Throwable ignored) {}
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    /**
-     * Builds LiteRT-LM 0.20.1+ RepetitionPenaltyConfig(repetitionPenalty, presencePenalty, frequencyPenalty, windowSize)
-     * via reflection so older SDK builds continue working cleanly.
-     */
-    private static Object buildLiteRtRepetitionPenaltyConfig(
-        double repeatPenalty,
-        double presencePenalty,
-        double frequencyPenalty,
-        int windowSize
-    ) {
-        float rep = repeatPenalty > 0.0
-            ? (float) Math.max(1.0, Math.min(1.5, repeatPenalty))
-            : 1.10f;
-        float pres = (float) Math.max(-2.0, Math.min(2.0, presencePenalty));
-        float freq = (float) Math.max(-2.0, Math.min(2.0, frequencyPenalty));
-        int win = windowSize > 0 ? Math.max(16, Math.min(1024, windowSize)) : 128;
-        if (rep <= 1.001f && Math.abs(pres) < 0.001f && Math.abs(freq) < 0.001f) {
-            return null;
-        }
-        try {
-            Class<?> repCls = Class.forName("com.google.ai.edge.litertlm.RepetitionPenaltyConfig");
-            Constructor<?> ctor = repCls.getConstructor(
-                Float.class,
-                Float.class,
-                Float.class,
-                Integer.class
-            );
-            return ctor.newInstance(
-                rep > 1.001f ? Float.valueOf(rep) : null,
-                Math.abs(pres) >= 0.001f ? Float.valueOf(pres) : null,
-                Math.abs(freq) >= 0.001f ? Float.valueOf(freq) : null,
-                Integer.valueOf(win)
-            );
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static EngineConfig createLiteRtEngineConfig(
-        String modelPath,
-        Backend mainBackend,
-        Backend visionBackend,
-        int maxTokens,
-        String cacheDirPath,
-        Object speculativeConfig
-    ) {
-        if (speculativeConfig != null) {
-            try {
-                Class<?> actCls = Class.forName("com.google.ai.edge.litertlm.ActivationDataType");
-                Class<?> specCls = Class.forName("com.google.ai.edge.litertlm.SpeculativeDecodingConfig");
-                Constructor<EngineConfig> ctor = EngineConfig.class.getConstructor(
-                    String.class,
-                    Backend.class,
-                    Backend.class,
-                    Backend.class,
-                    Integer.class,
-                    Integer.class,
-                    String.class,
-                    actCls,
-                    specCls
-                );
-                return ctor.newInstance(
-                    modelPath,
-                    mainBackend,
-                    visionBackend,
-                    null,
-                    Integer.valueOf(maxTokens),
-                    null,
-                    cacheDirPath,
-                    null,
-                    speculativeConfig
-                );
-            } catch (Throwable ignored) {}
-        }
-        return new EngineConfig(
-            modelPath,
-            mainBackend,
-            visionBackend,
-            null,
-            maxTokens,
-            null,
-            cacheDirPath
-        );
-    }
-
-    private static ConversationConfig createLiteRtConversationConfig(
-        Contents sysContents,
-        List<Message> initialMessages,
-        SamplerConfig sampler,
-        boolean speculativeEnabled
-    ) {
-        Object specCfg = buildLiteRtSpeculativeConfig(speculativeEnabled);
-        if (specCfg != null) {
-            try {
-                Class<?> loraCls = Class.forName("com.google.ai.edge.litertlm.LoraConfig");
-                Class<?> thinkCls = Class.forName("com.google.ai.edge.litertlm.ThinkingConfig");
-                Class<?> specCls = Class.forName("com.google.ai.edge.litertlm.SpeculativeDecodingConfig");
-                Constructor<ConversationConfig> ctor = ConversationConfig.class.getConstructor(
-                    Contents.class,
-                    List.class,
-                    List.class,
-                    SamplerConfig.class,
-                    boolean.class,
-                    List.class,
-                    Map.class,
-                    loraCls,
-                    boolean.class,
-                    Integer.class,
-                    thinkCls,
-                    boolean.class,
-                    Boolean.class,
-                    String.class,
-                    specCls
-                );
-                return ctor.newInstance(
-                    sysContents,
-                    initialMessages,
-                    Collections.emptyList(),
-                    sampler,
-                    false,
-                    Collections.emptyList(),
-                    Collections.emptyMap(),
-                    null,
-                    false,
-                    null,
-                    null,
-                    false,
-                    Boolean.valueOf(speculativeEnabled),
-                    null,
-                    specCfg
-                );
-            } catch (Throwable ignored) {}
-        }
-        return new ConversationConfig(
-            sysContents,
-            initialMessages,
-            Collections.emptyList(),
-            sampler
-        );
-    }
-
-    private static boolean isLiteRtFixedContextError(Throwable t) {
-        Throwable cur = t;
-        int depth = 0;
-        while (cur != null && depth < 6) {
-            String msg = cur.getMessage();
-            if (msg != null) {
-                String lower = msg.toLowerCase(Locale.ROOT);
-                if (lower.contains("max_num_tokens")
-                    || lower.contains("maxnumtokens")
-                    || lower.contains("kv_cache")
-                    || lower.contains("kv cache")
-                    || lower.contains("4096")
-                    || lower.contains("context")
-                    || lower.contains("sequence")
-                    || lower.contains("exceed")
-                    || lower.contains("out_of_range")
-                    || lower.contains("invalid_argument")
-                    || lower.contains("dimension")
-                    || lower.contains("shape")) {
-                    return true;
-                }
-            }
-            cur = cur.getCause();
-            depth++;
-        }
-        return false;
-    }
-
-    private void closeCachedLiteRtConversationLocked() {
-        Conversation cached = cachedLiteRtConversation;
-        cachedLiteRtConversation = null;
-        cachedLiteRtEngineRef = null;
-        cachedLiteRtSystemPrompt = null;
-        cachedLiteRtSamplerKey = null;
-        cachedLiteRtTranscript = null;
-        cachedLiteRtLastAltAssistantFp = null;
-        cachedLiteRtLastAltUserFp = null;
-        if (cached != null && cached != activeLiteRtConversation) {
-            try {
-                cached.close();
-            } catch (Throwable ignored) {
-                // ignore
-            }
-        }
-    }
-
-    private static String stripLiteRtThinkingTags(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        String cleaned = raw.replaceAll("(?is)<(think|thought)>[\\s\\S]*?</\\1>\\s*", "");
-        return cleaned.trim();
-    }
-
-    private static String buildLiteRtMessageFingerprint(String role, String content, List<byte[]> images) {
-        String safeRole = role != null ? role.trim().toLowerCase(Locale.ROOT) : "user";
-        String safeContent = content != null ? content : "";
-        StringBuilder sb = new StringBuilder();
-        sb.append(safeRole).append(':').append(safeContent.length()).append(':');
-        sb.append(sha256HexBytes(safeContent.getBytes(StandardCharsets.UTF_8)));
-        if (images != null && !images.isEmpty()) {
-            sb.append(":img=").append(images.size());
-            for (byte[] img : images) {
-                if (img != null && img.length > 0) {
-                    sb.append(':').append(img.length).append(':').append(sha256HexBytes(img));
-                }
-            }
-        }
-        return sb.toString();
-    }
-
-    /**
-     * Computes a message fingerprint from raw JSON (role + text + raw image strings)
-     * without Base64-decoding historical images so LiteRT-LM cache checks stay zero-decode fast.
-     */
-    private static String buildLiteRtRawMessageFingerprint(String role, String content, JSONObject obj) {
-        String safeRole = role != null ? role.trim().toLowerCase(Locale.ROOT) : "user";
-        String safeContent = content != null ? content : "";
-        StringBuilder sb = new StringBuilder(96);
-        sb.append(safeRole).append(':').append(safeContent.length()).append(':');
-        sb.append(sha256HexBytes(safeContent.getBytes(StandardCharsets.UTF_8)));
-        if (obj != null && "user".equals(safeRole)) {
-            JSONArray imagesArr = obj.optJSONArray("images");
-            if (imagesArr != null && imagesArr.length() > 0) {
-                sb.append(":rimg=").append(imagesArr.length());
-                for (int i = 0; i < imagesArr.length(); i++) {
-                    String s = imagesArr.optString(i, "");
-                    if (!s.isEmpty()) {
-                        sb.append(':').append(s.length()).append(':').append(sha256HexBytes(s.getBytes(StandardCharsets.UTF_8)));
-                    }
-                }
-            }
-            Object rawContent = obj.opt("content");
-            if (rawContent instanceof JSONArray) {
-                JSONArray parts = (JSONArray) rawContent;
-                for (int i = 0; i < parts.length(); i++) {
-                    JSONObject part = parts.optJSONObject(i);
-                    if (part != null && "image_url".equals(part.optString("type"))) {
-                        JSONObject imgObj = part.optJSONObject("image_url");
-                        String url = imgObj != null ? imgObj.optString("url", "") : part.optString("image_url", "");
-                        if (!url.isEmpty()) {
-                            sb.append(":uimg=").append(url.length()).append(':').append(sha256HexBytes(url.getBytes(StandardCharsets.UTF_8)));
-                        }
-                    }
-                }
-            }
-        }
-        return sb.toString();
-    }
-
-    private static String stripLiteRtTurnContext(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        if (!raw.contains("<turn_context>")) return raw;
-        return LITERT_TURN_CONTEXT_RE.matcher(raw).replaceFirst("").trim();
-    }
-
-    /**
-     * Searches APK nativeLibraryDir and app-private litert_npu dir for a vendor dispatch library
-     * (`libLiteRtDispatch_*.so`) so Backend.NPU is NEVER called without a dispatch runtime (prevents SIGABRT).
-     */
-    private String findLiteRtNpuDispatchDir() {
-        File[] candidateDirs = new File[] {
-            new File(getContext().getApplicationInfo().nativeLibraryDir),
-            new File(getContext().getFilesDir(), "litert_npu")
-        };
-        for (File dir : candidateDirs) {
-            if (!dir.isDirectory()) continue;
-            File[] files = dir.listFiles();
-            if (files == null) continue;
-            for (File f : files) {
-                String name = f.getName();
-                if (name.startsWith("libLiteRtDispatch_") && name.endsWith(".so")) {
-                    return dir.getAbsolutePath();
-                }
-            }
-        }
-        return null;
-    }
-
-    private static Backend createLiteRtNpuBackend(String dispatchDir) {
-        try {
-            Class<?> npuCls = Class.forName("com.google.ai.edge.litertlm.Backend$NPU");
-            if (dispatchDir != null && !dispatchDir.isEmpty()) {
-                try {
-                    Constructor<?> ctor = npuCls.getConstructor(String.class);
-                    Object inst = ctor.newInstance(dispatchDir);
-                    if (inst instanceof Backend) return (Backend) inst;
-                } catch (Throwable ignored) {}
-            }
-            try {
-                Constructor<?> ctor = npuCls.getConstructor();
-                Object inst = ctor.newInstance();
-                if (inst instanceof Backend) return (Backend) inst;
-            } catch (Throwable ignored) {}
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    /**
-     * Best-effort reflection probe using LiteRT-LM ModelInfo (0.18+ / 0.20.1 ModelInfo.from)
-     * to detect model context ceilings before Engine.initialize(), skipping wasted oversized
-     * init retries on 4096-fixed checkpoints.
-     */
-    private static int probeLiteRtModelMaxContext(String modelPath) {
-        Object info = null;
-        try {
-            try {
-                Class<?> infoCls = Class.forName("com.google.ai.edge.litertlm.ModelInfo");
-                try {
-                    Method m = infoCls.getMethod("from", String.class);
-                    info = m.invoke(null, modelPath);
-                } catch (Throwable ignored) {}
-                if (info == null) {
-                    try {
-                        Method m = infoCls.getMethod("fromFile", String.class);
-                        info = m.invoke(null, modelPath);
-                    } catch (Throwable ignored) {}
-                }
-                if (info == null) {
-                    try {
-                        Field comp = infoCls.getField("Companion");
-                        Object companion = comp.get(null);
-                        try {
-                            Method m = companion.getClass().getMethod("from", String.class);
-                            info = m.invoke(companion, modelPath);
-                        } catch (Throwable ignored) {
-                            Method m = companion.getClass().getMethod("fromFile", String.class);
-                            info = m.invoke(companion, modelPath);
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            } catch (Throwable ignored) {}
-            if (info == null) {
-                try {
-                    Method m = Engine.class.getMethod("getModelInfo", String.class);
-                    info = m.invoke(null, modelPath);
-                } catch (Throwable ignored) {}
-            }
-            if (info == null) return 0;
-            String[] getters = new String[] { "maxContextTokens", "getMaxNumTokens", "getMaxTokens", "getContextLength" };
-            for (String g : getters) {
-                try {
-                    Method gm = info.getClass().getMethod(g);
-                    Object val = gm.invoke(info);
-                    if (val instanceof Number) {
-                        int n = ((Number) val).intValue();
-                        if (n >= 512 && n <= 262144) return n;
-                    }
-                } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            if (info instanceof AutoCloseable) {
-                try {
-                    ((AutoCloseable) info).close();
-                } catch (Throwable ignored) {}
-            }
-        }
-        return 0;
+    private boolean unloadLiteRtInternal() {
+        return liteRtRuntime.unload();
     }
 
     @PluginMethod
     public void loadLiteRtModel(PluginCall call) {
         String modelPath = call.getString("modelPath", "");
-        String preferredBackend = call.getString("backend", "gpu");
-        int maxTokens = safeInt(call, "maxTokens", 8192);
+        final String preferredBackend = call.getString("backend", "gpu");
+        final int maxTokens = safeInt(call, "maxTokens", 8192);
         int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
         int defaultThreads = Math.max(1, Math.min(availCores, detectPerformanceCoreCount()));
-        int threads = Math.max(1, Math.min(availCores, safeInt(call, "threads", defaultThreads)));
-        boolean enableVision = safeBool(call, "enableVision", false);
-        boolean enableSpeculative = safeBool(call, "enableSpeculative", false);
-
+        final int threads = Math.max(1, Math.min(availCores, safeInt(call, "threads", defaultThreads)));
+        final boolean enableVision = safeBool(call, "enableVision", false);
+        final boolean enableSpeculative = safeBool(call, "enableSpeculative", false);
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("로드할 .litertlm 모델 파일 경로를 먼저 선택해 주세요.");
             return;
@@ -9400,388 +8971,36 @@ public class KoraOnDevicePlugin extends Plugin {
         if (resolvedModelPath.startsWith("content://")) {
             Uri contentUri = Uri.parse(resolvedModelPath);
             String direct = resolveRealPathFromUri(getContext(), contentUri, queryDisplayName(getContext(), contentUri));
-            if (direct != null) {
-                resolvedModelPath = direct;
-            }
+            if (direct != null) resolvedModelPath = direct;
         }
-        File modelFile = new File(resolvedModelPath);
+        final File modelFile = new File(resolvedModelPath);
         if (!modelFile.exists() || !modelFile.canRead()) {
             call.reject("모델 파일에 접근할 수 없습니다: " + resolvedModelPath + " (모든 파일 접근 권한을 확인해 주세요)");
             return;
         }
-
         IO_EXECUTOR.execute(() -> {
             synchronized (engineSwitchLock) {
-                synchronized (liteRtLock) {
-                    try {
-                        // Strictly unload ALL competing local engines (llama.cpp, previous LiteRT-LM)
-                        // and wait for native memory reclamation BEFORE initializing LiteRT-LM (prevents E4B OOM!)
-                        ensureAllLocalEnginesUnloadedInternal("loadLiteRtModel");
-
-                        long modelBytes = modelFile.length();
-                        if (modelBytes > 2L * 1024L * 1024L * 1024L) {
-                            if (Build.VERSION.SDK_INT < 34 || hasSuBinary()) {
-                                sweepNonEssentialBackgroundApps();
-                            }
-                            System.gc();
-                        }
-
-                        File cacheDir = new File(getContext().getCacheDir(), "litert_cache");
-                        if (!cacheDir.exists()) cacheDir.mkdirs();
-
-                        // Free-RAM-headroom-aware maxNumTokens up to 65,536 with automatic stepwise OOM fallback.
-                        // Gemma 4 / ring2048 sliding-window checkpoints use far less KV-cache RAM than uniform-attention models.
-                        long availRamBytes = readRealMemoryStats().availBytes;
-                        final int requestedTokens = Math.max(1024, Math.min(65536, maxTokens));
-                        int initialTokens = requestedTokens;
-                        String lowerModelName = modelFile.getName().toLowerCase(Locale.ROOT);
-                        boolean isRingOrGemma4 = lowerModelName.contains("ring")
-                            || lowerModelName.contains("gemma-4")
-                            || lowerModelName.contains("gemma4")
-                            || lowerModelName.contains("swa");
-                        if (availRamBytes > 0L && modelBytes > 0L) {
-                            long freeAfterModel = availRamBytes - modelBytes;
-                            final long MB = 1024L * 1024L;
-                            final long GB = 1024L * MB;
-                            if (isRingOrGemma4) {
-                                if (freeAfterModel < 450L * MB) {
-                                    initialTokens = Math.min(initialTokens, 4096);
-                                } else if (freeAfterModel < 900L * MB) {
-                                    initialTokens = Math.min(initialTokens, 16384);
-                                } else if (freeAfterModel < 1400L * MB) {
-                                    initialTokens = Math.min(initialTokens, 32768);
-                                }
-                            } else {
-                                if (freeAfterModel < 600L * MB) {
-                                    initialTokens = Math.min(initialTokens, 2048);
-                                } else if (freeAfterModel < 1024L * MB) {
-                                    initialTokens = Math.min(initialTokens, 4096);
-                                } else if (freeAfterModel < 1638L * MB) {
-                                    initialTokens = Math.min(initialTokens, 8192);
-                                } else if (freeAfterModel < 2252L * MB) {
-                                    initialTokens = Math.min(initialTokens, 16384);
-                                } else if (freeAfterModel < 3L * GB) {
-                                    initialTokens = Math.min(initialTokens, 32768);
-                                }
-                            }
-                        }
-
-                        boolean wantNpu = "npu".equalsIgnoreCase(preferredBackend);
-                        boolean wantGpu = !"cpu".equalsIgnoreCase(preferredBackend);
-                        Engine loaded = null;
-                        int loadedMaxTokens = initialTokens;
-                        boolean loadedHasVision = false;
-                        boolean loadedSpeculative = false;
-                        boolean fixedContextFallbackTriggered = false;
-                        int probedMaxCtx = probeLiteRtModelMaxContext(modelFile.getAbsolutePath());
-                        if (probedMaxCtx > 0 && probedMaxCtx < initialTokens) {
-                            if (probedMaxCtx == 4096 && requestedTokens > 4096) {
-                                fixedContextFallbackTriggered = true;
-                            }
-                            initialTokens = probedMaxCtx;
-                            loadedMaxTokens = initialTokens;
-                        }
-                        String actualBackend = wantNpu ? "NPU" : (wantGpu ? "GPU" : "CPU");
-                        String gpuError = null;
-                        String npuNote = null;
-                        final int VISION_NONE = 0;
-                        final int VISION_CPU = 1;
-                        final int VISION_GPU = 2;
-                        // Prioritize CPU vision backend alongside GPU LLM (matching validated Gemma 4 64K + MTP + Vision config).
-                        int[] gpuVisionModes = enableVision
-                            ? new int[] { VISION_CPU, VISION_GPU, VISION_NONE }
-                            : new int[] { VISION_NONE };
-                        boolean[] cpuVisionAttempts = enableVision ? new boolean[] { true, false } : new boolean[] { false };
-                        int visionThreads = Math.max(1, threads);
-                        boolean[] specPrefAttempts = enableSpeculative ? new boolean[] { true, false } : new boolean[] { false };
-
-                        if (wantNpu) {
-                            String npuDispatchDir = findLiteRtNpuDispatchDir();
-                            if (npuDispatchDir == null) {
-                                npuNote = "NPU 디스패치 라이브러리(libLiteRtDispatch_*.so) 미설치로 GPU로 자동 전환됨";
-                            } else if (createLiteRtNpuBackend(npuDispatchDir) == null) {
-                                npuNote = "현재 LiteRT-LM SDK가 Backend.NPU를 지원하지 않아 GPU로 자동 전환됨";
-                            } else {
-                                int[] npuLadder = buildLiteRtTokenLadder(initialTokens, Math.min(initialTokens, 2048));
-                                Backend npuVisionCandidate = enableVision ? createLiteRtNpuBackend(npuDispatchDir) : null;
-                                List<Backend> npuVisionList = new ArrayList<>();
-                                if (enableVision && npuVisionCandidate != null) {
-                                    npuVisionList.add(npuVisionCandidate);
-                                }
-                                if (enableVision) {
-                                    npuVisionList.add(new Backend.CPU(visionThreads, null));
-                                }
-                                npuVisionList.add(null);
-                                for (int idx = 0; idx < npuLadder.length; idx++) {
-                                    int tryTokens = npuLadder[idx];
-                                    boolean jumpTo4096 = false;
-                                    for (Backend visionBackend : npuVisionList) {
-                                        Backend npuBackend = createLiteRtNpuBackend(npuDispatchDir);
-                                        if (npuBackend == null) {
-                                            npuNote = "현재 LiteRT-LM SDK가 Backend.NPU를 지원하지 않아 GPU로 자동 전환됨";
-                                            break;
-                                        }
-                                        for (boolean trySpec : specPrefAttempts) {
-                                            boolean specApplied = false;
-                                            Object specCfg = null;
-                                            if (trySpec) {
-                                                specCfg = buildLiteRtSpeculativeConfig(true);
-                                                boolean flagApplied = setLiteRtSpeculativeDecoding(true);
-                                                specApplied = (specCfg != null) || flagApplied;
-                                                if (!specApplied) continue;
-                                            } else {
-                                                setLiteRtSpeculativeDecoding(false);
-                                                specCfg = buildLiteRtSpeculativeConfig(false);
-                                            }
-                                            Engine npuEngine = null;
-                                            try {
-                                                EngineConfig npuCfg = createLiteRtEngineConfig(
-                                                    modelFile.getAbsolutePath(),
-                                                    npuBackend,
-                                                    visionBackend,
-                                                    tryTokens,
-                                                    cacheDir.getAbsolutePath(),
-                                                    specCfg
-                                                );
-                                                npuEngine = new Engine(npuCfg);
-                                                npuEngine.initialize();
-                                                loaded = npuEngine;
-                                                loadedMaxTokens = tryTokens;
-                                                loadedHasVision = (visionBackend != null);
-                                                loadedSpeculative = specApplied;
-                                                StringBuilder label = new StringBuilder("NPU");
-                                                if (loadedHasVision) label.append(" + 비전");
-                                                if (specApplied) label.append(" · MTP");
-                                                if (tryTokens < requestedTokens) label.append(" (").append(tryTokens).append("ctx 자동조정)");
-                                                actualBackend = label.toString();
-                                                break;
-                                            } catch (Throwable npuEx) {
-                                                npuNote = npuEx.getMessage() != null ? npuEx.getMessage() : npuEx.getClass().getSimpleName();
-                                                if (npuEngine != null) {
-                                                    try { npuEngine.close(); } catch (Throwable ignored) {}
-                                                }
-                                                setLiteRtSpeculativeDecoding(false);
-                                                System.runFinalization();
-                                                System.gc();
-                                                try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                                                if (tryTokens > 4096 && isLiteRtFixedContextError(npuEx)) {
-                                                    fixedContextFallbackTriggered = true;
-                                                    jumpTo4096 = true;
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        if (loaded != null || jumpTo4096 || npuNote != null && npuNote.contains("지원하지 않아")) break;
-                                    }
-                                    if (loaded != null || (npuNote != null && npuNote.contains("지원하지 않아"))) break;
-                                    if (jumpTo4096) {
-                                        for (int k = idx + 1; k < npuLadder.length; k++) {
-                                            if (npuLadder[k] == 4096) {
-                                                idx = k - 1;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (loaded == null && wantGpu) {
-                            int[] gpuLadder = buildLiteRtTokenLadder(initialTokens, Math.min(initialTokens, 2048));
-                            for (int idx = 0; idx < gpuLadder.length; idx++) {
-                                int tryTokens = gpuLadder[idx];
-                                boolean jumpTo4096 = false;
-                                for (int visionMode : gpuVisionModes) {
-                                    Backend visionBackend = null;
-                                    if (visionMode == VISION_CPU) {
-                                        visionBackend = new Backend.CPU(visionThreads, null);
-                                    } else if (visionMode == VISION_GPU) {
-                                        visionBackend = new Backend.GPU();
-                                    }
-                                    boolean[] specAttempts = specPrefAttempts;
-                                    for (boolean trySpec : specAttempts) {
-                                        boolean specApplied = false;
-                                        Object specCfg = null;
-                                        if (trySpec) {
-                                            specCfg = buildLiteRtSpeculativeConfig(true);
-                                            boolean flagApplied = setLiteRtSpeculativeDecoding(true);
-                                            specApplied = (specCfg != null) || flagApplied;
-                                            if (!specApplied) {
-                                                // SpeculativeDecodingConfig / ExperimentalFlags not exposed in this SDK build; fall through to standard load once.
-                                                continue;
-                                            }
-                                        } else {
-                                            setLiteRtSpeculativeDecoding(false);
-                                            specCfg = buildLiteRtSpeculativeConfig(false);
-                                        }
-                                        Engine gpuEngine = null;
-                                        try {
-                                            EngineConfig gpuCfg = createLiteRtEngineConfig(
-                                                modelFile.getAbsolutePath(),
-                                                new Backend.GPU(),
-                                                visionBackend,
-                                                tryTokens,
-                                                cacheDir.getAbsolutePath(),
-                                                specCfg
-                                            );
-                                            gpuEngine = new Engine(gpuCfg);
-                                            gpuEngine.initialize();
-                                            loaded = gpuEngine;
-                                            loadedMaxTokens = tryTokens;
-                                            loadedHasVision = (visionMode != VISION_NONE);
-                                            loadedSpeculative = specApplied;
-                                            StringBuilder label = new StringBuilder("GPU");
-                                            if (visionMode == VISION_CPU) label.append(" + CPU비전");
-                                            else if (visionMode == VISION_GPU) label.append(" + GPU비전");
-                                            if (specApplied) label.append(" · MTP");
-                                            if (tryTokens < requestedTokens) label.append(" (").append(tryTokens).append("ctx 자동조정)");
-                                            actualBackend = label.toString();
-                                            break;
-                                        } catch (Throwable gpuEx) {
-                                            gpuError = gpuEx.getMessage() != null ? gpuEx.getMessage() : gpuEx.getClass().getSimpleName();
-                                            // CRITICAL: Always close partially initialized GPU engine to prevent native OpenCL/Vulkan buffer leak!
-                                            if (gpuEngine != null) {
-                                                try { gpuEngine.close(); } catch (Throwable ignored) {}
-                                            }
-                                            setLiteRtSpeculativeDecoding(false);
-                                            System.runFinalization();
-                                            System.gc();
-                                            try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                                            if (tryTokens > 4096 && isLiteRtFixedContextError(gpuEx)) {
-                                                fixedContextFallbackTriggered = true;
-                                                jumpTo4096 = true;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    if (loaded != null || jumpTo4096) break;
-                                }
-                                if (loaded != null) break;
-                                if (jumpTo4096) {
-                                    for (int k = idx + 1; k < gpuLadder.length; k++) {
-                                        if (gpuLadder[k] == 4096) {
-                                            idx = k - 1;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (loaded == null) {
-                            setLiteRtSpeculativeDecoding(false);
-                            int cpuStart = wantGpu ? Math.min(initialTokens, 16384) : initialTokens;
-                            int[] cpuLadder = buildLiteRtTokenLadder(cpuStart, 1024);
-                            Throwable lastCpuEx = null;
-                            for (int idx = 0; idx < cpuLadder.length; idx++) {
-                                int tryTokens = cpuLadder[idx];
-                                boolean jumpTo4096 = false;
-                                int tryThreads = (tryTokens <= 2048 && idx > 0)
-                                    ? Math.max(1, Math.min(4, threads))
-                                    : Math.max(1, threads);
-                                for (boolean tryVision : cpuVisionAttempts) {
-                                    Engine cpuEngine = null;
-                                    try {
-                                        EngineConfig cpuCfg = createLiteRtEngineConfig(
-                                            modelFile.getAbsolutePath(),
-                                            new Backend.CPU(tryThreads, null),
-                                            tryVision ? new Backend.CPU(tryThreads, null) : null,
-                                            tryTokens,
-                                            cacheDir.getAbsolutePath(),
-                                            buildLiteRtSpeculativeConfig(false)
-                                        );
-                                        cpuEngine = new Engine(cpuCfg);
-                                        cpuEngine.initialize();
-                                        loaded = cpuEngine;
-                                        loadedMaxTokens = tryTokens;
-                                        loadedHasVision = tryVision;
-                                        loadedSpeculative = false;
-                                        actualBackend = wantGpu
-                                            ? ("CPU (GPU 폴백 · " + tryTokens + "ctx)")
-                                            : (tryTokens < requestedTokens ? ("CPU (" + tryTokens + "ctx 자동조정)") : "CPU");
-                                        break;
-                                    } catch (Throwable cpuEx) {
-                                        lastCpuEx = cpuEx;
-                                        if (cpuEngine != null) {
-                                            try { cpuEngine.close(); } catch (Throwable ignored) {}
-                                        }
-                                        System.runFinalization();
-                                        System.gc();
-                                        try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                                        if (tryTokens > 4096 && isLiteRtFixedContextError(cpuEx)) {
-                                            fixedContextFallbackTriggered = true;
-                                            jumpTo4096 = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (loaded != null) break;
-                                if (jumpTo4096) {
-                                    for (int k = idx + 1; k < cpuLadder.length; k++) {
-                                        if (cpuLadder[k] == 4096) {
-                                            idx = k - 1;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            if (loaded == null && lastCpuEx != null) {
-                                throw lastCpuEx;
-                            }
-                        }
-
-                        boolean contextFallbackApplied = loadedMaxTokens < requestedTokens;
-                        String contextFallbackReason = "";
-                        if (contextFallbackApplied) {
-                            if (fixedContextFallbackTriggered && loadedMaxTokens == 4096) {
-                                contextFallbackReason = "이 .litertlm 모델 파일이 4096 컨텍스트로 고정되어 있어 4096 토큰으로 자동 폴백 로드되었습니다.";
-                            } else {
-                                contextFallbackReason = "기기 가용 RAM 또는 모델 제한으로 인해 요청 " + requestedTokens + " → " + loadedMaxTokens + " 토큰으로 자동 조정되었습니다.";
-                            }
-                        }
-
-                        liteRtEngine = loaded;
-                        liteRtLoadedModel = modelFile.getName();
-                        liteRtLoadedPath = modelFile.getAbsolutePath();
-                        liteRtActiveBackend = actualBackend;
-                        liteRtLoadedMaxTokens = loadedMaxTokens;
-                        liteRtRequestedMaxTokens = requestedTokens;
-                        liteRtContextFallbackApplied = contextFallbackApplied;
-                        liteRtContextFallbackReason = contextFallbackReason;
-                        liteRtHasVision = loadedHasVision;
-                        liteRtSpeculativeEnabled = loadedSpeculative;
-
-                        // Expose OpenAI-compatible local endpoint at 127.0.0.1:8080/v1 so embedded official RisuAI can use LiteRT-LM directly!
-                        boolean httpBridgeOk = startLiteRtHttpBridge(8080);
-
-                        JSObject ret = new JSObject();
-                        ret.put("ok", true);
-                        ret.put("modelName", liteRtLoadedModel);
-                        ret.put("modelPath", liteRtLoadedPath);
-                        ret.put("backend", actualBackend);
-                        ret.put("maxTokens", loadedMaxTokens);
-                        ret.put("requestedMaxTokens", requestedTokens);
-                        ret.put("contextFallbackApplied", contextFallbackApplied);
-                        ret.put("contextFallbackReason", contextFallbackReason);
-                        ret.put("hasVision", loadedHasVision);
-                        ret.put("speculativeDecoding", loadedSpeculative);
-                        ret.put("httpBridgeActive", httpBridgeOk);
-                        ret.put("baseUrl", httpBridgeOk ? ("http://127.0.0.1:" + liteRtHttpPort + "/v1") : "");
-                        ret.put("localApiToken", getOrCreateLocalLlmApiToken());
-                        if (!httpBridgeOk) {
-                            ret.put("httpBridgeError", "LiteRT 로컬 HTTP 브릿지(포트 8080) 바인딩에 실패했습니다.");
-                        }
-                        String combinedFallback = (gpuError != null && npuNote != null)
-                            ? (npuNote + " | " + gpuError)
-                            : (gpuError != null ? gpuError : npuNote);
-                        if (combinedFallback != null) {
-                            ret.put("fallbackNote", combinedFallback);
-                        }
-                        call.resolve(ret);
-                    } catch (Throwable e) {
-                        unloadLiteRtInternal();
-                        call.reject("LiteRT-LM 모델 로드 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
-                    }
+                try {
+                    KoraLiteRtEngine.LoadResult r = liteRtRuntime.loadModel(modelFile, preferredBackend, maxTokens, threads, enableVision, enableSpeculative);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("modelName", r.modelName);
+                    ret.put("modelPath", r.modelPath);
+                    ret.put("backend", r.backend);
+                    ret.put("maxTokens", r.maxTokens);
+                    ret.put("requestedMaxTokens", r.requestedMaxTokens);
+                    ret.put("contextFallbackApplied", r.contextFallbackApplied);
+                    ret.put("contextFallbackReason", r.contextFallbackReason);
+                    ret.put("hasVision", r.hasVision);
+                    ret.put("speculativeDecoding", r.speculativeDecoding);
+                    ret.put("httpBridgeActive", r.httpBridgeActive);
+                    ret.put("baseUrl", r.baseUrl);
+                    ret.put("localApiToken", r.localApiToken);
+                    if (r.httpBridgeError != null) ret.put("httpBridgeError", r.httpBridgeError);
+                    if (r.fallbackNote != null) ret.put("fallbackNote", r.fallbackNote);
+                    call.resolve(ret);
+                } catch (Throwable e) {
+                    call.reject("LiteRT-LM 모델 로드 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
                 }
             }
         });
@@ -9791,7 +9010,7 @@ public class KoraOnDevicePlugin extends Plugin {
     public void unloadLiteRtModel(PluginCall call) {
         IO_EXECUTOR.execute(() -> {
             synchronized (engineSwitchLock) {
-                unloadLiteRtInternal();
+                liteRtRuntime.unload();
                 System.runFinalization();
                 System.gc();
             }
@@ -9801,1611 +9020,47 @@ public class KoraOnDevicePlugin extends Plugin {
         });
     }
 
-    private boolean unloadLiteRtInternal() {
-        // Cancel any active streaming/blocking conversation and close HTTP server BEFORE acquiring liteRtLock
-        // so runLiteRtInferenceBlocking releases liteRtLock immediately instead of stalling up to 5 minutes.
-        Conversation preCancelConv = activeLiteRtConversation;
-        stopLiteRtHttpBridge();
-        if (preCancelConv != null) {
-            try {
-                preCancelConv.cancelProcess();
-            } catch (Throwable ignored) {
-                // ignore
-            }
-        }
-        synchronized (liteRtLock) {
-            Conversation conv = activeLiteRtConversation;
-            activeLiteRtConversation = null;
-            Engine eng = liteRtEngine;
-            liteRtEngine = null;
-            boolean wasLoaded = (eng != null || conv != null || preCancelConv != null || cachedLiteRtConversation != null);
-            stopLiteRtHttpBridge();
-            liteRtLoadedModel = "";
-            liteRtLoadedPath = "";
-            liteRtActiveBackend = "";
-            liteRtLoadedMaxTokens = 0;
-            liteRtRequestedMaxTokens = 0;
-            liteRtContextFallbackApplied = false;
-            liteRtContextFallbackReason = "";
-            liteRtHasVision = false;
-            liteRtSpeculativeEnabled = false;
-            liteRtCancelRequested = false;
-            Conversation cachedConv = cachedLiteRtConversation;
-            closeCachedLiteRtConversationLocked();
-            if (conv != null && conv != cachedConv) {
-                try {
-                    conv.cancelProcess();
-                } catch (Throwable ignored) {
-                    // ignore
-                }
-                try {
-                    conv.close();
-                } catch (Throwable ignored) {
-                    // ignore
-                }
-            }
-            if (eng != null) {
-                try {
-                    eng.close();
-                } catch (Throwable ignored) {
-                    // ignore
-                }
-            }
-            return wasLoaded;
-        }
-    }
-
-    private void stopLiteRtHttpBridge() {
-        ServerSocket srv = liteRtHttpServer;
-        liteRtHttpServer = null;
-        if (srv != null) {
-            try {
-                srv.close();
-            } catch (Exception ignored) {
-                // ignore
-            }
-        }
-    }
-
-    private boolean startLiteRtHttpBridge(int port) {
-        stopLiteRtHttpBridge();
-        ServerSocket server = null;
-        for (int attempt = 0; attempt < 5; attempt++) {
-            ServerSocket candidate = null;
-            try {
-                candidate = new ServerSocket();
-                candidate.setReuseAddress(true);
-                candidate.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 16);
-                if (!candidate.isBound()) {
-                    throw new IOException("ServerSocket failed to bind on port " + port);
-                }
-                server = candidate;
-                break;
-            } catch (Exception ignored) {
-                if (candidate != null) {
-                    try {
-                        candidate.close();
-                    } catch (Exception ignoredClose) {
-                        // ignore
-                    }
-                }
-                try {
-                    Thread.sleep(200L);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-        }
-        if (server == null || !server.isBound() || server.isClosed()) {
-            return false;
-        }
-        final ServerSocket boundServer = server;
-        liteRtHttpServer = boundServer;
-        liteRtHttpPort = port;
-        IO_EXECUTOR.execute(() -> {
-            try {
-                while (liteRtHttpServer == boundServer && !boundServer.isClosed()) {
-                    try {
-                        Socket client = boundServer.accept();
-                        IO_EXECUTOR.execute(() -> handleLiteRtHttpClient(client));
-                    } catch (Exception ignored) {
-                        break;
-                    }
-                }
-            } finally {
-                if (!boundServer.isClosed()) {
-                    try {
-                        boundServer.close();
-                    } catch (Exception ignored) {
-                        // ignore
-                    }
-                }
-            }
-        });
-        return true;
-    }
-
-    private byte[] readChunkedBody(InputStream in, int maxBytes) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        while (true) {
-            StringBuilder lenLine = new StringBuilder();
-            int prev = -1, cur;
-            while ((cur = in.read()) != -1) {
-                if (prev == '\r' && cur == '\n') break;
-                if (cur != '\r') lenLine.append((char) cur);
-                prev = cur;
-                if (lenLine.length() > 64) {
-                    throw new IOException("INVALID_CHUNK_HEADER");
-                }
-            }
-            if (cur == -1 && lenLine.length() == 0) break;
-            String hex = lenLine.toString().trim();
-            int semi = hex.indexOf(';');
-            if (semi >= 0) hex = hex.substring(0, semi).trim();
-            if (hex.isEmpty()) break;
-            final long parsedSize;
-            try {
-                parsedSize = Long.parseLong(hex, 16);
-            } catch (NumberFormatException nfe) {
-                throw new IOException("INVALID_CHUNK_SIZE", nfe);
-            }
-            if (parsedSize < 0L || parsedSize > (long) maxBytes) {
-                throw new IOException("PAYLOAD_TOO_LARGE");
-            }
-            int chunkSize = (int) parsedSize;
-            if (chunkSize == 0) {
-                // Consume trailing CRLF
-                in.read();
-                in.read();
-                break;
-            }
-            if (chunkSize > maxBytes - out.size()) {
-                throw new IOException("PAYLOAD_TOO_LARGE");
-            }
-            byte[] buf = new byte[Math.min(chunkSize, 16384)];
-            int remaining = chunkSize;
-            while (remaining > 0) {
-                int n = in.read(buf, 0, Math.min(buf.length, remaining));
-                if (n == -1) {
-                    throw new IOException("UNEXPECTED_CHUNK_EOF");
-                }
-                out.write(buf, 0, n);
-                remaining -= n;
-            }
-            // Consume chunk trailing CRLF
-            int cr = in.read();
-            if (cr == '\r') in.read();
-        }
-        return out.toByteArray();
-    }
-
-    private void handleLiteRtHttpClient(Socket socket) {
-        try (Socket s = socket) {
-            s.setSoTimeout(120_000);
-            BufferedInputStream in = new BufferedInputStream(s.getInputStream());
-            OutputStream out = s.getOutputStream();
-            String corsOrigin = null;
-            boolean responseSent = false;
-            try {
-                ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
-                int prev3 = -1, prev2 = -1, prev1 = -1, cur;
-                while ((cur = in.read()) != -1) {
-                    headerBuf.write(cur);
-                    if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && cur == '\n') break;
-                    if (headerBuf.size() > 65536) {
-                        JSONObject errObj = new JSONObject();
-                        errObj.put("error", "Headers too large");
-                        writeHttpResponse(out, 431, "Request Header Fields Too Large", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), null);
-                        return;
-                    }
-                    prev3 = prev2;
-                    prev2 = prev1;
-                    prev1 = cur;
-                }
-                String headerText = headerBuf.toString(StandardCharsets.UTF_8.name());
-                if (headerText.trim().isEmpty()) return;
-
-                String[] lines = headerText.split("\r\n");
-                String[] reqLine = lines[0].split(" ");
-                if (reqLine.length < 2) return;
-                String method = reqLine[0].toUpperCase(Locale.ROOT);
-                String path = reqLine[1].split("\\?")[0];
-
-                int contentLength = 0;
-                boolean hasContentLength = false;
-                boolean isChunked = false;
-                String hostHeader = "";
-                String originHeader = "";
-                String authHeader = "";
-                for (int i = 1; i < lines.length; i++) {
-                    int colon = lines[i].indexOf(':');
-                    if (colon > 0) {
-                        String k = lines[i].substring(0, colon).trim().toLowerCase(Locale.ROOT);
-                        String v = lines[i].substring(colon + 1).trim();
-                        if ("content-length".equals(k)) {
-                            hasContentLength = true;
-                            try {
-                                contentLength = Integer.parseInt(v);
-                            } catch (Exception ignored) {
-                                contentLength = -1;
-                            }
-                        } else if ("transfer-encoding".equals(k) && v.toLowerCase(Locale.ROOT).contains("chunked")) {
-                            isChunked = true;
-                        } else if ("host".equals(k)) {
-                            hostHeader = v;
-                        } else if ("origin".equals(k)) {
-                            originHeader = v;
-                        } else if ("authorization".equals(k)) {
-                            authHeader = v;
-                        }
-                    }
-                }
-
-                if (!isAllowedLocalHttpHostHeader(hostHeader)) {
-                    JSONObject errObj = new JSONObject();
-                    errObj.put("error", "Forbidden Host");
-                    writeHttpResponse(out, 403, "Forbidden", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), null);
-                    return;
-                }
-                if (!originHeader.isEmpty()) {
-                    corsOrigin = resolveSafeLocalCorsOrigin(originHeader);
-                    if (corsOrigin == null) {
-                        JSONObject errObj = new JSONObject();
-                        errObj.put("error", "Forbidden Origin");
-                        writeHttpResponse(out, 403, "Forbidden", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), null);
-                        return;
-                    }
-                }
-
-                if ("OPTIONS".equals(method)) {
-                    writeHttpResponse(out, 204, "No Content", "text/plain", new byte[0], corsOrigin);
-                    return;
-                }
-
-                final int maxBodyBytes = 16 * 1024 * 1024;
-                if (hasContentLength && contentLength < 0) {
-                    JSONObject errObj = new JSONObject();
-                    errObj.put("error", "Invalid Content-Length");
-                    writeHttpResponse(out, 400, "Bad Request", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
-                    return;
-                }
-                if (contentLength > maxBodyBytes) {
-                    JSONObject errObj = new JSONObject();
-                    errObj.put("error", "Payload too large");
-                    writeHttpResponse(out, 413, "Payload Too Large", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
-                    return;
-                }
-
-                String bodyStr = "";
-                if (isChunked) {
-                    try {
-                        bodyStr = new String(readChunkedBody(in, maxBodyBytes), StandardCharsets.UTF_8);
-                    } catch (IOException ioEx) {
-                        if ("PAYLOAD_TOO_LARGE".equals(ioEx.getMessage())) {
-                            JSONObject errObj = new JSONObject();
-                            errObj.put("error", "Payload too large");
-                            writeHttpResponse(out, 413, "Payload Too Large", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
-                            return;
-                        }
-                        throw ioEx;
-                    }
-                } else if (contentLength > 0) {
-                    ByteArrayOutputStream bodyBaos = new ByteArrayOutputStream(Math.min(contentLength, 65536));
-                    byte[] bodyChunk = new byte[16384];
-                    int remaining = contentLength;
-                    while (remaining > 0) {
-                        int n = in.read(bodyChunk, 0, Math.min(bodyChunk.length, remaining));
-                        if (n == -1) {
-                            JSONObject errObj = new JSONObject();
-                            errObj.put("error", "Incomplete request body");
-                            writeHttpResponse(out, 400, "Bad Request", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
-                            return;
-                        }
-                        bodyBaos.write(bodyChunk, 0, n);
-                        remaining -= n;
-                    }
-                    bodyStr = new String(bodyBaos.toByteArray(), StandardCharsets.UTF_8);
-                }
-
-                if ("/health".equals(path)) {
-                    JSONObject okObj = new JSONObject();
-                    okObj.put("status", liteRtEngine != null ? "ok" : "unavailable");
-                    okObj.put("engine", "litertlm");
-                    okObj.put("model", liteRtLoadedModel);
-                    writeHttpResponse(out, 200, "OK", "application/json", okObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
-                    responseSent = true;
-                    return;
-                }
-
-                String expectedToken = getOrCreateLocalLlmApiToken();
-                String providedToken = "";
-                if (authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
-                    providedToken = authHeader.substring(7).trim();
-                }
-                if (providedToken.isEmpty()
-                    || !MessageDigest.isEqual(
-                        providedToken.getBytes(StandardCharsets.UTF_8),
-                        expectedToken.getBytes(StandardCharsets.UTF_8)
-                    )) {
-                    JSONObject unauth = new JSONObject();
-                    unauth.put("error", "Unauthorized");
-                    writeHttpResponse(out, 401, "Unauthorized", "application/json", unauth.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
-                    responseSent = true;
-                    return;
-                }
-
-                if ("/v1/models".equals(path) || "/models".equals(path)) {
-                    JSONObject item = new JSONObject();
-                    item.put("id", liteRtLoadedModel.isEmpty() ? "litert-local" : liteRtLoadedModel);
-                    item.put("object", "model");
-                    JSONArray arr = new JSONArray();
-                    arr.put(item);
-                    JSONObject resp = new JSONObject();
-                    resp.put("object", "list");
-                    resp.put("data", arr);
-                    writeHttpResponse(out, 200, "OK", "application/json", resp.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
-                    responseSent = true;
-                    return;
-                }
-
-                if ("POST".equals(method) && (path.endsWith("/chat/completions") || "/chat/completions".equals(path))) {
-                    JSONObject reqJson = new JSONObject(bodyStr.isEmpty() ? "{}" : bodyStr);
-                    JSONArray msgs = reqJson.optJSONArray("messages");
-                    double temp = Math.max(0.0, Math.min(1.5, reqJson.optDouble("temperature", 0.8)));
-                    double topP = Math.max(0.1, Math.min(0.98, reqJson.optDouble("top_p", 0.95)));
-                    int rawTopK = reqJson.optInt("top_k", 64);
-                    int topK = rawTopK <= 0 ? 64 : Math.max(1, Math.min(128, rawTopK));
-                    if (topK == 1 && temp > 0.05) {
-                        topK = 40;
-                    }
-                    int seed = reqJson.optInt("seed", -1);
-                    double repeatPenalty = reqJson.optDouble("repeat_penalty", 1.10);
-                    double presencePenalty = reqJson.optDouble("presence_penalty", 0.0);
-                    double frequencyPenalty = reqJson.optDouble("frequency_penalty", 0.0);
-                    int repeatLastN = reqJson.optInt("repeat_last_n", 128);
-                    boolean wantStream = reqJson.optBoolean("stream", false);
-
-                    StringBuilder sysBuilder = new StringBuilder();
-                    JSONArray chatMsgs = new JSONArray();
-                    if (msgs != null) {
-                        for (int i = 0; i < msgs.length(); i++) {
-                            JSONObject m = msgs.optJSONObject(i);
-                            if (m == null) continue;
-                            String role = m.optString("role", "user").toLowerCase(Locale.ROOT);
-                            Object rawMsgContent = m.opt("content");
-                            String content = extractOpenAiMessageText(rawMsgContent);
-                            if ("system".equals(role) || "developer".equals(role)) {
-                                if (sysBuilder.length() > 0) sysBuilder.append("\n\n");
-                                sysBuilder.append(content);
-                            } else {
-                                JSONObject cleanM = new JSONObject();
-                                cleanM.put("role", role);
-                                cleanM.put("content", rawMsgContent instanceof JSONArray ? rawMsgContent : content);
-                                chatMsgs.put(cleanM);
-                            }
-                        }
-                    }
-
-                    String replyText = runLiteRtInferenceBlocking(
-                        sysBuilder.toString(),
-                        chatMsgs,
-                        temp,
-                        topP,
-                        topK,
-                        seed,
-                        repeatPenalty,
-                        presencePenalty,
-                        frequencyPenalty,
-                        repeatLastN
-                    );
-                    String modelId = liteRtLoadedModel.isEmpty() ? "litert-local" : liteRtLoadedModel;
-                    long created = System.currentTimeMillis() / 1000L;
-                    String id = "chatcmpl-litert-" + created;
-
-                    if (wantStream) {
-                        JSONObject delta1 = new JSONObject();
-                        delta1.put("role", "assistant");
-                        delta1.put("content", replyText);
-                        JSONObject choice1 = new JSONObject();
-                        choice1.put("index", 0);
-                        choice1.put("delta", delta1);
-                        choice1.put("finish_reason", JSONObject.NULL);
-                        JSONObject chunk1 = new JSONObject();
-                        chunk1.put("id", id);
-                        chunk1.put("object", "chat.completion.chunk");
-                        chunk1.put("created", created);
-                        chunk1.put("model", modelId);
-                        chunk1.put("choices", new JSONArray().put(choice1));
-
-                        JSONObject choice2 = new JSONObject();
-                        choice2.put("index", 0);
-                        choice2.put("delta", new JSONObject());
-                        choice2.put("finish_reason", "stop");
-                        JSONObject chunk2 = new JSONObject();
-                        chunk2.put("id", id);
-                        chunk2.put("object", "chat.completion.chunk");
-                        chunk2.put("created", created);
-                        chunk2.put("model", modelId);
-                        chunk2.put("choices", new JSONArray().put(choice2));
-
-                        String sse = "data: " + chunk1.toString() + "\n\n"
-                            + "data: " + chunk2.toString() + "\n\n"
-                            + "data: [DONE]\n\n";
-                        writeHttpResponse(out, 200, "OK", "text/event-stream; charset=utf-8", sse.getBytes(StandardCharsets.UTF_8), corsOrigin);
-                    } else {
-                        JSONObject msgObj = new JSONObject();
-                        msgObj.put("role", "assistant");
-                        msgObj.put("content", replyText);
-                        JSONObject choice = new JSONObject();
-                        choice.put("index", 0);
-                        choice.put("message", msgObj);
-                        choice.put("finish_reason", "stop");
-                        JSONObject resp = new JSONObject();
-                        resp.put("id", id);
-                        resp.put("object", "chat.completion");
-                        resp.put("created", created);
-                        resp.put("model", modelId);
-                        resp.put("choices", new JSONArray().put(choice));
-                        writeHttpResponse(out, 200, "OK", "application/json", resp.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
-                    }
-                    responseSent = true;
-                    return;
-                }
-
-                JSONObject notFound = new JSONObject();
-                notFound.put("error", "Not found: " + path);
-                writeHttpResponse(out, 404, "Not Found", "application/json", notFound.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
-                responseSent = true;
-            } catch (Throwable e) {
-                if (!responseSent && !s.isClosed()) {
-                    try {
-                        JSONObject errObj = new JSONObject();
-                        JSONObject inner = new JSONObject();
-                        inner.put("message", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
-                        errObj.put("error", inner);
-                        writeHttpResponse(out, 500, "Internal Server Error", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
-                    } catch (Exception ignored) {
-                        // ignore
-                    }
-                }
-            }
-        } catch (Throwable ignoredOuter) {
-            // socket closed or failed to configure
-        }
-    }
-
-    private String extractOpenAiMessageText(Object rawContent) {
-        if (rawContent == null || rawContent == JSONObject.NULL) return "";
-        if (rawContent instanceof String) return (String) rawContent;
-        if (rawContent instanceof JSONArray) {
-            JSONArray arr = (JSONArray) rawContent;
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject part = arr.optJSONObject(i);
-                if (part != null && part.has("text")) {
-                    if (sb.length() > 0) sb.append("\n");
-                    sb.append(part.optString("text", ""));
-                }
-            }
-            return sb.toString();
-        }
-        return String.valueOf(rawContent);
-    }
-
-    private void writeHttpResponse(OutputStream out, int code, String reason, String contentType, byte[] body, String corsOrigin) throws Exception {
-        StringBuilder sb = new StringBuilder();
-        sb.append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n");
-        sb.append("Content-Type: ").append(contentType).append("\r\n");
-        sb.append("Content-Length: ").append(body.length).append("\r\n");
-        if (corsOrigin != null && !corsOrigin.isEmpty()) {
-            sb.append("Access-Control-Allow-Origin: ").append(corsOrigin).append("\r\n");
-            sb.append("Vary: Origin\r\n");
-            sb.append("Access-Control-Allow-Headers: Authorization, Content-Type\r\n");
-            sb.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
-        }
-        sb.append("Connection: close\r\n\r\n");
-        out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
-        if (body.length > 0) out.write(body);
-        out.flush();
-    }
-
-    private static byte[] decodeBase64ImageUrl(String raw) {
-        if (raw == null) return null;
-        String trimmed = raw.trim();
-        if (trimmed.isEmpty()) return null;
-        int commaIdx = trimmed.indexOf(',');
-        String b64 = (trimmed.startsWith("data:") && commaIdx >= 0)
-            ? trimmed.substring(commaIdx + 1)
-            : trimmed;
-        try {
-            byte[] decoded = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
-            return (decoded != null && decoded.length > 0) ? decoded : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static List<byte[]> extractMessageImages(JSONObject obj) {
-        List<byte[]> out = new ArrayList<>();
-        if (obj == null) return out;
-        JSONArray imagesArr = obj.optJSONArray("images");
-        if (imagesArr != null) {
-            for (int i = 0; i < imagesArr.length(); i++) {
-                byte[] bytes = decodeBase64ImageUrl(imagesArr.optString(i, ""));
-                if (bytes != null) out.add(bytes);
-            }
-        }
-        Object rawContent = obj.opt("content");
-        if (rawContent instanceof JSONArray) {
-            JSONArray parts = (JSONArray) rawContent;
-            for (int i = 0; i < parts.length(); i++) {
-                JSONObject part = parts.optJSONObject(i);
-                if (part != null && "image_url".equals(part.optString("type"))) {
-                    JSONObject imgObj = part.optJSONObject("image_url");
-                    String url = imgObj != null ? imgObj.optString("url", "") : part.optString("image_url", "");
-                    byte[] bytes = decodeBase64ImageUrl(url);
-                    if (bytes != null) out.add(bytes);
-                }
-            }
-        }
-        return out;
-    }
-
-    private Object buildLiteRtMultimodalContents(String text, List<byte[]> images) {
-        if (images == null || images.isEmpty() || !liteRtHasVision) {
-            return null;
-        }
-        try {
-            Class<?> contentsCls = Class.forName("com.google.ai.edge.litertlm.Contents");
-            Class<?> imageBytesCls = Class.forName("com.google.ai.edge.litertlm.Content$ImageBytes");
-            Class<?> textCls = Class.forName("com.google.ai.edge.litertlm.Content$Text");
-            List<Object> items = new ArrayList<>();
-            for (byte[] bytes : images) {
-                if (bytes != null && bytes.length > 0) {
-                    items.add(imageBytesCls.getConstructor(byte[].class).newInstance((Object) bytes));
-                }
-            }
-            if (items.isEmpty()) return null;
-            items.add(textCls.getConstructor(String.class).newInstance(text != null ? text : ""));
-            Field compField = contentsCls.getField("Companion");
-            Object companion = compField.get(null);
-            Method ofMethod = companion.getClass().getMethod("of", List.class);
-            return ofMethod.invoke(companion, items);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private Message buildLiteRtUserMessage(String text, List<byte[]> images) {
-        String safeText = text != null ? text : "";
-        if (images != null && !images.isEmpty() && liteRtHasVision) {
-            Object contentsObj = buildLiteRtMultimodalContents(safeText, images);
-            if (contentsObj instanceof Contents) {
-                try {
-                    Method userContentsMethod = Message.Companion.getClass().getMethod("user", Contents.class);
-                    Object built = userContentsMethod.invoke(Message.Companion, contentsObj);
-                    if (built instanceof Message) {
-                        return (Message) built;
-                    }
-                } catch (Throwable ignored) {
-                    // Fallback to plain text Message if SDK overload differs
-                }
-            }
-        }
-        return Message.Companion.user(safeText);
-    }
-
-    private static int estimateLiteRtTokens(String text) {
-        if (text == null || text.isEmpty()) return 0;
-        int cjkOrHangul = 0;
-        int len = text.length();
-        for (int i = 0; i < len; i++) {
-            char c = text.charAt(i);
-            if ((c >= 0xAC00 && c <= 0xD7AF)
-                || (c >= 0x4E00 && c <= 0x9FFF)
-                || (c >= 0x3400 && c <= 0x4DBF)
-                || (c >= 0x3040 && c <= 0x30FF)
-                || (c >= 0x3130 && c <= 0x318F)
-                || (c >= 0x1100 && c <= 0x11FF)
-                || (c >= 0xF900 && c <= 0xFAFF)) {
-                cjkOrHangul++;
-            }
-        }
-        int other = len - cjkOrHangul;
-        return Math.max(1, (int) Math.ceil(cjkOrHangul * 1.25 + other * 0.35)) + 8;
-    }
-
-    private static String sanitizeStreamUtf16(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        int len = raw.length();
-        StringBuilder cleaned = new StringBuilder(len);
-        for (int i = 0; i < len; i++) {
-            char c = raw.charAt(i);
-            if (c == '\uFFFD') continue;
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 < len && Character.isLowSurrogate(raw.charAt(i + 1))) {
-                    cleaned.append(c);
-                    cleaned.append(raw.charAt(++i));
-                }
-            } else if (!Character.isLowSurrogate(c)) {
-                cleaned.append(c);
-            }
-        }
-        return cleaned.toString();
-    }
-
-    /**
-     * Emits only complete UTF-16 code-point / Hangul-Jamo / combining-mark boundaries so
-     * incremental LiteRT-LM callbacks never push dangling surrogates, half-assembled characters,
-     * or UTF-8 replacement characters (\uFFFD) to WebView.
-     */
-    private static String drainSafeUtf16Chunk(StringBuilder pendingEmit, boolean flushAll) {
-        int len = pendingEmit.length();
-        if (len == 0) return "";
-        if (!flushAll) {
-            int end = len;
-            int lookback = 0;
-            while (end > 0 && lookback < 8) {
-                char last = pendingEmit.charAt(end - 1);
-                int type = Character.getType(last);
-                boolean isCombining = type == Character.NON_SPACING_MARK
-                    || type == Character.COMBINING_SPACING_MARK
-                    || type == Character.ENCLOSING_MARK;
-                boolean isTrailingJamo = (last >= 0x1100 && last <= 0x11FF)
-                    || (last >= 0xA960 && last <= 0xA97F)
-                    || (last >= 0xD7B0 && last <= 0xD7FF);
-                boolean isSpecialJoiner = (last == '\u200D') || (last >= 0xFE00 && last <= 0xFE0F);
-                if (Character.isHighSurrogate(last)
-                    || last == '\uFFFD'
-                    || isCombining
-                    || isTrailingJamo
-                    || isSpecialJoiner) {
-                    end--;
-                    lookback++;
-                } else {
-                    break;
-                }
-            }
-            if (end <= 0) return "";
-            String out = pendingEmit.substring(0, end);
-            pendingEmit.delete(0, end);
-            return sanitizeStreamUtf16(out);
-        }
-        String out = sanitizeStreamUtf16(pendingEmit.toString());
-        pendingEmit.setLength(0);
-        return out;
-    }
-
-    private static String normalizeRepetitionWord(String rawWord) {
-        if (rawWord == null || rawWord.isEmpty()) return "";
-        int s = 0;
-        int e = rawWord.length();
-        while (s < e && !Character.isLetterOrDigit(rawWord.charAt(s))) s++;
-        while (e > s && !Character.isLetterOrDigit(rawWord.charAt(e - 1))) e--;
-        if (s >= e) return "";
-        return rawWord.substring(s, e).toLowerCase(Locale.ROOT);
-    }
-
-    /**
-     * Detects degeneration loops at the tail of acc:
-     * 1) 1-4 word n-gram repetition (4-5+ consecutive repeats)
-     * 2) Character-level periodic repetition without spaces (e.g. "멍멍멍멍멍멍")
-     * 3) Short-window 1-2 word dominance collapse (e.g. "뺨 배 뺨 뺨 배 뺨...")
-     * Returns the cut index right after the initial occurrence so generation can abort cleanly.
-     */
-    private static int findPathologicalRepetitionCutIndex(StringBuilder acc) {
-        int len = acc.length();
-        if (len < 16) return -1;
-
-        int tailOffset = Math.max(0, len - 800);
-        String tail = acc.substring(tailOffset);
-        int tailLen = tail.length();
-
-        List<String> words = new ArrayList<>();
-        List<Integer> wordStarts = new ArrayList<>();
-        List<Integer> wordEnds = new ArrayList<>();
-        int idx = 0;
-        while (idx < tailLen) {
-            while (idx < tailLen && Character.isWhitespace(tail.charAt(idx))) idx++;
-            if (idx >= tailLen) break;
-            int start = idx;
-            while (idx < tailLen && !Character.isWhitespace(tail.charAt(idx))) idx++;
-            String norm = normalizeRepetitionWord(tail.substring(start, idx));
-            if (!norm.isEmpty()) {
-                words.add(norm);
-                wordStarts.add(start);
-                wordEnds.add(idx);
-            }
-        }
-
-        int wordCount = words.size();
-        for (int n = 1; n <= 4; n++) {
-            int minRepeats = (n == 1)
-                ? (wordCount > 0 && words.get(wordCount - 1).length() >= 3 ? 4 : 5)
-                : 4;
-            if (wordCount < n * minRepeats) continue;
-            int patStart = wordCount - n;
-            int repeats = 1;
-            int pos = patStart - n;
-            while (pos >= 0) {
-                boolean match = true;
-                for (int k = 0; k < n; k++) {
-                    if (!words.get(pos + k).equals(words.get(patStart + k))) {
-                        match = false;
-                        break;
-                    }
-                }
-                if (!match) break;
-                repeats++;
-                pos -= n;
-            }
-            if (repeats >= minRepeats) {
-                int firstMatchIdx = pos + n;
-                int keepEndIdx = (n == 1 && words.get(patStart).length() <= 1)
-                    ? Math.min(wordCount - 1, firstMatchIdx + 1)
-                    : Math.min(wordCount - 1, firstMatchIdx + n - 1);
-                return tailOffset + wordEnds.get(keepEndIdx);
-            }
-        }
-
-        for (int u = 1; u <= 32; u++) {
-            int minRepeats = (u == 1) ? 6 : 5;
-            if (len < u * minRepeats) continue;
-            boolean hasWordChar = false;
-            int unitStart = len - u;
-            for (int k = 0; k < u; k++) {
-                if (Character.isLetterOrDigit(acc.charAt(unitStart + k))) {
-                    hasWordChar = true;
-                    break;
-                }
-            }
-            if (!hasWordChar) continue;
-            int repeats = 1;
-            int pos = unitStart - u;
-            while (pos >= 0) {
-                boolean match = true;
-                for (int k = 0; k < u; k++) {
-                    if (acc.charAt(pos + k) != acc.charAt(unitStart + k)) {
-                        match = false;
-                        break;
-                    }
-                }
-                if (!match) break;
-                repeats++;
-                pos -= u;
-            }
-            if (repeats >= minRepeats) {
-                int firstRepeatStart = pos + u;
-                return Math.min(len, firstRepeatStart + (u == 1 ? u * 2 : u));
-            }
-        }
-
-        if (wordCount >= 14) {
-            int winStart = Math.max(0, wordCount - 16);
-            int winLen = wordCount - winStart;
-            Map<String, Integer> freq = new HashMap<>();
-            for (int i = winStart; i < wordCount; i++) {
-                String w = words.get(i);
-                freq.put(w, (freq.get(w) != null ? freq.get(w) : 0) + 1);
-            }
-            String top1Word = null;
-            String top2Word = null;
-            int top1Count = 0;
-            int top2Count = 0;
-            for (Map.Entry<String, Integer> entry : freq.entrySet()) {
-                int c = entry.getValue();
-                if (c > top1Count) {
-                    top2Count = top1Count;
-                    top2Word = top1Word;
-                    top1Count = c;
-                    top1Word = entry.getKey();
-                } else if (c > top2Count) {
-                    top2Count = c;
-                    top2Word = entry.getKey();
-                }
-            }
-            boolean dominantSingle = top1Count >= 10 && winLen <= 16;
-            boolean dominantPair = (top1Count + top2Count) >= 14 && winLen <= 16;
-            if (dominantSingle || dominantPair) {
-                int burstStart = wordCount - 1;
-                int nonDomBudget = 1;
-                for (int i = wordCount - 1; i >= 0; i--) {
-                    String w = words.get(i);
-                    boolean inDom = w.equals(top1Word) || (dominantPair && w.equals(top2Word));
-                    if (inDom) {
-                        burstStart = i;
-                    } else if (nonDomBudget > 0) {
-                        nonDomBudget--;
-                        burstStart = i;
-                    } else {
-                        break;
-                    }
-                }
-                int keepIdx = Math.min(wordCount - 1, burstStart + 1);
-                return tailOffset + wordEnds.get(keepIdx);
-            }
-        }
-
-        return -1;
-    }
-
-    private String sendLiteRtConversation(
-        Conversation conv,
-        String fallbackText,
-        List<byte[]> images,
-        String requestId,
-        Object repPenaltyCfg
-    ) throws Exception {
-        lastLiteRtRepetitionAborted = false;
-        lastLiteRtUtf8Corrupted = false;
-        Object contentsPayload = buildLiteRtMultimodalContents(fallbackText, images);
-        Message messagePayload = buildLiteRtUserMessage(fallbackText, images);
-
-        if (requestId != null && !requestId.isEmpty()) {
-            try {
-                Class<?> cbCls = cachedLiteRtCallbackCls;
-                if (cbCls == null) {
-                    cbCls = Class.forName("com.google.ai.edge.litertlm.MessageCallback");
-                    cachedLiteRtCallbackCls = cbCls;
-                }
-                Class<?> convCls = conv.getClass();
-                if (cachedLiteRtConvCls != convCls) {
-                    Method foundStr = null;
-                    Method foundMsg = null;
-                    Method foundContents = null;
-                    Method foundStrRep = null;
-                    Method foundMsgRep = null;
-                    Method foundContentsRep = null;
-                    Class<?> repPenaltyCls = null;
-                    try {
-                        repPenaltyCls = Class.forName("com.google.ai.edge.litertlm.RepetitionPenaltyConfig");
-                    } catch (Throwable ignored) {}
-                    for (Method m : convCls.getMethods()) {
-                        if (!"sendMessageAsync".equals(m.getName())) continue;
-                        Class<?>[] pts = m.getParameterTypes();
-                        if (pts.length == 2 && pts[1].isAssignableFrom(cbCls)) {
-                            if (foundStr == null && pts[0].isAssignableFrom(String.class)) {
-                                foundStr = m;
-                            } else if (foundMsg == null && pts[0].isAssignableFrom(Message.class)) {
-                                foundMsg = m;
-                            } else if (foundContents == null && Contents.class.isAssignableFrom(pts[0])) {
-                                foundContents = m;
-                            }
-                        } else if (pts.length == 4
-                            && repPenaltyCls != null
-                            && pts[1].isAssignableFrom(cbCls)
-                            && Map.class.isAssignableFrom(pts[2])
-                            && pts[3].isAssignableFrom(repPenaltyCls)) {
-                            if (foundStrRep == null && pts[0].isAssignableFrom(String.class)) {
-                                foundStrRep = m;
-                            } else if (foundMsgRep == null && pts[0].isAssignableFrom(Message.class)) {
-                                foundMsgRep = m;
-                            } else if (foundContentsRep == null && Contents.class.isAssignableFrom(pts[0])) {
-                                foundContentsRep = m;
-                            }
-                        }
-                    }
-                    cachedLiteRtSendAsyncStr = foundStr;
-                    cachedLiteRtSendAsyncMsg = foundMsg;
-                    cachedLiteRtSendAsyncContents = foundContents;
-                    cachedLiteRtSendAsyncStrRep = foundStrRep;
-                    cachedLiteRtSendAsyncMsgRep = foundMsgRep;
-                    cachedLiteRtSendAsyncContentsRep = foundContentsRep;
-                    cachedLiteRtConvCls = convCls;
-                }
-                Method asyncMethod = null;
-                boolean usesRepOverload = false;
-                Object payloadArg = fallbackText;
-                if (contentsPayload != null) {
-                    if (repPenaltyCfg != null && cachedLiteRtSendAsyncMsgRep != null) {
-                        asyncMethod = cachedLiteRtSendAsyncMsgRep;
-                        payloadArg = messagePayload;
-                        usesRepOverload = true;
-                    } else if (repPenaltyCfg != null && cachedLiteRtSendAsyncContentsRep != null) {
-                        asyncMethod = cachedLiteRtSendAsyncContentsRep;
-                        payloadArg = contentsPayload;
-                        usesRepOverload = true;
-                    } else if (cachedLiteRtSendAsyncMsg != null) {
-                        asyncMethod = cachedLiteRtSendAsyncMsg;
-                        payloadArg = messagePayload;
-                    } else if (cachedLiteRtSendAsyncContents != null) {
-                        asyncMethod = cachedLiteRtSendAsyncContents;
-                        payloadArg = contentsPayload;
-                    }
-                } else {
-                    if (repPenaltyCfg != null && cachedLiteRtSendAsyncStrRep != null) {
-                        asyncMethod = cachedLiteRtSendAsyncStrRep;
-                        payloadArg = fallbackText;
-                        usesRepOverload = true;
-                    } else if (repPenaltyCfg != null && cachedLiteRtSendAsyncMsgRep != null) {
-                        asyncMethod = cachedLiteRtSendAsyncMsgRep;
-                        payloadArg = messagePayload;
-                        usesRepOverload = true;
-                    } else if (cachedLiteRtSendAsyncStr != null) {
-                        asyncMethod = cachedLiteRtSendAsyncStr;
-                        payloadArg = fallbackText;
-                    } else if (cachedLiteRtSendAsyncMsg != null) {
-                        asyncMethod = cachedLiteRtSendAsyncMsg;
-                        payloadArg = messagePayload;
-                    }
-                }
-                if (asyncMethod != null) {
-                    final StringBuilder acc = new StringBuilder(1024);
-                    final StringBuilder pendingEmit = new StringBuilder(128);
-                    final long[] lastEmitNs = new long[] { 0L };
-                    final long EMIT_INTERVAL_NS = 36_000_000L; // ~28fps UI coalescing to avoid per-token WebView bridge overhead
-                    final CountDownLatch latch = new CountDownLatch(1);
-                    final Throwable[] errBox = new Throwable[1];
-                    Object cbProxy = java.lang.reflect.Proxy.newProxyInstance(
-                        cbCls.getClassLoader(),
-                        new Class<?>[] { cbCls },
-                        (proxy, method, args) -> {
-                            String mName = method.getName();
-                            if ("onMessage".equals(mName) && args != null && args.length > 0 && args[0] != null) {
-                                String rawChunk = String.valueOf(args[0]);
-                                String chunk = rawChunk.indexOf('\u0000') >= 0
-                                    ? rawChunk.replace("\u0000", "")
-                                    : rawChunk;
-                                String emitNow = null;
-                                String replaceText = null;
-                                boolean triggerRepAbort = false;
-                                synchronized (acc) {
-                                    if (lastLiteRtRepetitionAborted) {
-                                        return null;
-                                    }
-                                    if (chunk.indexOf('\uFFFD') >= 0) {
-                                        lastLiteRtUtf8Corrupted = true;
-                                    }
-                                    String delta;
-                                    int curLen = acc.length();
-                                    // Fast O(1) incremental path; also handles cumulative callbacks whose previous tail had a partial UTF-8 \uFFFD
-                                    if (curLen > 0 && chunk.length() >= curLen && chunk.charAt(0) == acc.charAt(0)) {
-                                        String cur = acc.toString();
-                                        if (chunk.startsWith(cur)) {
-                                            delta = chunk.substring(curLen);
-                                            acc.setLength(0);
-                                            acc.append(chunk);
-                                        } else if (curLen > 1 && cur.charAt(curLen - 1) == '\uFFFD'
-                                                && chunk.startsWith(cur.substring(0, curLen - 1))) {
-                                            delta = chunk.substring(curLen - 1);
-                                            acc.setLength(0);
-                                            acc.append(chunk);
-                                        } else {
-                                            delta = chunk;
-                                            acc.append(chunk);
-                                        }
-                                    } else {
-                                        delta = chunk;
-                                        acc.append(chunk);
-                                    }
-                                    int cutIdx = findPathologicalRepetitionCutIndex(acc);
-                                    if (cutIdx >= 0) {
-                                        lastLiteRtRepetitionAborted = true;
-                                        String trimmedClean = sanitizeStreamUtf16(acc.substring(0, cutIdx))
-                                            .replaceAll("[\\s,/·•]+$", "")
-                                            .trim();
-                                        acc.setLength(0);
-                                        acc.append(trimmedClean);
-                                        pendingEmit.setLength(0);
-                                        replaceText = trimmedClean;
-                                        triggerRepAbort = true;
-                                    } else {
-                                        String cleanDelta = delta.indexOf('\uFFFD') >= 0
-                                            ? delta.replace("\uFFFD", "")
-                                            : delta;
-                                        if (!cleanDelta.isEmpty()) {
-                                            pendingEmit.append(cleanDelta);
-                                            long nowNs = System.nanoTime();
-                                            if (lastEmitNs[0] == 0L || (nowNs - lastEmitNs[0]) >= EMIT_INTERVAL_NS) {
-                                                String safeOut = drainSafeUtf16Chunk(pendingEmit, false);
-                                                if (!safeOut.isEmpty()) {
-                                                    emitNow = safeOut;
-                                                    lastEmitNs[0] = nowNs;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                if (triggerRepAbort) {
-                                    JSObject repEv = new JSObject();
-                                    repEv.put("requestId", requestId);
-                                    repEv.put("replace", true);
-                                    repEv.put("text", replaceText != null ? replaceText : "");
-                                    notifyListeners("liteRtChunk", repEv);
-                                    try { conv.cancelProcess(); } catch (Throwable ignored) {}
-                                    latch.countDown();
-                                } else if (emitNow != null && !emitNow.isEmpty()) {
-                                    JSObject ev = new JSObject();
-                                    ev.put("requestId", requestId);
-                                    ev.put("delta", emitNow);
-                                    notifyListeners("liteRtChunk", ev);
-                                }
-                                return null;
-                            }
-                            if ("onDone".equals(mName) || "onComplete".equals(mName)) {
-                                String flushRemaining = null;
-                                synchronized (acc) {
-                                    if (pendingEmit.length() > 0) {
-                                        flushRemaining = drainSafeUtf16Chunk(pendingEmit, true);
-                                    }
-                                }
-                                if (flushRemaining != null && !flushRemaining.isEmpty()) {
-                                    JSObject ev = new JSObject();
-                                    ev.put("requestId", requestId);
-                                    ev.put("delta", flushRemaining);
-                                    notifyListeners("liteRtChunk", ev);
-                                }
-                                latch.countDown();
-                                return null;
-                            }
-                            if ("onError".equals(mName)) {
-                                if (args != null && args.length > 0 && args[0] instanceof Throwable) {
-                                    errBox[0] = (Throwable) args[0];
-                                } else if (args != null && args.length > 0) {
-                                    errBox[0] = new RuntimeException(String.valueOf(args[0]));
-                                }
-                                latch.countDown();
-                                return null;
-                            }
-                            if ("equals".equals(mName)) return proxy == (args != null && args.length > 0 ? args[0] : null);
-                            if ("hashCode".equals(mName)) return System.identityHashCode(proxy);
-                            if ("toString".equals(mName)) return "KoraLiteRtCallback";
-                            return null;
-                        }
-                    );
-                    if (usesRepOverload) {
-                        asyncMethod.invoke(conv, payloadArg, cbProxy, Collections.emptyMap(), repPenaltyCfg);
-                    } else {
-                        asyncMethod.invoke(conv, payloadArg, cbProxy);
-                    }
-                    boolean finished = latch.await(300L, TimeUnit.SECONDS);
-                    if (!finished) {
-                        try { conv.cancelProcess(); } catch (Throwable ignored) {}
-                        throw new RuntimeException("LiteRT-LM 스트리밍 응답 시간이 초과되었습니다.");
-                    }
-                    if (errBox[0] != null) {
-                        if (errBox[0] instanceof Exception) throw (Exception) errBox[0];
-                        throw new RuntimeException(errBox[0]);
-                    }
-                    String finalRaw = acc.toString();
-                    if (finalRaw.indexOf('\uFFFD') >= 0) {
-                        lastLiteRtUtf8Corrupted = true;
-                    }
-                    return sanitizeStreamUtf16(finalRaw).trim();
-                }
-            } catch (ClassNotFoundException ignored) {
-                // SDK version does not expose MessageCallback; fall through to blocking call
-            }
-        }
-
-        if (repPenaltyCfg != null) {
-            try {
-                Class<?> repPenaltyCls = Class.forName("com.google.ai.edge.litertlm.RepetitionPenaltyConfig");
-                Object blockingArg = (contentsPayload != null) ? messagePayload : fallbackText;
-                for (Method m : conv.getClass().getMethods()) {
-                    if (!"sendMessage".equals(m.getName())) continue;
-                    Class<?>[] pts = m.getParameterTypes();
-                    if (pts.length == 3
-                        && pts[0].isAssignableFrom(blockingArg.getClass())
-                        && Map.class.isAssignableFrom(pts[1])
-                        && pts[2].isAssignableFrom(repPenaltyCls)) {
-                        Object reply = m.invoke(conv, blockingArg, Collections.emptyMap(), repPenaltyCfg);
-                        String rawReply = reply != null ? String.valueOf(reply) : "";
-                        if (rawReply.indexOf('\uFFFD') >= 0) {
-                            lastLiteRtUtf8Corrupted = true;
-                        }
-                        return sanitizeStreamUtf16(rawReply).trim();
-                    }
-                }
-            } catch (Throwable ignored) {
-                // Fallback to single-arg sendMessage below
-            }
-        }
-
-        if (contentsPayload != null) {
-            try {
-                for (Method m : conv.getClass().getMethods()) {
-                    if (!"sendMessage".equals(m.getName())) continue;
-                    Class<?>[] pts = m.getParameterTypes();
-                    if (pts.length == 1 && pts[0].isAssignableFrom(messagePayload.getClass())) {
-                        Object reply = m.invoke(conv, messagePayload);
-                        String rawReply = reply != null ? String.valueOf(reply) : "";
-                        if (rawReply.indexOf('\uFFFD') >= 0) lastLiteRtUtf8Corrupted = true;
-                        return sanitizeStreamUtf16(rawReply).trim();
-                    }
-                }
-                for (Method m : conv.getClass().getMethods()) {
-                    if (!"sendMessage".equals(m.getName())) continue;
-                    Class<?>[] pts = m.getParameterTypes();
-                    if (pts.length == 1 && pts[0].isAssignableFrom(contentsPayload.getClass())) {
-                        Object reply = m.invoke(conv, contentsPayload);
-                        String rawReply = reply != null ? String.valueOf(reply) : "";
-                        if (rawReply.indexOf('\uFFFD') >= 0) lastLiteRtUtf8Corrupted = true;
-                        return sanitizeStreamUtf16(rawReply).trim();
-                    }
-                }
-            } catch (Throwable ignored) {
-                // Fallback to text prompt
-            }
-        }
-
-        Message reply = conv.sendMessage(fallbackText);
-        String rawReply = reply != null ? reply.toString() : "";
-        if (rawReply.indexOf('\uFFFD') >= 0) {
-            lastLiteRtUtf8Corrupted = true;
-        }
-        return sanitizeStreamUtf16(rawReply).trim();
-    }
-
-    private String executeLiteRtChatLocked(
-        Engine eng,
-        String systemInstruction,
-        JSONArray rawList,
-        double temperature,
-        double topP,
-        int topK,
-        int seed,
-        String requestId
-    ) throws Exception {
-        return executeLiteRtChatLocked(
-            eng,
-            systemInstruction,
-            rawList,
-            temperature,
-            topP,
-            topK,
-            seed,
-            1.10,
-            0.0,
-            0.0,
-            128,
-            requestId
-        );
-    }
-
-    private String executeLiteRtChatLocked(
-        Engine eng,
-        String systemInstruction,
-        JSONArray rawList,
-        double temperature,
-        double topP,
-        int topK,
-        int seed,
-        double repeatPenalty,
-        double presencePenalty,
-        double frequencyPenalty,
-        int repeatPenaltyRange,
-        String requestId
-    ) throws Exception {
-        int count = rawList != null ? rawList.length() : 0;
-        List<String> incomingPrefixFingerprints = new ArrayList<>(count);
-        String lastUserText = "";
-        JSONObject lastUserObj = null;
-
-        int lastUserIdx = -1;
-        for (int i = count - 1; i >= 0; i--) {
-            JSONObject obj = rawList.optJSONObject(i);
-            if (obj != null && "user".equalsIgnoreCase(obj.optString("role", ""))) {
-                lastUserIdx = i;
-                lastUserObj = obj;
-                Object rawContent = obj.opt("content");
-                lastUserText = extractOpenAiMessageText(rawContent).trim();
-                if (lastUserText.isEmpty() && !(rawContent instanceof JSONArray)) {
-                    lastUserText = obj.optString("content", "").trim();
-                }
-                break;
-            }
-        }
-
-        StringBuilder foldedSystemNotes = new StringBuilder();
-        StringBuilder trailingUserSysNotes = new StringBuilder();
-        List<String> histRoles = new ArrayList<>(count);
-        List<String> histTexts = new ArrayList<>(count);
-        List<List<byte[]>> histImages = new ArrayList<>(count);
-        List<Integer> histTokens = new ArrayList<>(count);
-
-        for (int i = 0; i < count; i++) {
-            if (i == lastUserIdx) continue;
-            JSONObject obj = rawList.optJSONObject(i);
-            if (obj == null) continue;
-            String rawRole = obj.optString("role", "user").toLowerCase(Locale.ROOT);
-            Object rawContent = obj.opt("content");
-            String content = extractOpenAiMessageText(rawContent).trim();
-            if (content.isEmpty() && !(rawContent instanceof JSONArray)) {
-                content = obj.optString("content", "").trim();
-            }
-            if ("system".equals(rawRole) || "developer".equals(rawRole)) {
-                if (!content.isEmpty()) {
-                    if (lastUserIdx >= 0 && i > lastUserIdx) {
-                        if (trailingUserSysNotes.length() > 0) trailingUserSysNotes.append("\n\n");
-                        trailingUserSysNotes.append(content);
-                    } else {
-                        if (foldedSystemNotes.length() > 0) foldedSystemNotes.append("\n\n");
-                        foldedSystemNotes.append(content);
-                    }
-                    incomingPrefixFingerprints.add(buildLiteRtRawMessageFingerprint("system", content, obj));
-                }
-                continue;
-            }
-            if (lastUserIdx >= 0 && i > lastUserIdx) {
-                continue;
-            }
-            boolean hasImg = "user".equals(rawRole) && (
-                (obj.optJSONArray("images") != null && obj.optJSONArray("images").length() > 0)
-                || (rawContent instanceof JSONArray)
-            );
-            if (content.isEmpty() && !hasImg) continue;
-
-            incomingPrefixFingerprints.add(buildLiteRtRawMessageFingerprint(rawRole, content, obj));
-            String normRole = ("assistant".equals(rawRole) || "model".equals(rawRole)) ? "model" : "user";
-            List<byte[]> msgImages = "user".equals(normRole) ? extractMessageImages(obj) : Collections.emptyList();
-            int msgTok = estimateLiteRtTokens(content) + (msgImages.size() * 256);
-
-            if (!histRoles.isEmpty() && histRoles.get(histRoles.size() - 1).equals(normRole)) {
-                int lastHistIdx = histRoles.size() - 1;
-                String prevTxt = histTexts.get(lastHistIdx);
-                String combined = (!prevTxt.isEmpty() && !content.isEmpty())
-                    ? (prevTxt + "\n\n" + content)
-                    : (prevTxt.isEmpty() ? content : prevTxt);
-                histTexts.set(lastHistIdx, combined);
-                if (!msgImages.isEmpty()) {
-                    List<byte[]> mergedImgs = new ArrayList<>(histImages.get(lastHistIdx));
-                    mergedImgs.addAll(msgImages);
-                    histImages.set(lastHistIdx, mergedImgs);
-                }
-                histTokens.set(lastHistIdx, histTokens.get(lastHistIdx) + msgTok);
-            } else {
-                histRoles.add(normRole);
-                histTexts.add(content);
-                histImages.add(msgImages);
-                histTokens.add(msgTok);
-            }
-        }
-
-        if (lastUserText.isEmpty()) {
-            boolean lastHasImg = lastUserObj != null && !extractMessageImages(lastUserObj).isEmpty();
-            lastUserText = lastHasImg ? "첨부된 이미지를 설명해 주세요." : "계속 이어서 대답해 주세요.";
-        }
-        if (trailingUserSysNotes.length() > 0) {
-            lastUserText = trailingUserSysNotes.toString() + "\n\n" + lastUserText;
-        }
-
-        List<byte[]> lastUserImages = lastUserObj != null ? extractMessageImages(lastUserObj) : Collections.emptyList();
-        if (!histRoles.isEmpty() && "user".equals(histRoles.get(histRoles.size() - 1))) {
-            int tailIdx = histRoles.size() - 1;
-            String prevUserTxt = histTexts.remove(tailIdx);
-            List<byte[]> prevUserImgs = histImages.remove(tailIdx);
-            histRoles.remove(tailIdx);
-            histTokens.remove(tailIdx);
-            if (!prevUserTxt.isEmpty()) {
-                lastUserText = prevUserTxt + "\n\n" + lastUserText;
-            }
-            if (!prevUserImgs.isEmpty()) {
-                List<byte[]> mergedLastImgs = new ArrayList<>(prevUserImgs);
-                mergedLastImgs.addAll(lastUserImages);
-                lastUserImages = mergedLastImgs;
-            }
-        }
-
-        String baseSys = systemInstruction != null ? systemInstruction.trim() : "";
-        String trimmedSys = foldedSystemNotes.length() > 0
-            ? (baseSys.isEmpty() ? foldedSystemNotes.toString() : (baseSys + "\n\n" + foldedSystemNotes.toString()))
-            : baseSys;
-        String samplerKey = topK + "|" + topP + "|" + temperature + "|"
-            + (seed >= 0 ? seed : -1) + "|"
-            + repeatPenalty + "|" + presencePenalty + "|" + frequencyPenalty + "|" + repeatPenaltyRange + "|"
-            + liteRtSpeculativeEnabled;
-
-        boolean canReuse = false;
-        boolean disallowDynamic4kReuse = liteRtLoadedMaxTokens > 0
-            && liteRtLoadedMaxTokens <= 4096
-            && cachedLiteRtLastAltUserFp != null;
-        if (!disallowDynamic4kReuse
-            && cachedLiteRtConversation != null
-            && cachedLiteRtEngineRef == eng
-            && Objects.equals(cachedLiteRtSystemPrompt, trimmedSys)
-            && Objects.equals(cachedLiteRtSamplerKey, samplerKey)
-            && cachedLiteRtTranscript != null
-            && incomingPrefixFingerprints.size() == cachedLiteRtTranscript.size()) {
-            boolean alive = false;
-            try {
-                alive = cachedLiteRtConversation.isAlive();
-            } catch (Throwable ignored) {
-                alive = false;
-            }
-            if (alive) {
-                boolean matches = true;
-                int fpCount = incomingPrefixFingerprints.size();
-                for (int i = 0; i < fpCount; i++) {
-                    String inFp = incomingPrefixFingerprints.get(i);
-                    String cachedFp = cachedLiteRtTranscript.get(i);
-                    if (!inFp.equals(cachedFp)) {
-                        if (i == fpCount - 1
-                            && cachedLiteRtLastAltAssistantFp != null
-                            && inFp.equals(cachedLiteRtLastAltAssistantFp)) {
-                            continue;
-                        }
-                        if ((i == fpCount - 2 || i == fpCount - 1)
-                            && cachedLiteRtLastAltUserFp != null
-                            && inFp.equals(cachedLiteRtLastAltUserFp)) {
-                            continue;
-                        }
-                        matches = false;
-                        break;
-                    }
-                }
-                if (matches && liteRtLoadedMaxTokens > 0) {
-                    try {
-                        int usedTokens = cachedLiteRtConversation.getTokenCount();
-                        int estIncoming = estimateLiteRtTokens(lastUserText) + (lastUserImages.size() * 256);
-                        int maxAllowed = liteRtLoadedMaxTokens <= 4096
-                            ? Math.min(2350, liteRtLoadedMaxTokens - Math.max(1700, (liteRtLoadedMaxTokens * 42) / 100))
-                            : (liteRtLoadedMaxTokens - Math.max(1024, liteRtLoadedMaxTokens / 4));
-                        if (usedTokens + estIncoming >= maxAllowed) {
-                            matches = false;
-                        }
-                    } catch (Throwable ignored) {
-                        // Ignore if token count query is unsupported
-                    }
-                }
-                canReuse = matches;
-            }
-        }
-
-        String rawUserFp = buildLiteRtRawMessageFingerprint("user", lastUserText, lastUserObj);
-        String strippedUser = stripLiteRtTurnContext(lastUserText);
-        String cleanUserFp = (!strippedUser.isEmpty() && !strippedUser.equals(lastUserText))
-            ? buildLiteRtRawMessageFingerprint("user", strippedUser, lastUserObj)
-            : rawUserFp;
-        String replyText;
-        Conversation targetConv;
-        if (canReuse) {
-            targetConv = cachedLiteRtConversation;
-        } else {
-            closeCachedLiteRtConversationLocked();
-            List<Message> initialMessages = new ArrayList<>(histRoles.size());
-            List<Integer> initialMsgTokens = new ArrayList<>(histRoles.size());
-            int totalHistoryTokens = 0;
-            for (int h = 0; h < histRoles.size(); h++) {
-                String role = histRoles.get(h);
-                String content = histTexts.get(h);
-                List<byte[]> msgImages = histImages.get(h);
-                int msgTok = histTokens.get(h);
-                totalHistoryTokens += msgTok;
-                initialMsgTokens.add(msgTok);
-                if ("model".equals(role)) {
-                    initialMessages.add(Message.Companion.model(content));
-                } else {
-                    initialMessages.add(buildLiteRtUserMessage(content, msgImages));
-                }
-            }
-            String effectiveSys = trimmedSys;
-            if (liteRtLoadedMaxTokens > 0) {
-                int maxInputBudget = liteRtLoadedMaxTokens <= 4096
-                    ? Math.min(2300, Math.max(512, (int) (liteRtLoadedMaxTokens * 0.56)))
-                    : Math.max(512, (int) (liteRtLoadedMaxTokens * 0.68));
-                int lastTurnTokens = estimateLiteRtTokens(lastUserText) + (lastUserImages.size() * 256);
-                int sysTokens = estimateLiteRtTokens(effectiveSys);
-                while (!initialMessages.isEmpty() && (sysTokens + totalHistoryTokens + lastTurnTokens) > maxInputBudget) {
-                    initialMessages.remove(0);
-                    totalHistoryTokens -= initialMsgTokens.remove(0);
-                }
-                if ((sysTokens + lastTurnTokens) > maxInputBudget && effectiveSys.length() > 200) {
-                    int allowedSysTok = Math.max(128, maxInputBudget - lastTurnTokens);
-                    int ruleIdx = -1;
-                    String[] ruleMarkers = new String[] {
-                        "[출력 형식 및 문체 규칙]",
-                        "[출력 형식]",
-                        "[사용자(USER) 사칭",
-                        "[USER 사칭 방지]",
-                        "[USER 사칭 금지]"
-                    };
-                    for (String marker : ruleMarkers) {
-                        int idx = effectiveSys.indexOf(marker);
-                        if (idx >= 0 && (ruleIdx < 0 || idx < ruleIdx)) {
-                            ruleIdx = idx;
-                        }
-                    }
-                    if (ruleIdx > 0) {
-                        String bodyPart = effectiveSys.substring(0, ruleIdx).trim();
-                        String ruleTail = effectiveSys.substring(ruleIdx).trim();
-                        int ruleTok = estimateLiteRtTokens(ruleTail);
-                        if (ruleTok < allowedSysTok - 64 && !bodyPart.isEmpty()) {
-                            int allowedBodyTok = Math.max(64, allowedSysTok - ruleTok);
-                            int bodyTok = Math.max(1, estimateLiteRtTokens(bodyPart));
-                            int keepBodyChars = Math.max(80, (int) ((bodyPart.length() * (double) allowedBodyTok) / bodyTok));
-                            if (keepBodyChars < bodyPart.length()) {
-                                bodyPart = bodyPart.substring(0, keepBodyChars).trim();
-                            }
-                            effectiveSys = bodyPart.isEmpty() ? ruleTail : (bodyPart + "\n\n" + ruleTail);
-                        } else {
-                            int keepChars = Math.max(160, (int) ((effectiveSys.length() * (double) allowedSysTok) / Math.max(1, sysTokens)));
-                            if (keepChars < effectiveSys.length()) {
-                                effectiveSys = effectiveSys.substring(0, keepChars).trim();
-                            }
-                        }
-                    } else {
-                        int keepChars = Math.max(160, (int) ((effectiveSys.length() * (double) allowedSysTok) / Math.max(1, sysTokens)));
-                        if (keepChars < effectiveSys.length()) {
-                            effectiveSys = effectiveSys.substring(0, keepChars).trim();
-                        }
-                    }
-                }
-            }
-            Contents sysContents = !effectiveSys.isEmpty() ? Contents.Companion.of(effectiveSys) : null;
-            int resolvedSeed = seed >= 0 ? seed : (int) (System.currentTimeMillis() & 0x7fffffff);
-            SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, resolvedSeed);
-            ConversationConfig convConfig = createLiteRtConversationConfig(
-                sysContents,
-                initialMessages,
-                sampler,
-                liteRtSpeculativeEnabled
-            );
-            targetConv = eng.createConversation(convConfig);
-        }
-
-        Object repPenaltyCfg = buildLiteRtRepetitionPenaltyConfig(
-            repeatPenalty,
-            presencePenalty,
-            frequencyPenalty,
-            repeatPenaltyRange
-        );
-        liteRtCancelRequested = false;
-        activeLiteRtConversation = targetConv;
-        try {
-            replyText = sendLiteRtConversation(targetConv, lastUserText, lastUserImages, requestId, repPenaltyCfg);
-            if (liteRtCancelRequested) {
-                activeLiteRtConversation = null;
-                cachedLiteRtConversation = targetConv;
-                closeCachedLiteRtConversationLocked();
-                throw new RuntimeException("LiteRT-LM 생성이 취소되었습니다.");
-            }
-            if (lastLiteRtRepetitionAborted
-                || lastLiteRtUtf8Corrupted
-                || (replyText != null && replyText.indexOf('\uFFFD') >= 0)) {
-                // Never reuse KV cache if generation hit a repetition collapse or UTF-8 corruption
-                activeLiteRtConversation = null;
-                cachedLiteRtConversation = targetConv;
-                closeCachedLiteRtConversationLocked();
-                return sanitizeStreamUtf16(replyText).trim();
-            }
-            List<String> nextTranscript = new ArrayList<>(incomingPrefixFingerprints.size() + 2);
-            nextTranscript.addAll(incomingPrefixFingerprints);
-            nextTranscript.add(cleanUserFp);
-            nextTranscript.add(buildLiteRtRawMessageFingerprint("assistant", replyText, null));
-            String strippedReply = stripLiteRtThinkingTags(replyText);
-            String altAssistantFp = !strippedReply.equals(replyText)
-                ? buildLiteRtRawMessageFingerprint("assistant", strippedReply, null)
-                : null;
-            String altUserFp = !cleanUserFp.equals(rawUserFp) ? rawUserFp : null;
-            cachedLiteRtConversation = targetConv;
-            cachedLiteRtEngineRef = eng;
-            cachedLiteRtSystemPrompt = trimmedSys;
-            cachedLiteRtSamplerKey = samplerKey;
-            cachedLiteRtTranscript = nextTranscript;
-            cachedLiteRtLastAltAssistantFp = altAssistantFp;
-            cachedLiteRtLastAltUserFp = altUserFp;
-            return replyText;
-        } catch (Throwable t) {
-            activeLiteRtConversation = null;
-            cachedLiteRtConversation = targetConv;
-            closeCachedLiteRtConversationLocked();
-            if (t instanceof Exception) throw (Exception) t;
-            throw new RuntimeException(t);
-        } finally {
-            activeLiteRtConversation = null;
-        }
-    }
-
-    private String runLiteRtInferenceBlocking(
-        String systemInstruction,
-        JSONArray rawList,
-        double temperature,
-        double topP,
-        int topK,
-        int seed,
-        double repeatPenalty,
-        double presencePenalty,
-        double frequencyPenalty,
-        int repeatPenaltyRange
-    ) throws Exception {
-        synchronized (liteRtLock) {
-            Engine eng = liteRtEngine;
-            if (eng == null || !eng.isInitialized()) {
-                throw new IllegalStateException("로드된 LiteRT-LM 모델이 없습니다. 먼저 .litertlm 모델을 선택해 실행하세요.");
-            }
-            return executeLiteRtChatLocked(
-                eng,
-                systemInstruction,
-                rawList,
-                temperature,
-                topP,
-                topK,
-                seed,
-                repeatPenalty,
-                presencePenalty,
-                frequencyPenalty,
-                repeatPenaltyRange,
-                ""
-            );
-        }
-    }
-
     @PluginMethod
     public void chatLiteRt(PluginCall call) {
-        String systemInstruction = call.getString("systemInstruction", "");
-        JSArray messagesArr = call.getArray("messages");
-        String requestId = call.getString("requestId", "");
-        double temperature = Math.max(0.0, Math.min(1.5, safeDouble(call, "temperature", 0.8)));
-        double topP = Math.max(0.1, Math.min(0.98, safeDouble(call, "topP", 0.95)));
+        final String systemInstruction = call.getString("systemInstruction", "");
+        final JSArray messagesArr = call.getArray("messages");
+        final String requestId = call.getString("requestId", "");
+        final double temperature = Math.max(0.0, Math.min(1.5, safeDouble(call, "temperature", 0.8)));
+        final double topP = Math.max(0.1, Math.min(0.98, safeDouble(call, "topP", 0.95)));
         int rawTopK = safeInt(call, "topK", 64);
         int clampedTopK = rawTopK <= 0 ? 64 : Math.max(1, Math.min(128, rawTopK));
         final int topK = (clampedTopK == 1 && temperature > 0.05) ? 40 : clampedTopK;
-        int seed = safeInt(call, "seed", -1);
+        final int seed = safeInt(call, "seed", -1);
         final double repeatPenalty = Math.max(1.0, Math.min(1.5, safeDouble(call, "repeatPenalty", 1.10)));
         final double presencePenalty = Math.max(-2.0, Math.min(2.0, safeDouble(call, "presencePenalty", 0.0)));
         final double frequencyPenalty = Math.max(-2.0, Math.min(2.0, safeDouble(call, "frequencyPenalty", 0.0)));
         final int repeatPenaltyRange = Math.max(16, Math.min(1024, safeInt(call, "repeatPenaltyRange", 128)));
-
         if (messagesArr == null || messagesArr.length() == 0) {
             call.reject("전송할 메시지가 비어 있습니다.");
             return;
         }
-
         IO_EXECUTOR.execute(() -> {
-            synchronized (liteRtLock) {
-                Engine eng = liteRtEngine;
-                if (eng == null || !eng.isInitialized()) {
-                    call.reject("로드된 LiteRT-LM 모델이 없습니다. 먼저 .litertlm 모델을 선택해 실행하세요.");
-                    return;
-                }
-
-                try {
-                    String replyText = executeLiteRtChatLocked(
-                        eng,
-                        systemInstruction,
-                        messagesArr,
-                        temperature,
-                        topP,
-                        topK,
-                        seed,
-                        repeatPenalty,
-                        presencePenalty,
-                        frequencyPenalty,
-                        repeatPenaltyRange,
-                        requestId
-                    );
-
-                    JSObject ret = new JSObject();
-                    ret.put("ok", true);
-                    ret.put("text", replyText);
-                    ret.put("model", liteRtLoadedModel);
-                    ret.put("backend", liteRtActiveBackend);
-                    call.resolve(ret);
-                } catch (Throwable e) {
-                    call.reject("LiteRT-LM 추론 오류: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
-                }
+            try {
+                KoraLiteRtEngine.ChatResult res = liteRtRuntime.chat(systemInstruction, messagesArr, temperature, topP, topK, seed, repeatPenalty, presencePenalty, frequencyPenalty, repeatPenaltyRange, requestId);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("text", res.text);
+                ret.put("model", res.model);
+                ret.put("backend", res.backend);
+                call.resolve(ret);
+            } catch (Throwable e) {
+                call.reject("LiteRT-LM 추론 오류: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             }
         });
     }
 
     @PluginMethod
     public void cancelLiteRtChat(PluginCall call) {
-        liteRtCancelRequested = true;
-        Conversation conv = activeLiteRtConversation;
-        if (conv != null) {
-            try {
-                conv.cancelProcess();
-            } catch (Throwable ignored) {
-                // ignore if already finished
-            }
-        }
+        liteRtRuntime.cancelChat();
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
     }
-
     @PluginMethod
     public void checkAiCoreStatus(PluginCall call) {
         IO_EXECUTOR.execute(() -> {
@@ -13103,48 +10758,8 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void unzipSafely(File zipFile, File destDir) throws IOException {
-        File canonicalDest = destDir.getCanonicalFile();
-        String destPrefix = canonicalDest.getPath() + File.separator;
-        final int MAX_OTA_ZIP_ENTRIES = 20_000;
-        final long MAX_OTA_ZIP_BYTES = 512L * 1024L * 1024L;
-        int entryCount = 0;
-        long totalWritten = 0L;
-        byte[] buf = new byte[16384];
-        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)))) {
-            ZipEntry entry;
-            while ((entry = zis.getNextEntry()) != null) {
-                if (++entryCount > MAX_OTA_ZIP_ENTRIES) {
-                    throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
-                }
-                String name = entry.getName();
-                if (name == null || name.isEmpty()) continue;
-                File outFile = new File(canonicalDest, name).getCanonicalFile();
-                if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
-                    throw new IOException("잘못된 ZIP 경로가 감지되었습니다: " + name);
-                }
-                if (entry.isDirectory()) {
-                    outFile.mkdirs();
-                } else {
-                    File parent = outFile.getParentFile();
-                    if (parent != null && !parent.exists()) {
-                        parent.mkdirs();
-                    }
-                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                        int len;
-                        while ((len = zis.read(buf)) > 0) {
-                            totalWritten += len;
-                            if (totalWritten > MAX_OTA_ZIP_BYTES) {
-                                throw new IOException("ZIP 압축 해제 용량이 허용 상한(512MB)을 초과했습니다.");
-                            }
-                            fos.write(buf, 0, len);
-                        }
-                    }
-                }
-                zis.closeEntry();
-            }
-        }
+        RonaArchiveEncoding.unzipSafely(zipFile, destDir);
     }
-
     private void deleteDirRecursive(File dir) {
         if (dir == null || !dir.exists()) return;
         deleteDirContents(dir);
@@ -13434,10 +11049,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (modulesRoot == null) {
                     throw new IOException("rona_vault/modules 저장소를 초기화할 수 없습니다.");
                 }
-                WebUiBrowserActivity.ensureNoMediaSilent(modulesRoot);
+                RonaVaultContract.ensureNoMediaSilent(modulesRoot);
 
                 File moduleDir = new File(modulesRoot, moduleId);
-                WebUiBrowserActivity.ensureNoMediaSilent(moduleDir);
+                RonaVaultContract.ensureNoMediaSilent(moduleDir);
 
                 File targetVerDir = new File(moduleDir, cleanVer);
                 deleteDirRecursive(targetVerDir);
@@ -13447,7 +11062,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                     copyDirectoryContents(unwrapped, targetVerDir);
                 }
-                WebUiBrowserActivity.ensureNoMediaSilent(targetVerDir);
+                RonaVaultContract.ensureNoMediaSilent(targetVerDir);
 
                 File installedStamp = new File(targetVerDir, ".installed_at");
                 try (FileOutputStream fos = new FileOutputStream(installedStamp)) {
@@ -13513,12 +11128,12 @@ public class KoraOnDevicePlugin extends Plugin {
                 File modulesRoot = getKoraVaultModulesDir(getContext());
                 JSArray modulesArr = new JSArray();
                 if (modulesRoot != null && modulesRoot.isDirectory()) {
-                    WebUiBrowserActivity.ensureNoMediaSilent(modulesRoot);
+                    RonaVaultContract.ensureNoMediaSilent(modulesRoot);
                     File[] modDirs = modulesRoot.listFiles();
                     if (modDirs != null) {
                         for (File modDir : modDirs) {
                             if (!modDir.isDirectory() || modDir.getName().startsWith(".")) continue;
-                            WebUiBrowserActivity.ensureNoMediaSilent(modDir);
+                            RonaVaultContract.ensureNoMediaSilent(modDir);
                             String moduleId = sanitizeVaultModuleSegment(modDir.getName());
                             if (moduleId.isEmpty()) continue;
                             List<File> verDirs = listSortedModuleVersionDirs(modDir);
@@ -13526,7 +11141,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
                             JSArray versionsArr = new JSArray();
                             for (File verDir : verDirs) {
-                                WebUiBrowserActivity.ensureNoMediaSilent(verDir);
+                                RonaVaultContract.ensureNoMediaSilent(verDir);
                                 File mf = new File(verDir, "manifest.json");
                                 if (!mf.isFile()) mf = new File(verDir, "rona.json");
                                 String mRaw = mf.isFile() ? readSmallUtf8File(mf, 512 * 1024) : "{}";
@@ -13575,7 +11190,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     call.reject("해당 버전이 rona_vault/modules에 존재하지 않습니다: " + moduleId + "@" + version);
                     return;
                 }
-                WebUiBrowserActivity.ensureNoMediaSilent(verDir);
+                RonaVaultContract.ensureNoMediaSilent(verDir);
                 JSObject payload = buildVaultModuleBundlePayload(moduleId, version, verDir);
                 call.resolve(payload);
             } catch (Exception e) {
@@ -13769,8 +11384,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     call.resolve(ret);
                     return;
                 }
-                File queueDir = new File(ctx.getFilesDir(), WebUiBrowserActivity.GALLERY_QUEUE_DIR);
-                WebUiBrowserActivity.ensureNoMediaSilent(queueDir);
+                File queueDir = new File(ctx.getFilesDir(), RonaVaultContract.GALLERY_QUEUE_DIR);
+                RonaVaultContract.ensureNoMediaSilent(queueDir);
                 File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
                 File legacyVaultGalleryDir = getLegacyKoraVaultGalleryDir(ctx);
                 if (queueDir.exists() && queueDir.isDirectory()) {
@@ -13813,7 +11428,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                         ? imgFile.getAbsolutePath()
                                         : meta.optString("publicFilePath", "");
                                     long metaSize = meta.optLong("fileSize", fileSize);
-                                    if (WebUiBrowserActivity.isNativeGalleryTombstoned(
+                                    if (RonaGallerySyncStore.isNativeGalleryTombstoned(
                                             ctx, idVal, metaHash, origOrPublicName, metaSize, resolvedNativePath, "")) {
                                         try { imgFile.delete(); } catch (Throwable ignored) {}
                                         continue;
@@ -13879,7 +11494,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                             continue;
                                         }
                                         String computedHash = !metaHash.isEmpty() ? metaHash : sha256HexBytes(rawBytes);
-                                        if (!computedHash.isEmpty() && WebUiBrowserActivity.isNativeGalleryTombstoned(
+                                        if (!computedHash.isEmpty() && RonaGallerySyncStore.isNativeGalleryTombstoned(
                                                 ctx, idVal, computedHash, origOrPublicName, metaSize, resolvedNativePath, "")) {
                                             try { imgFile.delete(); } catch (Throwable ignored) {}
                                             continue;
@@ -13931,7 +11546,7 @@ public class KoraOnDevicePlugin extends Plugin {
             try {
                 Context ctx = getContext();
                 if (ctx != null && keys != null) {
-                    File queueDir = new File(ctx.getFilesDir(), WebUiBrowserActivity.GALLERY_QUEUE_DIR);
+                    File queueDir = new File(ctx.getFilesDir(), RonaVaultContract.GALLERY_QUEUE_DIR);
                     if (queueDir.exists() && queueDir.isDirectory()) {
                         String canonicalQueueRoot = queueDir.getCanonicalPath() + File.separator;
                         for (int i = 0; i < keys.length(); i++) {
@@ -14561,9 +12176,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     call.resolve(emptyRet);
                     return;
                 }
-                Set<String> tombstoneIds = WebUiBrowserActivity.loadGallerySyncSet(ctx, WebUiBrowserActivity.KEY_TOMBSTONE_IDS);
-                Set<String> tombstoneHashes = WebUiBrowserActivity.loadGallerySyncSet(ctx, WebUiBrowserActivity.KEY_TOMBSTONE_HASHES);
-                Set<String> tombstoneFileKeys = WebUiBrowserActivity.loadGallerySyncSet(ctx, WebUiBrowserActivity.KEY_TOMBSTONE_FILE_KEYS);
+                Set<String> tombstoneIds = RonaGallerySyncStore.loadGallerySyncSet(ctx, RonaVaultContract.KEY_TOMBSTONE_IDS);
+                Set<String> tombstoneHashes = RonaGallerySyncStore.loadGallerySyncSet(ctx, RonaVaultContract.KEY_TOMBSTONE_HASHES);
+                Set<String> tombstoneFileKeys = RonaGallerySyncStore.loadGallerySyncSet(ctx, RonaVaultContract.KEY_TOMBSTONE_FILE_KEYS);
 
                 Map<String, ExternalGalleryCandidate> dedup = new LinkedHashMap<>();
                 Set<String> seenCandidatePaths = new HashSet<>();
@@ -14593,7 +12208,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     vaultGalleryDir,
                     legacyVaultGalleryDir,
                     new File(filesDir, "kora_gallery_videos"),
-                    new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR)
+                    new File(filesDir, RonaVaultContract.GALLERY_QUEUE_DIR)
                 );
                 if (existingItemsArr != null && existingItemsArr.length() > 0) {
                     for (int i = 0; i < existingItemsArr.length(); i++) {
@@ -14897,7 +12512,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
                 File legacyVaultGalleryDir = getLegacyKoraVaultGalleryDir(ctx);
                 File vidCacheDir = new File(filesDir, "kora_gallery_videos");
-                File queueDir = new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR);
+                File queueDir = new File(filesDir, RonaVaultContract.GALLERY_QUEUE_DIR);
 
                 // Strictly delete ONLY from RONA's private vaults / internal gallery dirs.
                 // Never delete user-downloaded copies in public Pictures/RonaAI or Movies/RonaAI, nor MediaStore rows.
@@ -14994,7 +12609,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 // Persist native tombstones so deleted items never resurrect in KORA Unified Gallery
-                WebUiBrowserActivity.recordNativeGalleryTombstones(ctx, targetIds, targetHashes, targetFileKeys);
+                RonaGallerySyncStore.recordNativeGalleryTombstones(ctx, targetIds, targetHashes, targetFileKeys);
 
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
@@ -15016,7 +12631,7 @@ public class KoraOnDevicePlugin extends Plugin {
             File filesDir = ctx.getFilesDir();
             if (filesDir != null) {
                 allowedRoots.add(new File(filesDir, "kora_gallery_videos"));
-                allowedRoots.add(new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR));
+                allowedRoots.add(new File(filesDir, RonaVaultContract.GALLERY_QUEUE_DIR));
             }
             File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
             if (vaultGalleryDir != null) {
@@ -15307,69 +12922,69 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private File getKoraVaultRoot(Context ctx) {
-        return WebUiBrowserActivity.getKoraVaultRoot(ctx != null ? ctx : getContext());
+        return RonaVaultContract.getKoraVaultRoot(ctx != null ? ctx : getContext());
     }
 
     private File getKoraVaultGalleryDir(Context ctx) {
-        return WebUiBrowserActivity.getKoraVaultSubDir(
+        return RonaVaultContract.getKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
-            WebUiBrowserActivity.KORA_VAULT_GALLERY_SUBDIR
+            RonaVaultContract.KORA_VAULT_GALLERY_SUBDIR
         );
     }
 
     private File getKoraVaultGamesDir(Context ctx) {
-        return WebUiBrowserActivity.getKoraVaultSubDir(
+        return RonaVaultContract.getKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
-            WebUiBrowserActivity.KORA_VAULT_GAMES_SUBDIR
+            RonaVaultContract.KORA_VAULT_GAMES_SUBDIR
         );
     }
 
     private File getKoraVaultSdModelsDir(Context ctx) {
-        return WebUiBrowserActivity.getKoraVaultSubDir(
+        return RonaVaultContract.getKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
-            WebUiBrowserActivity.KORA_VAULT_SD_MODELS_SUBDIR
+            RonaVaultContract.KORA_VAULT_SD_MODELS_SUBDIR
         );
     }
 
     private File getKoraVaultLlmModelsDir(Context ctx) {
-        return WebUiBrowserActivity.getKoraVaultSubDir(
+        return RonaVaultContract.getKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
-            WebUiBrowserActivity.KORA_VAULT_LLM_MODELS_SUBDIR
+            RonaVaultContract.KORA_VAULT_LLM_MODELS_SUBDIR
         );
     }
 
     private File getKoraVaultModulesDir(Context ctx) {
-        return WebUiBrowserActivity.getKoraVaultSubDir(
+        return RonaVaultContract.getKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
-            WebUiBrowserActivity.KORA_VAULT_MODULES_SUBDIR
+            RonaVaultContract.KORA_VAULT_MODULES_SUBDIR
         );
     }
 
     private File getLegacyKoraVaultGalleryDir(Context ctx) {
-        return WebUiBrowserActivity.getLegacyKoraVaultSubDir(
+        return RonaVaultContract.getLegacyKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
-            WebUiBrowserActivity.KORA_VAULT_GALLERY_SUBDIR
+            RonaVaultContract.KORA_VAULT_GALLERY_SUBDIR
         );
     }
 
     private File getLegacyKoraVaultGamesDir(Context ctx) {
-        return WebUiBrowserActivity.getLegacyKoraVaultSubDir(
+        return RonaVaultContract.getLegacyKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
-            WebUiBrowserActivity.KORA_VAULT_GAMES_SUBDIR
+            RonaVaultContract.KORA_VAULT_GAMES_SUBDIR
         );
     }
 
     private File getLegacyKoraVaultSdModelsDir(Context ctx) {
-        return WebUiBrowserActivity.getLegacyKoraVaultSubDir(
+        return RonaVaultContract.getLegacyKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
-            WebUiBrowserActivity.KORA_VAULT_SD_MODELS_SUBDIR
+            RonaVaultContract.KORA_VAULT_SD_MODELS_SUBDIR
         );
     }
 
     private File getLegacyKoraVaultLlmModelsDir(Context ctx) {
-        return WebUiBrowserActivity.getLegacyKoraVaultSubDir(
+        return RonaVaultContract.getLegacyKoraVaultSubDir(
             ctx != null ? ctx : getContext(),
-            WebUiBrowserActivity.KORA_VAULT_LLM_MODELS_SUBDIR
+            RonaVaultContract.KORA_VAULT_LLM_MODELS_SUBDIR
         );
     }
 
@@ -15567,7 +13182,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                     File filesDir = ctx.getFilesDir();
                     if (filesDir != null) {
-                        for (String internalSub : new String[] { "results", WebUiBrowserActivity.GALLERY_QUEUE_DIR, "kora_gallery_videos" }) {
+                        for (String internalSub : new String[] { "results", RonaVaultContract.GALLERY_QUEUE_DIR, "kora_gallery_videos" }) {
                             File sub = new File(filesDir, internalSub);
                             if (sub.isDirectory()) {
                                 ensureNoMediaFile(sub, false);
@@ -15862,91 +13477,8 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void extractZipFile(File zipFile, File destDir) throws IOException {
-        if (zipFile != null && zipFile.length() > MAX_RPG_GAME_ARCHIVE_BYTES) {
-            double sizeGb = zipFile.length() / (1024.0 * 1024.0 * 1024.0);
-            throw new IOException(String.format(Locale.US, "게임 압축 파일 용량(%.2f GB)이 최대 허용 용량(5 GB)을 초과합니다.", sizeGb));
-        }
-        Charset[] defaultCharsets = buildZipCandidateCharsets("auto");
-        boolean preferChannel64 = zipFile != null && zipFile.length() >= 1800L * 1024L * 1024L;
-        if (preferChannel64) {
-            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(zipFile, "r")) {
-                extractZipUsingChannel64(raf.getChannel(), destDir, defaultCharsets);
-                return;
-            } catch (IOException channelErr) {
-                if (isFatalArchiveExtractionError(channelErr)) throw channelErr;
-            }
-        }
-        try {
-            extractZipUsingZipFile(zipFile, destDir, defaultCharsets);
-            return;
-        } catch (Throwable zipFileErr) {
-            if (zipFileErr instanceof IOException && isFatalArchiveExtractionError((IOException) zipFileErr)) {
-                throw (IOException) zipFileErr;
-            }
-            if (!preferChannel64) {
-                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(zipFile, "r")) {
-                    extractZipUsingChannel64(raf.getChannel(), destDir, defaultCharsets);
-                    return;
-                } catch (IOException channelErr) {
-                    if (isFatalArchiveExtractionError(channelErr)) throw channelErr;
-                }
-            }
-        }
-        deleteDirContents(destDir);
-        destDir.mkdirs();
-        File canonicalDest = destDir.getCanonicalFile();
-        String destPrefix = canonicalDest.getPath() + File.separator;
-        byte[] buf = new byte[65536];
-        final int MAX_GAME_ZIP_ENTRIES = 100_000;
-        int extractedEntries = 0;
-        final long maxExtractedBytes = MAX_RPG_GAME_EXTRACTED_BYTES;
-        long totalExtractedBytes = 0L;
-        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile), 65536))) {
-            ZipEntry entry;
-            while ((entry = zis.getNextEntry()) != null) {
-                if (++extractedEntries > MAX_GAME_ZIP_ENTRIES) {
-                    throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
-                }
-                String rawName = entry.getName();
-                if (rawName == null || rawName.isEmpty()) continue;
-                String normName = rawName.replace('\\', '/');
-                while (normName.startsWith("/")) normName = normName.substring(1);
-                if (normName.isEmpty() || normName.contains("../")) {
-                    zis.closeEntry();
-                    continue;
-                }
-                File outFile = new File(canonicalDest, normName).getCanonicalFile();
-                if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
-                    throw new IOException("잘못된 압축 경로가 감지되었습니다: " + normName);
-                }
-                if (entry.isDirectory() || normName.endsWith("/")) {
-                    outFile.mkdirs();
-                } else {
-                    File parent = outFile.getParentFile();
-                    if (parent != null && !parent.exists()) parent.mkdirs();
-                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                        int len;
-                        while ((len = zis.read(buf)) > 0) {
-                            totalExtractedBytes += len;
-                            if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
-                                throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
-                            }
-                            fos.write(buf, 0, len);
-                        }
-                    }
-                }
-                zis.closeEntry();
-            }
-        }
+        RonaArchiveEncoding.extractZipFile(zipFile, destDir);
     }
-
-    private static int readUint32Le(byte[] b, int off) {
-        return (b[off] & 0xFF)
-            | ((b[off + 1] & 0xFF) << 8)
-            | ((b[off + 2] & 0xFF) << 16)
-            | ((b[off + 3] & 0xFF) << 24);
-    }
-
     private void copyDirectoryRecursive(File src, File dst) throws IOException {
         if (src == null || !src.isDirectory()) return;
         dst.mkdirs();
@@ -16758,1064 +14290,32 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String pendingMojibakeCharset = "MS932";
     private volatile boolean pendingMojibakeDryRun = true;
 
-    private static Charset[] buildZipCandidateCharsets(String preferredCharset) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            List<Charset> list = new ArrayList<>();
-            if (preferredCharset != null && !preferredCharset.isEmpty() && !"auto".equalsIgnoreCase(preferredCharset)) {
-                try { list.add(Charset.forName(preferredCharset)); } catch (Exception ignored) {}
-            }
-            if (!list.contains(StandardCharsets.UTF_8)) list.add(StandardCharsets.UTF_8);
-            for (String csName : new String[] { "x-windows-949", "MS932", "GBK", "Big5", "EUC-KR", "ISO-8859-1" }) {
-                try {
-                    Charset c = Charset.forName(csName);
-                    if (!list.contains(c)) list.add(c);
-                } catch (Exception ignored) {}
-            }
-            return list.toArray(new Charset[0]);
-        }
-        return new Charset[] { StandardCharsets.UTF_8 };
+    private static final long MAX_RPG_GAME_ARCHIVE_BYTES = RonaArchiveEncoding.MAX_RPG_GAME_ARCHIVE_BYTES;
+    private static final long MAX_RPG_GAME_EXTRACTED_BYTES = RonaArchiveEncoding.MAX_RPG_GAME_EXTRACTED_BYTES;
+    private static final long MAX_MEDIA_VAULT_ARCHIVE_BYTES = RonaArchiveEncoding.MAX_MEDIA_VAULT_ARCHIVE_BYTES;
+    private static int readUint32Le(byte[] b, int off) {
+        return RonaArchiveEncoding.readUint32Le(b, off);
     }
-
-    private static final long MAX_RPG_GAME_ARCHIVE_BYTES = 5L * 1024L * 1024L * 1024L; // 5 GB (games only)
-    private static final long MAX_RPG_GAME_EXTRACTED_BYTES = 16L * 1024L * 1024L * 1024L; // 16 GB (games only)
-
-    private static int readUint16Le(byte[] b, int off) {
-        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
-    }
-
-    private static long readUint32LeLong(byte[] b, int off) {
-        return readUint32Le(b, off) & 0xFFFFFFFFL;
-    }
-
-    private static long readInt64Le(byte[] b, int off) {
-        long lo = readUint32Le(b, off) & 0xFFFFFFFFL;
-        long hi = readUint32Le(b, off + 4) & 0xFFFFFFFFL;
-        return (hi << 32) | lo;
-    }
-
-    private static int readChannelAt(java.nio.channels.FileChannel ch, long pos, byte[] dst, int off, int len) throws IOException {
-        ByteBuffer bb = ByteBuffer.wrap(dst, off, len);
-        int total = 0;
-        while (total < len) {
-            int n = ch.read(bb, pos + total);
-            if (n <= 0) break;
-            total += n;
-        }
-        return total;
-    }
-
-    private static String parseUnicodePathExtra(byte[] buf, int extraStart, int extraLen, byte[] rawName) {
-        if (buf == null || rawName == null || extraLen < 9) return null;
-        int ex = extraStart;
-        int exEnd = Math.min(buf.length, extraStart + extraLen);
-        while (ex + 4 <= exEnd) {
-            int headerId = readUint16Le(buf, ex);
-            int dataLen = readUint16Le(buf, ex + 2);
-            int dataPos = ex + 4;
-            if (dataPos + dataLen > exEnd) break;
-            if (headerId == 0x7075 && dataLen > 5 && (buf[dataPos] & 0xFF) == 1) {
-                long expectedCrc = readUint32LeLong(buf, dataPos + 1);
-                CRC32 crc = new CRC32();
-                crc.update(rawName);
-                if (crc.getValue() == expectedCrc) {
-                    return new String(buf, dataPos + 5, dataLen - 5, StandardCharsets.UTF_8);
-                }
-            }
-            ex = dataPos + dataLen;
-        }
-        return null;
-    }
-
-    private static boolean canDecodeStrictly(byte[] bytes, Charset cs) {
-        try {
-            CharsetDecoder dec = cs.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT);
-            dec.decode(ByteBuffer.wrap(bytes));
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static String decodeZipEntryName(
-        byte[] rawName,
-        boolean utf8Flag,
-        String unicodePath,
-        Charset chosenCharset,
-        Charset[] candidateCharsets
-    ) {
-        if (unicodePath != null && !unicodePath.isEmpty()) return unicodePath;
-        if (rawName == null || rawName.length == 0) return "";
-        if (utf8Flag && canDecodeStrictly(rawName, StandardCharsets.UTF_8)) {
-            return new String(rawName, StandardCharsets.UTF_8);
-        }
-        if (chosenCharset != null && canDecodeStrictly(rawName, chosenCharset)) {
-            return new String(rawName, chosenCharset);
-        }
-        if (candidateCharsets != null) {
-            for (Charset cs : candidateCharsets) {
-                if (cs != null && canDecodeStrictly(rawName, cs)) {
-                    return new String(rawName, cs);
-                }
-            }
-        }
-        return new String(rawName, chosenCharset != null ? chosenCharset : StandardCharsets.ISO_8859_1);
-    }
-
-    private static String sanitizeZipEntryPath(String rawName) {
-        if (rawName == null || rawName.isEmpty()) return "";
-        StringBuilder cleaned = new StringBuilder(rawName.length());
-        for (int i = 0; i < rawName.length(); i++) {
-            char ch = rawName.charAt(i);
-            if (ch == '\0' || ch < 0x20) continue;
-            cleaned.append(ch == '\\' ? '/' : ch);
-        }
-        String norm = cleaned.toString();
-        boolean trailingSlash = norm.endsWith("/");
-        String[] parts = norm.split("/");
-        List<String> safeParts = new ArrayList<>();
-        for (String p : parts) {
-            if (p.isEmpty() || ".".equals(p)) continue;
-            if ("..".equals(p)) return "";
-            safeParts.add(p);
-        }
-        if (safeParts.isEmpty()) return "";
-        StringBuilder out = new StringBuilder();
-        for (int i = 0; i < safeParts.size(); i++) {
-            if (i > 0) out.append('/');
-            out.append(safeParts.get(i));
-        }
-        if (trailingSlash) out.append('/');
-        return out.toString();
-    }
-
-    private static final class Zip64CdEntry {
-        final byte[] rawName;
-        final String unicodePath;
-        final boolean utf8Flag;
-        final int method;
-        final long compSize;
-        final long uncompSize;
-        final long localHeaderOffset;
-
-        Zip64CdEntry(byte[] rawName, String unicodePath, boolean utf8Flag, int method, long compSize, long uncompSize, long localHeaderOffset) {
-            this.rawName = rawName;
-            this.unicodePath = unicodePath;
-            this.utf8Flag = utf8Flag;
-            this.method = method;
-            this.compSize = compSize;
-            this.uncompSize = uncompSize;
-            this.localHeaderOffset = localHeaderOffset;
-        }
-    }
-
-    private static boolean isFatalArchiveExtractionError(IOException err) {
-        if (err == null) return false;
-        String msg = err.getMessage();
-        if (msg == null) return false;
-        String lower = msg.toLowerCase(Locale.ROOT);
-        return lower.contains("enospc")
-            || lower.contains("no space")
-            || msg.contains("저장 공간이 부족")
-            || msg.contains("최대 허용 용량")
-            || msg.contains("허용 상한")
-            || msg.contains("잘못된 압축 경로")
-            || msg.contains("7z 압축")
-            || msg.contains("RAR 압축")
-            || msg.contains("암호화된 ZIP")
-            || msg.contains("지원하지 않는 ZIP 압축 방식");
-    }
-
-    private static void checkMagicBytesForUnsupportedArchive(byte[] head, int len) throws IOException {
-        if (head == null || len < 4) return;
-        if (len >= 6
-                && (head[0] & 0xFF) == 0x37 && (head[1] & 0xFF) == 0x7A
-                && (head[2] & 0xFF) == 0xBC && (head[3] & 0xFF) == 0xAF
-                && (head[4] & 0xFF) == 0x27 && (head[5] & 0xFF) == 0x1C) {
-            throw new IOException("7z 압축 파일은 직접 해제를 지원하지 않습니다. 압축을 풀어 [폴더 추가]로 등록하거나 .zip으로 다시 압축해 주세요.");
-        }
-        if ((head[0] & 0xFF) == 0x52 && (head[1] & 0xFF) == 0x61
-                && (head[2] & 0xFF) == 0x72 && (head[3] & 0xFF) == 0x21) {
-            throw new IOException("RAR 압축 파일은 직접 해제를 지원하지 않습니다. 압축을 풀어 [폴더 추가]로 등록하거나 .zip으로 다시 압축해 주세요.");
-        }
-    }
-
-    private static void checkDiskSpaceForExtraction(File destDir, long requiredBytes) throws IOException {
-        if (destDir == null || requiredBytes <= 0L) return;
-        try {
-            File probe = destDir;
-            while (probe != null && !probe.exists()) {
-                probe = probe.getParentFile();
-            }
-            if (probe == null) return;
-            StatFs stat = new StatFs(probe.getAbsolutePath());
-            long availBytes = stat.getAvailableBytes();
-            long marginBytes = 128L * 1024L * 1024L;
-            long requiredWithMargin = requiredBytes > (Long.MAX_VALUE - marginBytes)
-                ? Long.MAX_VALUE
-                : (requiredBytes + marginBytes);
-            if (availBytes > 0L && availBytes < requiredWithMargin) {
-                double availGb = availBytes / (1024.0 * 1024.0 * 1024.0);
-                double needGb = requiredWithMargin / (1024.0 * 1024.0 * 1024.0);
-                throw new IOException(String.format(
-                    Locale.US,
-                    "기기 저장 공간이 부족합니다 (여유 %.2f GB / 압축 해제 필요 약 %.2f GB). 여유 공간을 확보하거나 압축을 풀어 [폴더 추가]로 바로 실행해 주세요.",
-                    availGb,
-                    needGb
-                ));
-            }
-        } catch (IOException io) {
-            throw io;
-        } catch (Throwable ignored) {
-            // Skip pre-check if StatFs is unavailable
-        }
-    }
-
-    /**
-     * Pure 64-bit FileChannel ZIP / ZIP64 random-access extractor (supports up to 5 GB directly from File or SAF FD).
-     */
-    private void extractZipUsingChannel64(java.nio.channels.FileChannel ch, File destDir, Charset[] charsets) throws IOException {
-        extractZipUsingChannel64(ch, destDir, charsets, MAX_RPG_GAME_ARCHIVE_BYTES, MAX_RPG_GAME_EXTRACTED_BYTES, "게임");
-    }
-
-    /** maxArchiveBytes / maxExtractedBytes <= 0 means unlimited (media vault). */
-    private void extractZipUsingChannel64(
-        java.nio.channels.FileChannel ch,
-        File destDir,
-        Charset[] charsets,
-        long maxArchiveBytes,
-        long maxExtractedBytes,
-        String archiveLabel
-    ) throws IOException {
-        long fileSize = ch.size();
-        if (fileSize < 22L) {
-            throw new IOException("유효한 ZIP 파일이 아닙니다 (크기 부족).");
-        }
-        if (maxArchiveBytes > 0L && fileSize > maxArchiveBytes) {
-            double sizeGb = fileSize / (1024.0 * 1024.0 * 1024.0);
-            double limitGb = maxArchiveBytes / (1024.0 * 1024.0 * 1024.0);
-            String label = (archiveLabel != null && !archiveLabel.isEmpty()) ? archiveLabel : "압축";
-            throw new IOException(String.format(Locale.US, "%s 압축 파일 용량(%.2f GB)이 최대 허용 용량(%.0f GB)을 초과합니다. 압축을 풀어 [폴더 추가]로 등록해 주세요.", label, sizeGb, limitGb));
-        }
-
-        byte[] headSig = new byte[8];
-        int headRead = readChannelAt(ch, 0L, headSig, 0, Math.min(8, (int) Math.min(fileSize, 8L)));
-        checkMagicBytesForUnsupportedArchive(headSig, headRead);
-
-        int tailLen = (int) Math.min(fileSize, 65558L);
-        byte[] tail = new byte[tailLen];
-        if (readChannelAt(ch, fileSize - tailLen, tail, 0, tailLen) < 22) {
-            throw new IOException("ZIP 끝부분(EOCD)을 읽을 수 없습니다.");
-        }
-
-        int eocdRel = -1;
-        int fallbackEocdRel = -1;
-        for (int i = tailLen - 22; i >= 0; i--) {
-            if (readUint32LeLong(tail, i) == 0x06054b50L) {
-                int commentLen = readUint16Le(tail, i + 20);
-                if (i + 22 + commentLen == tailLen) {
-                    eocdRel = i;
-                    break;
-                }
-                if (fallbackEocdRel < 0) {
-                    long candSize = readUint32LeLong(tail, i + 12);
-                    long candOffset = readUint32LeLong(tail, i + 16);
-                    if (candSize == 0xFFFFFFFFL || candOffset == 0xFFFFFFFFL
-                            || (candSize > 0L && candOffset + candSize <= fileSize)) {
-                        fallbackEocdRel = i;
-                    }
-                }
-            }
-        }
-        if (eocdRel < 0) eocdRel = fallbackEocdRel;
-        if (eocdRel < 0) {
-            throw new IOException("ZIP 중앙 디렉터리(EOCD)를 찾을 수 없습니다.");
-        }
-
-        long eocdAbsOffset = (fileSize - tailLen) + eocdRel;
-        long cdSize = readUint32LeLong(tail, eocdRel + 12);
-        long cdOffset = readUint32LeLong(tail, eocdRel + 16);
-        long zip64EocdAbsOffset = -1L;
-
-        int locatorRel = eocdRel - 20;
-        if (locatorRel < 0 || readUint32LeLong(tail, locatorRel) != 0x07064b50L) {
-            locatorRel = -1;
-            for (int i = Math.min(eocdRel - 20, tailLen - 20); i >= 0; i--) {
-                if (readUint32LeLong(tail, i) == 0x07064b50L) {
-                    locatorRel = i;
-                    break;
-                }
-            }
-        }
-        if (locatorRel >= 0) {
-            long zip64EocdOffset = readInt64Le(tail, locatorRel + 8);
-            if (zip64EocdOffset >= 0L && zip64EocdOffset + 56L <= fileSize) {
-                byte[] z64 = new byte[56];
-                if (readChannelAt(ch, zip64EocdOffset, z64, 0, 56) == 56 && readUint32LeLong(z64, 0) == 0x06064b50L) {
-                    zip64EocdAbsOffset = zip64EocdOffset;
-                    cdSize = readInt64Le(z64, 40);
-                    cdOffset = readInt64Le(z64, 48);
-                }
-            }
-        }
-
-        // Detect prepended SFX / prefix offset if Central Directory signature is shifted
-        long baseOffset = 0L;
-        if (cdSize > 0L && cdSize <= fileSize) {
-            long expectedCdOffset = (zip64EocdAbsOffset >= 0L ? zip64EocdAbsOffset : eocdAbsOffset) - cdSize;
-            long delta = expectedCdOffset - cdOffset;
-            if (delta > 0L && expectedCdOffset >= 0L && expectedCdOffset + 4L <= fileSize) {
-                byte[] probe = new byte[4];
-                boolean sigAtRaw = cdOffset >= 0L && cdOffset + 4L <= fileSize
-                    && readChannelAt(ch, cdOffset, probe, 0, 4) == 4
-                    && readUint32LeLong(probe, 0) == 0x02014b50L;
-                if (!sigAtRaw
-                        && readChannelAt(ch, expectedCdOffset, probe, 0, 4) == 4
-                        && readUint32LeLong(probe, 0) == 0x02014b50L) {
-                    baseOffset = delta;
-                    cdOffset = expectedCdOffset;
-                }
-            }
-        }
-
-        if (cdOffset < 0L || cdSize <= 0L || cdOffset + cdSize > fileSize || cdSize > 256L * 1024L * 1024L) {
-            throw new IOException("ZIP64 중앙 디렉터리 크기가 유효하지 않습니다.");
-        }
-
-        byte[] cdBuf = new byte[(int) cdSize];
-        if (readChannelAt(ch, cdOffset, cdBuf, 0, cdBuf.length) < cdBuf.length) {
-            throw new IOException("ZIP 중앙 디렉터리를 끝까지 읽지 못했습니다.");
-        }
-
-        List<Zip64CdEntry> parsedEntries = new ArrayList<>();
-        long totalUncompBytes = 0L;
-        int pos = 0;
-        // Do NOT cap at 16-bit EOCD totalEntries (which wraps at 65,535 in large multi-GB games!)
-        while (pos + 46 <= cdBuf.length) {
-            if (readUint32LeLong(cdBuf, pos) != 0x02014b50L) break;
-            if (parsedEntries.size() >= 100_000) {
-                throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
-            }
-            int flags = readUint16Le(cdBuf, pos + 8);
-            int method = readUint16Le(cdBuf, pos + 10);
-            long compSize = readUint32LeLong(cdBuf, pos + 20);
-            long uncompSize = readUint32LeLong(cdBuf, pos + 24);
-            int nameLen = readUint16Le(cdBuf, pos + 28);
-            int extraLen = readUint16Le(cdBuf, pos + 30);
-            int commentLen = readUint16Le(cdBuf, pos + 32);
-            long localHeaderOffset = readUint32LeLong(cdBuf, pos + 42);
-
-            int nameStart = pos + 46;
-            int extraStart = nameStart + nameLen;
-            int nextPos = extraStart + extraLen + commentLen;
-            if (nextPos > cdBuf.length) break;
-
-            if (compSize == 0xFFFFFFFFL || uncompSize == 0xFFFFFFFFL || localHeaderOffset == 0xFFFFFFFFL) {
-                int ex = extraStart;
-                int exEnd = extraStart + extraLen;
-                while (ex + 4 <= exEnd) {
-                    int headerId = readUint16Le(cdBuf, ex);
-                    int dataLen = readUint16Le(cdBuf, ex + 2);
-                    int dataPos = ex + 4;
-                    if (dataPos + dataLen > exEnd) break;
-                    if (headerId == 0x0001) {
-                        int needed = (uncompSize == 0xFFFFFFFFL ? 8 : 0)
-                            + (compSize == 0xFFFFFFFFL ? 8 : 0)
-                            + (localHeaderOffset == 0xFFFFFFFFL ? 8 : 0);
-                        if (dataLen >= 24 && needed < 24) {
-                            // Some Windows/Korean packers always write all 3 64-bit fields unconditionally
-                            uncompSize = readInt64Le(cdBuf, dataPos);
-                            compSize = readInt64Le(cdBuf, dataPos + 8);
-                            localHeaderOffset = readInt64Le(cdBuf, dataPos + 16);
-                        } else {
-                            int cursor = dataPos;
-                            if (uncompSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
-                                uncompSize = readInt64Le(cdBuf, cursor);
-                                cursor += 8;
-                            }
-                            if (compSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
-                                compSize = readInt64Le(cdBuf, cursor);
-                                cursor += 8;
-                            }
-                            if (localHeaderOffset == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
-                                localHeaderOffset = readInt64Le(cdBuf, cursor);
-                            }
-                        }
-                        break;
-                    }
-                    ex = dataPos + dataLen;
-                }
-            }
-
-            if (uncompSize > 0L) {
-                totalUncompBytes += uncompSize;
-            }
-            byte[] rawName = Arrays.copyOfRange(cdBuf, nameStart, extraStart);
-            String unicodePath = parseUnicodePathExtra(cdBuf, extraStart, extraLen, rawName);
-            parsedEntries.add(new Zip64CdEntry(rawName, unicodePath, (flags & 0x0800) != 0, method, compSize, uncompSize, localHeaderOffset + baseOffset));
-            pos = nextPos;
-        }
-
-        if (parsedEntries.isEmpty()) {
-            throw new IOException("ZIP 안에 추출할 항목이 없습니다.");
-        }
-
-        checkDiskSpaceForExtraction(destDir, totalUncompBytes);
-
-        // Choose first charset that strictly decodes all legacy (non-UTF8, non-0x7075) entry names
-        Charset chosenCharset = null;
-        for (Charset cs : charsets) {
-            if (cs == null) continue;
-            boolean ok = true;
-            for (Zip64CdEntry e : parsedEntries) {
-                if (e.utf8Flag || e.unicodePath != null) continue;
-                if (!canDecodeStrictly(e.rawName, cs)) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok) {
-                chosenCharset = cs;
-                break;
-            }
-        }
-        if (chosenCharset == null) {
-            chosenCharset = charsets.length > 0 ? charsets[0] : StandardCharsets.UTF_8;
-        }
-
-        deleteDirContents(destDir);
-        destDir.mkdirs();
-        ensureNoMediaFile(destDir, false);
-        File canonicalDest = destDir.getCanonicalFile();
-        String destPrefix = canonicalDest.getPath() + File.separator;
-        byte[] lfhBuf = new byte[30];
-        byte[] inBuf = new byte[131072];
-        byte[] outBuf = new byte[131072];
-        final byte[] dummyZero = new byte[] { 0 };
-
-        final int MAX_GAME_ZIP_ENTRIES = 100_000;
-        int extractedEntries = 0;
-        long totalExtractedBytes = 0L;
-
-        for (Zip64CdEntry e : parsedEntries) {
-            if (++extractedEntries > MAX_GAME_ZIP_ENTRIES) {
-                throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
-            }
-            String decodedName = decodeZipEntryName(e.rawName, e.utf8Flag, e.unicodePath, chosenCharset, charsets);
-            String normName = sanitizeZipEntryPath(decodedName);
-            if (normName.isEmpty()) continue;
-
-            File outFile = new File(canonicalDest, normName).getCanonicalFile();
-            if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
-                continue;
-            }
-            if (normName.endsWith("/")) {
-                outFile.mkdirs();
-                continue;
-            }
-            if (outFile.isDirectory()) {
-                continue;
-            }
-            File parent = outFile.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-
-            if (e.localHeaderOffset < 0L || e.localHeaderOffset + 30L > fileSize) continue;
-            if (readChannelAt(ch, e.localHeaderOffset, lfhBuf, 0, 30) < 30 || readUint32LeLong(lfhBuf, 0) != 0x04034b50L) {
-                throw new IOException("ZIP 로컬 헤더가 손상되었습니다: " + normName);
-            }
-            int lfhNameLen = readUint16Le(lfhBuf, 26);
-            int lfhExtraLen = readUint16Le(lfhBuf, 28);
-            long dataStart = e.localHeaderOffset + 30L + lfhNameLen + lfhExtraLen;
-            long availFromStart = fileSize - dataStart;
-            if (availFromStart < 0L || (e.compSize > 0L && e.compSize > availFromStart)) {
-                throw new IOException("ZIP 항목 데이터가 파일 범위를 벗어났습니다: " + normName);
-            }
-
-            if (e.uncompSize == 0L && e.compSize == 0L) {
-                try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                    // empty file
-                }
-            } else if (e.method == 0) {
-                try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                    long readPos = dataStart;
-                    long remaining = e.uncompSize > 0L ? e.uncompSize : e.compSize;
-                    if (remaining > availFromStart) remaining = availFromStart;
-                    while (remaining > 0L) {
-                        int chunk = (int) Math.min(inBuf.length, remaining);
-                        int got = readChannelAt(ch, readPos, inBuf, 0, chunk);
-                        if (got <= 0) break;
-                        totalExtractedBytes += got;
-                        if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
-                            throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
-                        }
-                        fos.write(inBuf, 0, got);
-                        readPos += got;
-                        remaining -= got;
-                    }
-                }
-            } else if (e.method == 8) {
-                java.util.zip.Inflater inflater = new java.util.zip.Inflater(true);
-                boolean dummyFed = false;
-                int zeroSpin = 0;
-                try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                    long readPos = dataStart;
-                    // If CD compSize is 0 despite uncompSize > 0 (corrupt CD), stream until DEFLATE finishes
-                    long remaining = e.compSize > 0L ? e.compSize : availFromStart;
-                    while (!inflater.finished()) {
-                        if (inflater.needsInput()) {
-                            if (remaining > 0L) {
-                                int chunk = (int) Math.min(inBuf.length, remaining);
-                                int got = readChannelAt(ch, readPos, inBuf, 0, chunk);
-                                if (got <= 0) {
-                                    if (!dummyFed) {
-                                        dummyFed = true;
-                                        inflater.setInput(dummyZero, 0, 1);
-                                    } else {
-                                        break;
-                                    }
-                                } else {
-                                    readPos += got;
-                                    remaining -= got;
-                                    inflater.setInput(inBuf, 0, got);
-                                }
-                            } else if (!dummyFed) {
-                                // Java/Android native zlib requires one trailing dummy byte for nowrap=true streams
-                                dummyFed = true;
-                                inflater.setInput(dummyZero, 0, 1);
-                            } else {
-                                break;
-                            }
-                        }
-                        int produced = inflater.inflate(outBuf);
-                        if (produced > 0) {
-                            zeroSpin = 0;
-                            totalExtractedBytes += produced;
-                            if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
-                                throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
-                            }
-                            fos.write(outBuf, 0, produced);
-                        } else if (inflater.needsDictionary()) {
-                            throw new IOException("암호화된 ZIP 항목은 지원하지 않습니다: " + normName);
-                        } else if (remaining <= 0L && dummyFed && inflater.needsInput()) {
-                            break;
-                        } else if (!inflater.needsInput() && ++zeroSpin > 16) {
-                            break;
-                        }
-                    }
-                } catch (java.util.zip.DataFormatException dfe) {
-                    throw new IOException("ZIP 압축 해제 데이터 오류(" + normName + "): " + dfe.getMessage(), dfe);
-                } finally {
-                    inflater.end();
-                }
-            } else {
-                throw new IOException("지원하지 않는 ZIP 압축 방식(method " + e.method + "): " + normName);
-            }
-        }
-    }
-
-    private static int readFullyOrEof(InputStream in, byte[] buf, int len) throws IOException {
-        int total = 0;
-        while (total < len) {
-            int n = in.read(buf, total, len - total);
-            if (n < 0) break;
-            total += n;
-        }
-        return total;
-    }
-
-    private static boolean isZipStreamRecordSig(long sig) {
-        return sig == 0x04034b50L // Local File Header
-            || sig == 0x02014b50L // Central Directory Header
-            || sig == 0x06054b50L // EOCD
-            || sig == 0x06064b50L // ZIP64 EOCD
-            || sig == 0x07064b50L; // ZIP64 EOCD Locator
-    }
-
-    private static void skipDataDescriptor64(PushbackInputStream pbin) throws IOException {
-        byte[] peek = new byte[28];
-        int got = readFullyOrEof(pbin, peek, 28);
-        if (got < 4) return;
-        long sig0 = readUint32LeLong(peek, 0);
-        int[] offsets = (sig0 == 0x08074b50L)
-            ? new int[] { 24, 16, 20, 12 }
-            : new int[] { 12, 20, 16, 24, 0 };
-        for (int off : offsets) {
-            if (off + 4 <= got && isZipStreamRecordSig(readUint32LeLong(peek, off))) {
-                pbin.unread(peek, off, got - off);
-                return;
-            }
-        }
-        // Fallback: scan byte-by-byte within peek window for next PK record signature
-        for (int off = 4; off + 4 <= got; off++) {
-            if (isZipStreamRecordSig(readUint32LeLong(peek, off))) {
-                pbin.unread(peek, off, got - off);
-                return;
-            }
-        }
-    }
-
-    /**
-     * Pure 64-bit streaming ZIP/ZIP64 extractor (fallback when Central Directory is inaccessible or non-seekable).
-     * Immune to Android ZipInputStream's "invalid entry size" bug on ZIP64 Data Descriptors & 32-bit wrapped LFH sizes,
-     * and immune to ZipFile's strict "invalid CEN header (bad entry name)" errors.
-     */
-    private void extractZipStreaming64(InputStream rawIn, File destDir, Charset[] charsets) throws IOException {
-        extractZipStreaming64(rawIn, destDir, charsets, MAX_RPG_GAME_EXTRACTED_BYTES);
-    }
-
-    private void extractZipStreaming64(InputStream rawIn, File destDir, Charset[] charsets, long maxExtractedBytes) throws IOException {
-        deleteDirContents(destDir);
-        destDir.mkdirs();
-        ensureNoMediaFile(destDir, false);
-        File canonicalDest = destDir.getCanonicalFile();
-        String destPrefix = canonicalDest.getPath() + File.separator;
-
-        byte[] inBuf = new byte[131072];
-        byte[] outBuf = new byte[131072];
-        final byte[] dummyZero = new byte[] { 0 };
-        PushbackInputStream pbin = new PushbackInputStream(new BufferedInputStream(rawIn, 131072), inBuf.length + 64);
-
-        byte[] sigBuf = new byte[4];
-        byte[] lfhRest = new byte[26];
-        final int MAX_GAME_ZIP_ENTRIES = 100_000;
-        int scannedEntries = 0;
-        int extractedCount = 0;
-        long totalExtractedBytes = 0L;
-
-        while (true) {
-            int sigRead = readFullyOrEof(pbin, sigBuf, 4);
-            if (sigRead < 4) break;
-            long sig = readUint32LeLong(sigBuf, 0);
-            if (sig == 0x02014b50L || sig == 0x06054b50L || sig == 0x06064b50L || sig == 0x07064b50L) {
-                break; // Reached Central Directory / EOCD cleanly
-            }
-            if (sig == 0x08074b50L) {
-                pbin.unread(sigBuf, 0, 4);
-                skipDataDescriptor64(pbin);
-                continue;
-            }
-            if (sig != 0x04034b50L) {
-                if (extractedCount > 0) break;
-                throw new IOException("유효한 ZIP 로컬 헤더를 찾을 수 없습니다 (sig=0x" + Long.toHexString(sig) + ")");
-            }
-
-            if (readFullyOrEof(pbin, lfhRest, 26) < 26) {
-                throw new IOException("ZIP 로컬 헤더가 중간에 끊어졌습니다.");
-            }
-            int flags = readUint16Le(lfhRest, 2);
-            int method = readUint16Le(lfhRest, 4);
-            long compSize = readUint32LeLong(lfhRest, 14);
-            long uncompSize = readUint32LeLong(lfhRest, 18);
-            int nameLen = readUint16Le(lfhRest, 22);
-            int extraLen = readUint16Le(lfhRest, 24);
-
-            byte[] rawName = new byte[nameLen];
-            if (nameLen > 0 && readFullyOrEof(pbin, rawName, nameLen) < nameLen) {
-                throw new IOException("ZIP 파일명을 끝까지 읽지 못했습니다.");
-            }
-            byte[] extra = new byte[extraLen];
-            if (extraLen > 0 && readFullyOrEof(pbin, extra, extraLen) < extraLen) {
-                throw new IOException("ZIP 확장 필드를 끝까지 읽지 못했습니다.");
-            }
-
-            if (compSize == 0xFFFFFFFFL || uncompSize == 0xFFFFFFFFL) {
-                int ex = 0;
-                while (ex + 4 <= extraLen) {
-                    int headerId = readUint16Le(extra, ex);
-                    int dataLen = readUint16Le(extra, ex + 2);
-                    int dataPos = ex + 4;
-                    if (dataPos + dataLen > extraLen) break;
-                    if (headerId == 0x0001) {
-                        int cursor = dataPos;
-                        if (uncompSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
-                            uncompSize = readInt64Le(extra, cursor);
-                            cursor += 8;
-                        }
-                        if (compSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
-                            compSize = readInt64Le(extra, cursor);
-                        }
-                        break;
-                    }
-                    ex = dataPos + dataLen;
-                }
-            }
-
-            String unicodePath = parseUnicodePathExtra(extra, 0, extraLen, rawName);
-            String decodedName = decodeZipEntryName(rawName, (flags & 0x0800) != 0, unicodePath, null, charsets);
-            String normName = sanitizeZipEntryPath(decodedName);
-            if (++scannedEntries > MAX_GAME_ZIP_ENTRIES) {
-                throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
-            }
-            boolean hasDataDescriptor = (flags & 0x0008) != 0;
-
-            File outFile = null;
-            boolean isDirEntry = normName.isEmpty() || normName.endsWith("/");
-            if (!normName.isEmpty()) {
-                File candidate = new File(canonicalDest, normName).getCanonicalFile();
-                if (candidate.getPath().startsWith(destPrefix) || candidate.equals(canonicalDest)) {
-                    if (isDirEntry) {
-                        candidate.mkdirs();
-                    } else if (!candidate.isDirectory()) {
-                        File parent = candidate.getParentFile();
-                        if (parent != null && !parent.exists()) parent.mkdirs();
-                        outFile = candidate;
-                    }
-                }
-            }
-
-            if (method == 0) {
-                long remaining = uncompSize > 0L ? uncompSize : compSize;
-                if (outFile != null) {
-                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                        while (remaining > 0L) {
-                            int chunk = (int) Math.min(inBuf.length, remaining);
-                            int got = pbin.read(inBuf, 0, chunk);
-                            if (got <= 0) break;
-                            totalExtractedBytes += got;
-                            if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
-                                throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
-                            }
-                            fos.write(inBuf, 0, got);
-                            remaining -= got;
-                        }
-                    }
-                } else {
-                    while (remaining > 0L) {
-                        int chunk = (int) Math.min(inBuf.length, remaining);
-                        int got = pbin.read(inBuf, 0, chunk);
-                        if (got <= 0) break;
-                        remaining -= got;
-                    }
-                }
-                if (hasDataDescriptor) {
-                    skipDataDescriptor64(pbin);
-                }
-                extractedCount++;
-            } else if (method == 8) {
-                java.util.zip.Inflater inflater = new java.util.zip.Inflater(true);
-                boolean dummyFed = false;
-                int lastChunkLen = 0;
-                int zeroSpin = 0;
-                FileOutputStream fos = outFile != null ? new FileOutputStream(outFile) : null;
-                try {
-                    while (!inflater.finished()) {
-                        if (inflater.needsInput()) {
-                            int got = pbin.read(inBuf, 0, inBuf.length);
-                            if (got <= 0) {
-                                if (!dummyFed) {
-                                    dummyFed = true;
-                                    inflater.setInput(dummyZero, 0, 1);
-                                } else {
-                                    break;
-                                }
-                            } else {
-                                lastChunkLen = got;
-                                inflater.setInput(inBuf, 0, got);
-                            }
-                        }
-                        int produced = inflater.inflate(outBuf);
-                        if (produced > 0) {
-                            zeroSpin = 0;
-                            totalExtractedBytes += produced;
-                            if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
-                                throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
-                            }
-                            if (fos != null) fos.write(outBuf, 0, produced);
-                        } else if (inflater.needsDictionary()) {
-                            throw new IOException("암호화된 ZIP 항목은 지원하지 않습니다: " + normName);
-                        } else if (dummyFed && inflater.needsInput()) {
-                            break;
-                        } else if (!inflater.needsInput() && ++zeroSpin > 16) {
-                            break;
-                        }
-                    }
-                    if (!dummyFed) {
-                        int unused = inflater.getRemaining();
-                        if (unused > 0 && unused <= lastChunkLen) {
-                            pbin.unread(inBuf, lastChunkLen - unused, unused);
-                        }
-                    }
-                } catch (java.util.zip.DataFormatException dfe) {
-                    throw new IOException("ZIP 스트림 압축 해제 오류(" + normName + "): " + dfe.getMessage(), dfe);
-                } finally {
-                    inflater.end();
-                    if (fos != null) {
-                        try { fos.close(); } catch (Exception ignored) {}
-                    }
-                }
-                if (hasDataDescriptor) {
-                    skipDataDescriptor64(pbin);
-                }
-                extractedCount++;
-            } else {
-                throw new IOException("지원하지 않는 ZIP 압축 방식(method " + method + "): " + normName);
-            }
-        }
-
-        if (extractedCount == 0) {
-            throw new IOException("ZIP 스트림에서 추출할 항목을 찾지 못했습니다.");
-        }
-    }
-
-    /**
-     * Extracts a ZIP archive via java.util.zip.ZipFile (Central Directory + ZIP64 + up to 5 GB safe).
-     * Tries all candidate charsets on CEN bad entry name / charset errors so Korean CP949 / Shift-JIS / GBK archives work cleanly.
-     */
-    private void extractZipUsingZipFile(File zipFile, File destDir, Charset[] charsets) throws IOException {
-        extractZipUsingZipFile(zipFile, destDir, charsets, MAX_RPG_GAME_EXTRACTED_BYTES);
-    }
-
-    private void extractZipUsingZipFile(File zipFile, File destDir, Charset[] charsets, long maxExtractedBytes) throws IOException {
-        IOException lastIo = null;
-        for (Charset cs : charsets) {
-            ZipFile zf = null;
-            try {
-                zf = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
-                    ? new ZipFile(zipFile, cs)
-                    : new ZipFile(zipFile);
-
-                // Pass 1: Validate filenames under this charset before writing any files to disk
-                if (StandardCharsets.UTF_8.equals(cs)) {
-                    Enumeration<? extends ZipEntry> scan = zf.entries();
-                    while (scan.hasMoreElements()) {
-                        ZipEntry entry = scan.nextElement();
-                        String rawName = entry.getName();
-                        if (rawName != null && rawName.indexOf('\uFFFD') >= 0) {
-                            throw new IllegalArgumentException("ZIP entry name contains U+FFFD under UTF-8");
-                        }
-                    }
-                }
-
-                // Pass 2: Extract entries safely using Central Directory metadata (handles ZIP64 & up to 5 GB)
-                deleteDirContents(destDir);
-                destDir.mkdirs();
-                ensureNoMediaFile(destDir, false);
-                File canonicalDest = destDir.getCanonicalFile();
-                String destPrefix = canonicalDest.getPath() + File.separator;
-                byte[] buf = new byte[131072];
-                final int MAX_GAME_ZIP_ENTRIES = 100_000;
-                        int extractedEntries = 0;
-                long totalExtractedBytes = 0L;
-                Enumeration<? extends ZipEntry> entries = zf.entries();
-                while (entries.hasMoreElements()) {
-                    if (++extractedEntries > MAX_GAME_ZIP_ENTRIES) {
-                        throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
-                    }
-                    ZipEntry entry = entries.nextElement();
-                    String normName = sanitizeZipEntryPath(entry.getName());
-                    if (normName.isEmpty()) continue;
-                    File outFile = new File(canonicalDest, normName).getCanonicalFile();
-                    if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
-                        continue;
-                    }
-                    if (entry.isDirectory() || normName.endsWith("/")) {
-                        outFile.mkdirs();
-                    } else {
-                        if (outFile.isDirectory()) continue;
-                        File parent = outFile.getParentFile();
-                        if (parent != null && !parent.exists()) parent.mkdirs();
-                        try (InputStream eis = zf.getInputStream(entry);
-                             FileOutputStream fos = new FileOutputStream(outFile)) {
-                            int len;
-                            while ((len = eis.read(buf)) > 0) {
-                                totalExtractedBytes += len;
-                                if (maxExtractedBytes > 0L && totalExtractedBytes > maxExtractedBytes) {
-                                    throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
-                                }
-                                fos.write(buf, 0, len);
-                            }
-                        }
-                    }
-                }
-                return;
-            } catch (IllegalArgumentException charsetErr) {
-                lastIo = new IOException("ZIP 파일명 인코딩 변환 실패: " + charsetErr.getMessage());
-            } catch (IOException ioErr) {
-                lastIo = ioErr;
-                boolean isFatalDiskErr = isFatalArchiveExtractionError(ioErr) || (ioErr instanceof java.io.FileNotFoundException);
-                String errMsg = ioErr.getMessage() != null ? ioErr.getMessage().toLowerCase(Locale.ROOT) : "";
-                boolean isNameOrCharsetErr = errMsg.contains("bad entry name") || errMsg.contains("malformed") || errMsg.contains("cen");
-                if (isFatalDiskErr || (!isNameOrCharsetErr && !StandardCharsets.UTF_8.equals(cs))) {
-                    break;
-                }
-            } catch (Throwable runtimeErr) {
-                lastIo = new IOException("ZipFile 처리 오류: " + runtimeErr.getMessage(), runtimeErr);
-                break;
-            } finally {
-                if (zf != null) {
-                    try { zf.close(); } catch (Exception ignored) {}
-                }
-            }
-        }
-        if (lastIo != null) throw lastIo;
-    }
-
-    private static final long MAX_MEDIA_VAULT_ARCHIVE_BYTES = 0L; // 0 = unlimited single media ZIP (real free-space checked instead)
-
-    private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir, String preferredCharset) throws IOException {
-        unzipArchiveStreamWithLimit(ctx, uri, destDir, preferredCharset, MAX_RPG_GAME_ARCHIVE_BYTES, "게임");
-    }
-
-    private void unzipArchiveStreamWithLimit(
-        Context ctx,
-        Uri uri,
-        File destDir,
-        String preferredCharset,
-        long maxArchiveBytes,
-        String archiveLabel
-    ) throws IOException {
-        Charset[] charsets = buildZipCandidateCharsets(preferredCharset);
-        final long maxExtractedBytes = maxArchiveBytes > 0L ? MAX_RPG_GAME_EXTRACTED_BYTES : 0L;
-
-        // 0. Check archive size against ceiling & detect unsupported .7z/.rar early
-        File directFile = null;
-        try {
+    private final RonaArchiveEncoding.UriMetaResolver archiveUriMetaResolver = new RonaArchiveEncoding.UriMetaResolver() {
+        @Override
+        public File resolveDirectFile(Context ctx, Uri uri) {
             String resolved = resolveRealPathFromUri(ctx, uri, queryDisplayName(ctx, uri));
-            if (resolved != null && !resolved.isEmpty()) {
-                File f = new File(resolved);
-                if (f.isFile() && f.canRead() && f.length() > 0L) {
-                    directFile = f;
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        long archiveBytes = directFile != null ? directFile.length() : queryDisplaySize(ctx, uri);
-        if (maxArchiveBytes > 0L && archiveBytes > maxArchiveBytes) {
-            double sizeGb = archiveBytes / (1024.0 * 1024.0 * 1024.0);
-            double limitGb = maxArchiveBytes / (1024.0 * 1024.0 * 1024.0);
-            throw new IOException(String.format(Locale.US, "%s 압축 파일 용량(%.2f GB)이 최대 허용 용량(%.0f GB)을 초과합니다.", archiveLabel, sizeGb, limitGb));
+            return (resolved != null && !resolved.isEmpty()) ? new File(resolved) : null;
         }
-
-        // Quick magic byte check for .7z / .rar before doing any heavy work
-        try (InputStream headIn = directFile != null ? new FileInputStream(directFile) : ctx.getContentResolver().openInputStream(uri)) {
-            if (headIn != null) {
-                byte[] sig = new byte[8];
-                int n = headIn.read(sig);
-                checkMagicBytesForUnsupportedArchive(sig, n);
-            }
-        } catch (IOException io) {
-            if (isFatalArchiveExtractionError(io)) throw io;
+        @Override
+        public long queryDisplaySize(Context ctx, Uri uri) {
+            return KoraOnDevicePlugin.this.queryDisplaySize(ctx, uri);
         }
-
-        IOException channel64Err = null;
-        IOException zipFileErr = null;
-
-        // 1A. Direct local file path: zero temp copy! Always try pure 64-bit FileChannel FIRST
-        // (immune to Android 14+ ZipPathValidator, strict CEN bad entry name crashes, and 2 GB/ZIP64 quirks).
-        if (directFile != null) {
-            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(directFile, "r")) {
-                extractZipUsingChannel64(raf.getChannel(), destDir, charsets, maxArchiveBytes, maxExtractedBytes, archiveLabel);
-                return;
-            } catch (IOException e) {
-                if (isFatalArchiveExtractionError(e)) throw e;
-                channel64Err = e;
-            }
-            try {
-                extractZipUsingZipFile(directFile, destDir, charsets, maxExtractedBytes);
-                return;
-            } catch (IOException e) {
-                if (isFatalArchiveExtractionError(e)) throw e;
-                zipFileErr = e;
-            }
-        } else {
-            // 1B. Zero-copy SAF FileDescriptor path: seek directly via 64-bit FileChannel (avoids copying 2.9~5 GB to cacheDir!)
-            try (ParcelFileDescriptor pfd = ctx.getContentResolver().openFileDescriptor(uri, "r")) {
-                if (pfd != null) {
-                    try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor())) {
-                        extractZipUsingChannel64(fis.getChannel(), destDir, charsets, maxArchiveBytes, maxExtractedBytes, archiveLabel);
-                        return;
-                    }
-                }
-            } catch (IOException fdErr) {
-                if (isFatalArchiveExtractionError(fdErr)) throw fdErr;
-                channel64Err = fdErr;
-            } catch (Throwable ignored) {
-                // Non-seekable FD -> fall through to cache copy / streaming
-            }
-
-            // 1C. Non-seekable virtual URI fallback: check space, copy once to cache, and extract with 64-bit channel / ZipFile
-            File tempZip = null;
-            try {
-                File cacheRoot = ctx.getExternalCacheDir() != null ? ctx.getExternalCacheDir() : ctx.getCacheDir();
-                if (archiveBytes > 0L) {
-                    try {
-                        checkDiskSpaceForExtraction(cacheRoot, archiveBytes);
-                    } catch (IOException spaceErr) {
-                        if (maxArchiveBytes > 0L) throw spaceErr;
-                        // Unlimited (media) import: cache cannot hold a temp copy -> stream directly (zero temp copy).
-                        throw new IOException("임시 복사 공간 부족: 스트리밍 해제로 전환");
-                    }
-                }
-                tempZip = new File(cacheRoot, "kora_zip_import_" + System.currentTimeMillis() + ".zip");
-                try (InputStream rawIn = ctx.getContentResolver().openInputStream(uri)) {
-                    if (rawIn == null) {
-                        throw new IOException("ZIP 파일 스트림을 열 수 없습니다.");
-                    }
-                    try (FileOutputStream fos = new FileOutputStream(tempZip)) {
-                        byte[] copyBuf = new byte[131072];
-                        long copied = 0L;
-                        int n;
-                        while ((n = rawIn.read(copyBuf)) > 0) {
-                            copied += n;
-                            if (maxArchiveBytes > 0L && copied > maxArchiveBytes) {
-                                double limitGb = maxArchiveBytes / (1024.0 * 1024.0 * 1024.0);
-                                throw new IOException(String.format(Locale.US, "%s 압축 파일 용량이 최대 허용 용량(%.0f GB)을 초과합니다.", archiveLabel, limitGb));
-                            }
-                            fos.write(copyBuf, 0, n);
-                        }
-                    }
-                }
-                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(tempZip, "r")) {
-                    extractZipUsingChannel64(raf.getChannel(), destDir, charsets, maxArchiveBytes, maxExtractedBytes, archiveLabel);
-                    return;
-                } catch (IOException e) {
-                    if (isFatalArchiveExtractionError(e)) throw e;
-                    channel64Err = e;
-                }
-                try {
-                    extractZipUsingZipFile(tempZip, destDir, charsets, maxExtractedBytes);
-                    return;
-                } catch (IOException e) {
-                    if (isFatalArchiveExtractionError(e)) throw e;
-                    zipFileErr = e;
-                }
-            } catch (IOException e) {
-                if (isFatalArchiveExtractionError(e)) throw e;
-                if (channel64Err == null) channel64Err = e;
-            } finally {
-                if (tempZip != null && tempZip.exists()) {
-                    try { tempZip.delete(); } catch (Throwable ignored) {}
-                }
-            }
-        }
-
-        // 2. Pure 64-bit streaming fallback (replaces Android ZipInputStream; handles ZIP64 Data Descriptors & broken CEN/LFH sizes)
-        IOException streamErr = null;
-        if (maxArchiveBytes <= 0L && archiveBytes > 0L) {
-            // Unlimited import: fail fast on real free space instead of a fixed cap.
-            checkDiskSpaceForExtraction(destDir, archiveBytes);
-        }
-        try (InputStream rawIn = directFile != null ? new FileInputStream(directFile) : ctx.getContentResolver().openInputStream(uri)) {
-            if (rawIn == null) {
-                throw new IOException("ZIP 파일 스트림을 열 수 없습니다.");
-            }
-            extractZipStreaming64(rawIn, destDir, charsets, maxExtractedBytes);
-            return;
-        } catch (IOException e) {
-            streamErr = e;
-        }
-
-        IOException primaryErr = channel64Err != null ? channel64Err : zipFileErr;
-        if (primaryErr != null && streamErr != null && primaryErr != streamErr) {
-            String primaryMsg = primaryErr.getMessage() != null ? primaryErr.getMessage() : primaryErr.toString();
-            String fallbackMsg = streamErr.getMessage() != null ? streamErr.getMessage() : streamErr.toString();
-            throw new IOException(primaryMsg + " (스트림 폴백: " + fallbackMsg + ")", primaryErr);
-        }
-        if (streamErr != null) throw streamErr;
-        if (primaryErr != null) throw primaryErr;
+    };
+    private static Charset[] buildZipCandidateCharsets(String preferredCharset) {
+        return RonaArchiveEncoding.buildZipCandidateCharsets(preferredCharset);
     }
-
+    private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir, String preferredCharset) throws IOException {
+        RonaArchiveEncoding.unzipRpgMakerStream(ctx, uri, destDir, preferredCharset, archiveUriMetaResolver);
+    }
+    private void unzipArchiveStreamWithLimit(Context ctx, Uri uri, File destDir, String preferredCharset, long maxArchiveBytes, String label) throws IOException {
+        RonaArchiveEncoding.unzipArchiveStreamWithLimit(ctx, uri, destDir, preferredCharset, maxArchiveBytes, label, archiveUriMetaResolver);
+    }
     @PluginMethod
     public void pickRpgMakerFolder(PluginCall call) {
         if (!hasAllFilesAccess()) {
@@ -18329,92 +14829,9 @@ public class KoraOnDevicePlugin extends Plugin {
         });
     }
 
-    private boolean isAsciiOnly(String s) {
-        for (int i = 0; i < s.length(); i++) {
-            if (s.charAt(i) > 0x7F) return false;
-        }
-        return true;
+    private void repairMojibakeRecursive(File dir, Charset targetCharset, boolean dryRun, int[] stats, JSONArray samples) {
+        RonaArchiveEncoding.repairMojibakeRecursive(dir, targetCharset, dryRun, stats, samples);
     }
-
-    private boolean containsCjkOrHangul(String s) {
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if ((c >= 0x3040 && c <= 0x30FF) // Hiragana / Katakana
-                || (c >= 0x4E00 && c <= 0x9FFF) // CJK Unified Ideographs
-                || (c >= 0xAC00 && c <= 0xD7AF)) { // Hangul Syllables
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private String tryRecoverMojibakeName(String name, Charset targetCharset) {
-        if (name == null || name.isEmpty() || isAsciiOnly(name)) return null;
-        // Try recovering Latin-1 (ISO-8859-1) or Windows-1252 or EUC-KR mis-decoded filenames into targetCharset
-        String[] wrongCharsets = new String[] { "ISO-8859-1", "windows-1252", "IBM437", "EUC-KR", "x-windows-949" };
-        for (String wrongCsName : wrongCharsets) {
-            if (wrongCsName.equalsIgnoreCase(targetCharset.name())) continue;
-            try {
-                Charset wrongCs = Charset.forName(wrongCsName);
-                // Check if name can be cleanly encoded back to raw bytes in wrongCs
-                byte[] raw = name.getBytes(wrongCs);
-                String roundTrip = new String(raw, wrongCs);
-                if (!name.equals(roundTrip)) continue;
-                String candidate = new String(raw, targetCharset);
-                if (candidate.equals(name) || candidate.contains("\uFFFD") || candidate.contains("/") || candidate.contains("\\")) {
-                    continue;
-                }
-                if (containsCjkOrHangul(candidate)) {
-                    return candidate;
-                }
-            } catch (Exception ignored) {
-                // try next
-            }
-        }
-        return null;
-    }
-
-    private void repairMojibakeRecursive(
-        File dir,
-        Charset targetCharset,
-        boolean dryRun,
-        int[] stats,
-        JSArray samples
-    ) {
-        if (dir == null || !dir.isDirectory()) return;
-        File[] children = dir.listFiles();
-        if (children == null) return;
-        // Depth-first: fix children before renaming parent directories
-        for (File child : children) {
-            if (child.isDirectory()) {
-                repairMojibakeRecursive(child, targetCharset, dryRun, stats, samples);
-            }
-        }
-        // Re-list after child fixes
-        children = dir.listFiles();
-        if (children == null) return;
-        for (File child : children) {
-            stats[0]++;
-            String origName = child.getName();
-            String fixed = tryRecoverMojibakeName(origName, targetCharset);
-            if (fixed != null && !fixed.equals(origName)) {
-                File targetFile = new File(dir, fixed);
-                if (!targetFile.exists()) {
-                    boolean ok = dryRun || child.renameTo(targetFile);
-                    if (ok) {
-                        stats[1]++;
-                        if (samples.length() < 30) {
-                            JSObject s = new JSObject();
-                            s.put("before", origName);
-                            s.put("after", fixed);
-                            samples.put(s);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     private void executeMojibakeRepair(PluginCall call, File dir, String sourceCharsetName, boolean dryRun) {
         IO_EXECUTOR.execute(() -> {
             try {

@@ -235,7 +235,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   preventUserImpersonation: true,
   risuAutoUpdate: true,
   risuOtaManifestUrl:
-    'https://github.com/Yun9409/RONA-AI/releases/download/risu-latest/risu-version.json',
+    'https://github.com/Yun9409/rona-mod-risu-bridge/releases/download/risu-latest/risu-version.json',
   componentManifestUrl:
     'https://github.com/Yun9409/RONA-AI/releases/download/kora-latest/kora-components.json',
 

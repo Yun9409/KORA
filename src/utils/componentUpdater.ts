@@ -20,7 +20,7 @@ import type { RonaOtaModuleCatalogEntry } from '../sdk/ronaSdkTypes';
 export const DEFAULT_COMPONENT_MANIFEST_URL =
   'https://github.com/Yun9409/RONA-AI/releases/download/kora-latest/kora-components.json';
 export const DEFAULT_RISU_OTA_MANIFEST_URL =
-  'https://github.com/Yun9409/RONA-AI/releases/download/risu-latest/risu-version.json';
+  'https://github.com/Yun9409/rona-mod-risu-bridge/releases/download/risu-latest/risu-version.json';
 
 const TRUSTED_OTA_HOSTS = new Set<string>([
   'github.com',
