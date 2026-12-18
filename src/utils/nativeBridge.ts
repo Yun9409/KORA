@@ -1328,6 +1328,70 @@ export interface KoraOnDevicePlugin {
     itemId: string;
     trackIndex?: number;
   }): Promise<{ ok: boolean; deletedCount: number }>;
+  getEmbeddingGemmaStatus(): Promise<{
+    available: boolean;
+    loaded: boolean;
+    loadedModel: string;
+    backend: string;
+    precision: 'bfloat16' | 'float32';
+    allowedPrecisions: Array<'bfloat16' | 'float32'>;
+    float16Forbidden: boolean;
+    models: Array<{ name: string; path: string; sizeBytes: number }>;
+  }>;
+  unloadEmbeddingGemma(): Promise<{ ok: boolean }>;
+  embedWithEmbeddingGemma(options: {
+    text?: string;
+    imageDataUrl?: string;
+    modelPath?: string;
+    precision?: 'auto' | 'bfloat16' | 'float32';
+    isQuery?: boolean;
+  }): Promise<{
+    ok: boolean;
+    embedding: number[];
+    dimension: number;
+    precision: 'bfloat16' | 'float32';
+    backend: string;
+    modelName: string;
+  }>;
+  searchGalleryWithEmbeddingGemma(options: {
+    query: string;
+    items: Array<{ id: string; filePath?: string; caption?: string }>;
+    topK?: number;
+    modelPath?: string;
+    precision?: 'auto' | 'bfloat16' | 'float32';
+  }): Promise<{
+    ok: boolean;
+    available?: boolean;
+    hits: Array<{ id: string; score: number; source: 'image' | 'caption' }>;
+    precision: 'bfloat16' | 'float32';
+    backend?: string;
+    modelName?: string;
+  }>;
+  searchMediaScenesWithEmbeddingGemma(options: {
+    itemId: string;
+    trackIndex?: number;
+    query: string;
+    maxFrames?: number;
+    topK?: number;
+    modelPath?: string;
+    precision?: 'auto' | 'bfloat16' | 'float32';
+  }): Promise<{
+    ok: boolean;
+    hits: Array<{
+      itemId: string;
+      trackIndex: number;
+      title: string;
+      timestampMs: number;
+      score: number;
+      source: 'visual' | 'subtitle';
+      snippet: string;
+    }>;
+    usedEmbedding: boolean;
+    precision: 'bfloat16' | 'float32';
+    backend?: string;
+    modelName?: string;
+    message?: string;
+  }>;
   addListener?(
     eventName: 'mediaAsrDownloadProgress',
     listenerFunc: (event: {
@@ -1371,7 +1435,52 @@ export interface KoraOnDevicePlugin {
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
-export const KoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');
+const RawKoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');
+
+const NATIVE_ENGINE_SLOT_GUARDS: Record<string, { slot: string; label: string }> = {
+  startSdServer: { slot: 'lana', label: 'Lana' },
+  generateSdImage: { slot: 'lana', label: 'Lana' },
+  openMediaPlayer: { slot: 'media-player', label: '미디어' },
+  downloadMediaAsrModel: { slot: 'media-player', label: '미디어' },
+  searchMediaScenesWithEmbeddingGemma: { slot: 'media-player', label: '미디어' },
+  startPcImeOverlay: { slot: 'game-player', label: '게임' },
+};
+
+function isSlotOtaModuleInstalled(slot: string): boolean {
+  try {
+    const raw = window.localStorage.getItem('rona_installed_modules_registry_v1');
+    if (!raw) return false;
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return false;
+    return list.some(
+      (m: { mode?: string; slot?: string; enabled?: boolean; activeVersion?: string }) =>
+        m && m.mode === 'slot-override' && m.slot === slot && m.enabled && Boolean(m.activeVersion)
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Guard native engine entrypoints so embedded engines never load when their UI module is uninstalled.
+export const KoraOnDevice: KoraOnDevicePlugin = new Proxy(RawKoraOnDevice, {
+  get(target, prop, receiver) {
+    const val = Reflect.get(target, prop, receiver);
+    if (typeof prop === 'string' && typeof val === 'function') {
+      const guard = NATIVE_ENGINE_SLOT_GUARDS[prop];
+      if (guard) {
+        return (...args: unknown[]) => {
+          if (!isSlotOtaModuleInstalled(guard.slot)) {
+            return Promise.reject(
+              new Error(`${guard.label} 모듈이 설치되어 있지 않습니다. 앱 관리에서 먼저 설치해 주세요.`)
+            );
+          }
+          return (val as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
+    }
+    return val;
+  },
+});
 
 export function isNativeAndroidApp(): boolean {
   try {

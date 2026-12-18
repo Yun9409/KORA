@@ -108,6 +108,7 @@ import {
   unregisterServiceProvider,
 } from './ronaEventBus';
 import {
+  assertSlotModuleInstalled,
   bytesToBase64,
   guessRonaAssetMime,
   loadRonaExtensionAssetFromIdb,
@@ -553,10 +554,10 @@ export function createRonaHostBridge(
     if (typeof fields.negativePrompt === 'string') patch.imgNegativePrompt = fields.negativePrompt;
     if (typeof fields.promptPrefixText === 'string') patch.imgPromptPrefix = fields.promptPrefixText;
     if (typeof fields.width === 'number' && Number.isFinite(fields.width) && fields.width >= 64) {
-      patch.imgWidth = Math.round(fields.width);
+      patch.imgWidth = Math.min(4096, Math.max(64, Math.round(fields.width)));
     }
     if (typeof fields.height === 'number' && Number.isFinite(fields.height) && fields.height >= 64) {
-      patch.imgHeight = Math.round(fields.height);
+      patch.imgHeight = Math.min(4096, Math.max(64, Math.round(fields.height)));
     }
     if (typeof fields.steps === 'number' && Number.isFinite(fields.steps) && fields.steps >= 1) {
       patch.imgSteps = Math.round(fields.steps);
@@ -1250,6 +1251,120 @@ export function createRonaHostBridge(
         case 'gallery.open': {
           options.onNavigate?.('image');
           sendOk(null);
+          return;
+        }
+
+        case 'gallery.getEmbeddingStatus': {
+          if (!isNativeAndroidApp()) {
+            sendOk({
+              available: false,
+              loaded: false,
+              loadedModel: '',
+              backend: '',
+              precision: 'float32',
+              allowedPrecisions: ['bfloat16', 'float32'],
+              float16Forbidden: true,
+              models: [],
+            });
+            return;
+          }
+          sendOk(await KoraOnDevice.getEmbeddingGemmaStatus());
+          return;
+        }
+
+        case 'gallery.search': {
+          assertSlotModuleInstalled('lana', 'Lana');
+          const query = typeof params.query === 'string' ? params.query.trim() : '';
+          const limit =
+            typeof params.limit === 'number' && params.limit > 0
+              ? Math.min(60, Math.floor(params.limit))
+              : 24;
+          if (!query) {
+            sendOk({ hits: [], usedEmbedding: false });
+            return;
+          }
+          const allItems = await loadRecentGalleryImagesFromIdb(200, 0);
+          const toSdkItem = (item: (typeof allItems)[number]) => ({
+            id: item.id,
+            dataUrl: item.dataUrl || item.thumbnailDataUrl || '',
+            thumbnailDataUrl: item.thumbnailDataUrl,
+            mediaType: item.mediaType || 'image',
+            prompt: item.prompt,
+            negativePrompt: item.negativePrompt,
+            width: item.width,
+            height: item.height,
+            model: item.model,
+            backend: item.backend,
+            seed: item.seed,
+            createdAt: item.createdAt,
+            fileName: item.fileName,
+            mimeType: item.mimeType,
+          });
+
+          if (isNativeAndroidApp()) {
+            try {
+              const embRes = await KoraOnDevice.searchGalleryWithEmbeddingGemma({
+                query,
+                items: allItems.map((it) => ({
+                  id: it.id,
+                  filePath: it.nativePath || '',
+                  caption: [it.prompt, it.model, it.fileName].filter(Boolean).join(' '),
+                })),
+                topK: limit,
+                precision: 'auto',
+              });
+              if (embRes.ok && embRes.available && Array.isArray(embRes.hits) && embRes.hits.length > 0) {
+                const byId = new Map(allItems.map((it) => [it.id, it]));
+                const hits = embRes.hits
+                  .map((h) => {
+                    const found = byId.get(h.id);
+                    if (!found) return null;
+                    return {
+                      item: toSdkItem(found),
+                      score: h.score,
+                      source: h.source,
+                    };
+                  })
+                  .filter((x): x is NonNullable<typeof x> => Boolean(x));
+                sendOk({
+                  hits,
+                  usedEmbedding: true,
+                  precision: embRes.precision,
+                });
+                return;
+              }
+            } catch {
+              // Fall back cleanly to keyword search below
+            }
+          }
+
+          const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+          const scored = allItems
+            .map((item) => {
+              const hay = `${item.prompt || ''} ${item.model || ''} ${item.fileName || ''}`.toLowerCase();
+              let matched = 0;
+              for (const tk of tokens) {
+                if (hay.includes(tk)) matched += 1;
+              }
+              return { item, score: tokens.length > 0 ? matched / tokens.length : 0 };
+            })
+            .filter((x) => x.score > 0)
+            .sort((a, b) => b.score - a.score)
+            .slice(0, limit)
+            .map((x) => ({
+              item: toSdkItem(x.item),
+              score: x.score,
+              source: 'keyword' as const,
+            }));
+
+          sendOk({
+            hits: scored,
+            usedEmbedding: false,
+            message:
+              scored.length === 0
+                ? '일치하는 이미지를 찾지 못했습니다. EmbeddingGemma 2 모델을 추가하면 이미지 내용으로 바로 찾을 수 있습니다.'
+                : undefined,
+          });
           return;
         }
 
@@ -2508,6 +2623,61 @@ export function createRonaHostBridge(
               trackIndex: typeof params.trackIndex === 'number' ? params.trackIndex : undefined,
             })
           );
+          return;
+        }
+
+        case 'media.getEmbeddingStatus': {
+          assertSlotModuleInstalled('media-player', '미디어');
+          if (!isNativeAndroidApp()) {
+            sendOk({
+              available: false,
+              loaded: false,
+              loadedModel: '',
+              backend: '',
+              precision: 'float32',
+              allowedPrecisions: ['bfloat16', 'float32'],
+              float16Forbidden: true,
+              models: [],
+            });
+            return;
+          }
+          sendOk(await KoraOnDevice.getEmbeddingGemmaStatus());
+          return;
+        }
+
+        case 'media.searchScenes': {
+          assertSlotModuleInstalled('media-player', '미디어');
+          if (!isNativeAndroidApp()) {
+            sendOk({
+              hits: [],
+              usedEmbedding: false,
+              message: '장면 찾기는 Android 앱에서 사용할 수 있습니다.',
+            });
+            return;
+          }
+          const itemId = typeof params.itemId === 'string' ? params.itemId.trim() : '';
+          const trackIndex =
+            typeof params.trackIndex === 'number' && Number.isFinite(params.trackIndex)
+              ? Math.floor(params.trackIndex)
+              : 0;
+          const query = typeof params.query === 'string' ? params.query.trim() : '';
+          const topK =
+            typeof params.topK === 'number' && params.topK > 0
+              ? Math.min(30, Math.floor(params.topK))
+              : 12;
+          const res = await KoraOnDevice.searchMediaScenesWithEmbeddingGemma({
+            itemId,
+            trackIndex,
+            query,
+            topK,
+            precision: 'auto',
+          });
+          sendOk({
+            hits: res.hits || [],
+            usedEmbedding: Boolean(res.usedEmbedding),
+            precision: res.precision,
+            message: res.message,
+          });
           return;
         }
 

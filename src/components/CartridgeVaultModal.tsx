@@ -41,6 +41,15 @@ import {
   exportCartridgeToFile,
   importCartridgeFile,
 } from '../utils/cartridgeStore';
+import {
+  fetchLatestTagDataRelease,
+  getInstalledTagDataPackage,
+  hasTagDataPackageUpdate,
+  installOrUpdateTagDataPackage,
+  uninstallTagDataPackage,
+  type RonaTagDataPackageMeta,
+  type RonaTagDataRemoteRelease,
+} from '../utils/componentUpdater';
 import { normalizeUrl } from '../utils/localBackends';
 import {
   isNativeAndroidApp,
@@ -59,7 +68,7 @@ interface CartridgeVaultModalProps {
   onDeleteCartridge: (id: string) => void;
 }
 
-type VaultTab = 'shelf' | 'ota' | 'create' | 'import';
+type VaultTab = 'shelf' | 'ota' | 'updates' | 'create' | 'import';
 
 const ACCENT_SWATCHES = [
   '#388BFF',
@@ -132,6 +141,13 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   const [otaLoading, setOtaLoading] = useState(false);
   const [busyModuleId, setBusyModuleId] = useState<string | null>(null);
 
+  // Tag Data Package (`rona-data-tags-kr`) State
+  const [installedTagData, setInstalledTagData] = useState<RonaTagDataPackageMeta | null>(() =>
+    getInstalledTagDataPackage()
+  );
+  const [remoteTagData, setRemoteTagData] = useState<RonaTagDataRemoteRelease | null>(null);
+  const [tagDataBusy, setTagDataBusy] = useState(false);
+
   useEffect(() => {
     return subscribeRonaModules(setInstalledModules);
   }, []);
@@ -143,18 +159,23 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
       setNotice(null);
     }
     try {
-      const cat = await refreshOtaModuleCatalog();
+      const [cat, tagRel] = await Promise.all([
+        refreshOtaModuleCatalog(),
+        fetchLatestTagDataRelease().catch(() => null),
+      ]);
       setOtaCatalog(cat.modules);
+      if (tagRel) setRemoteTagData(tagRel);
+      setInstalledTagData(getInstalledTagDataPackage());
       setOtaCheckedAt(
         new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })
       );
       if (!silent) {
-        setNotice(`OTA 모듈 카탈로그 ${cat.modules.length}개 항목을 최신 Release 기준으로 갱신했습니다.`);
+        setNotice(`모듈 및 데이터 최신 목록을 확인했습니다.`);
       }
     } catch (err) {
       if (!silent) {
         setErrorMsg(
-          err instanceof Error ? err.message : 'OTA 모듈 목록을 불러오지 못했습니다.'
+          err instanceof Error ? err.message : '모듈 목록을 불러오지 못했습니다.'
         );
       }
     } finally {
@@ -187,6 +208,49 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
     return Array.from(map.values());
   }, [otaCatalog, installedModules]);
 
+  const handleInstallOrUpdateTagData = async () => {
+    setTagDataBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const meta = await installOrUpdateTagDataPackage(remoteTagData || undefined);
+      setInstalledTagData(meta);
+      setNotice(`한국어 태그 사전(v${meta.version} · ${meta.count.toLocaleString()}개)을 적용했습니다.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '한국어 태그 사전 설치에 실패했습니다.');
+    } finally {
+      setTagDataBusy(false);
+    }
+  };
+
+  const handleRemoveTagData = () => {
+    setErrorMsg(null);
+    uninstallTagDataPackage();
+    setInstalledTagData(null);
+    setNotice('한국어 태그 사전을 제거했습니다.');
+  };
+
+  const installedUpdateRows = useMemo(() => {
+    return mergedOtaRows.filter((row) => Boolean(row.installed));
+  }, [mergedOtaRows]);
+
+  const availableUpdateCount = useMemo(() => {
+    let count = 0;
+    for (const row of installedUpdateRows) {
+      if (
+        row.installed &&
+        row.catalog &&
+        compareSemver(cleanSemver(row.catalog.latestVersion), row.installed.activeVersion) > 0
+      ) {
+        count += 1;
+      }
+    }
+    if (hasTagDataPackageUpdate(installedTagData, remoteTagData)) {
+      count += 1;
+    }
+    return count;
+  }, [installedUpdateRows, installedTagData, remoteTagData]);
+
   const handleInstallOrUpdateOtaModule = async (entry: RonaOtaModuleCatalogEntry) => {
     setBusyModuleId(entry.id);
     setErrorMsg(null);
@@ -196,11 +260,9 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
       if (rec.mode === 'workspace-tile') {
         onAddCartridge(buildCartridgeFromRonaModule(rec));
       }
-      setNotice(
-        `"${rec.name}" (v${rec.activeVersion}) OTA 설치 완료 · rona_vault/modules/${rec.moduleId}/${rec.activeVersion}`
-      );
+      setNotice(`"${rec.name}" (v${rec.activeVersion}) 설치가 완료되었습니다.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '모듈 OTA 설치에 실패했습니다.');
+      setErrorMsg(err instanceof Error ? err.message : '모듈 설치에 실패했습니다.');
     } finally {
       setBusyModuleId(null);
     }
@@ -215,9 +277,9 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
       if (rolled.mode === 'workspace-tile') {
         onAddCartridge(buildCartridgeFromRonaModule(rolled));
       }
-      setNotice(`"${rolled.name}" 모듈을 이전 버전(v${rolled.activeVersion})으로 즉시 복원했습니다.`);
+      setNotice(`"${rolled.name}" 모듈을 이전 버전(v${rolled.activeVersion})으로 복원했습니다.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '이전 버전 되돌리기에 실패했습니다.');
+      setErrorMsg(err instanceof Error ? err.message : '이전 버전 복원에 실패했습니다.');
     } finally {
       setBusyModuleId(null);
     }
@@ -227,19 +289,11 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
     setErrorMsg(null);
     const updated = setRonaModuleEnabled(rec.moduleId, nextEnabled);
     if (!updated) return;
-    if (updated.mode === 'slot-override') {
-      setNotice(
-        nextEnabled
-          ? `"${updated.name}" (v${updated.activeVersion}) 모듈을 활성화했습니다.`
-          : `"${updated.name}" 슬롯을 본체 내장 기본 화면으로 전환했습니다.`
-      );
-    } else {
-      setNotice(
-        nextEnabled
-          ? `"${updated.name}" 모듈을 활성화했습니다.`
-          : `"${updated.name}" 모듈을 비활성화했습니다.`
-      );
-    }
+    setNotice(
+      nextEnabled
+        ? `"${updated.name}" 모듈을 사용하도록 전환했습니다.`
+        : `"${updated.name}" 모듈을 일시 중지했습니다.`
+    );
   };
 
   const handleRemoveModule = async (rec: RonaInstalledModuleRecord) => {
@@ -251,13 +305,9 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
       if (rec.mode === 'workspace-tile') {
         onDeleteCartridge(rec.packId);
       }
-      setNotice(
-        rec.mode === 'slot-override'
-          ? `"${rec.name}" 모듈을 삭제하고 내장 기본 화면으로 복귀했습니다.`
-          : `"${rec.name}" 모듈을 삭제했습니다.`
-      );
+      setNotice(`"${rec.name}" 모듈을 제거했습니다.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '모듈 삭제에 실패했습니다.');
+      setErrorMsg(err instanceof Error ? err.message : '모듈 제거에 실패했습니다.');
     } finally {
       setBusyModuleId(null);
     }
@@ -493,7 +543,14 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
               {(
                 [
                   { id: 'shelf', label: '설치된 앱' },
-                  { id: 'ota', label: 'OTA 모듈' },
+                  { id: 'ota', label: '모듈 · 데이터' },
+                  {
+                    id: 'updates',
+                    label:
+                      availableUpdateCount > 0
+                        ? `업데이트 확인 (${availableUpdateCount})`
+                        : '업데이트 확인',
+                  },
                   { id: 'create', label: '웹 추가' },
                   { id: 'import', label: '파일 가져오기' },
                 ] as const
@@ -544,12 +601,12 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                 <div className="space-y-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                        독립 OTA 모듈 · 버전 롤백 관리
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                        모듈 · 데이터 설치
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        Yun9409/RONA-SDK 카탈로그 연동
-                        {otaCheckedAt ? ` · 최근 확인 ${otaCheckedAt}` : ''}
+                        필요한 기능만 골라 설치할 수 있습니다
+                        {otaCheckedAt ? ` · ${otaCheckedAt}` : ''}
                       </p>
                     </div>
                     <button
@@ -559,17 +616,17 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                       className="kora-btn-tonal kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${otaLoading ? 'animate-spin' : ''}`} />
-                      <span>OTA 목록 새로고침</span>
+                      <span>새로고침</span>
                     </button>
                   </div>
 
                   {mergedOtaRows.length === 0 ? (
                     <div className="kora-glass-tile rounded-2xl p-6 text-center space-y-2">
                       <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                        표시할 OTA 모듈이 없습니다.
+                        표시할 모듈이 없습니다.
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        [OTA 목록 새로고침]을 누르거나 [파일 가져오기]에서 .zip 모듈을 직접 설치해 보세요.
+                        새로고침을 누르거나 파일 가져오기에서 모듈을 직접 추가해 주세요.
                       </p>
                     </div>
                   ) : (
@@ -579,12 +636,11 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                         const desc =
                           installed?.description ||
                           catalog?.description ||
-                          '독립 GitHub 저장소 .zip 배포 모듈';
+                          '필요 시 설치해 사용하는 기능 모듈';
                         const mode = installed?.mode || catalog?.mode || 'workspace-tile';
                         const slot = (installed?.slot || catalog?.slot || undefined) as
                           | RonaModuleSlot
                           | undefined;
-                        const repo = installed?.repo || catalog?.repo || '';
                         const latestVer = catalog ? cleanSemver(catalog.latestVersion) : '';
                         const activeVer = installed?.activeVersion || '';
                         const hasUpdate =
@@ -596,10 +652,10 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
 
                         const modeBadge =
                           mode === 'slot-override' && slot
-                            ? `슬롯 오버라이드 · ${SLOT_LABELS[slot]}`
+                            ? SLOT_LABELS[slot]
                             : mode === 'background'
-                              ? '백그라운드 서비스'
-                              : '워크스페이스 타일';
+                              ? '백그라운드'
+                              : '확장 앱';
 
                         return (
                           <div
@@ -609,25 +665,23 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                             <div className="flex items-start justify-between gap-2.5">
                               <div className="min-w-0 space-y-0.5">
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-sm font-bold text-slate-900 dark:text-white">
+                                  <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
                                     {title}
                                   </span>
-                                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[#3B9EFF]/12 text-[#2563EB] dark:text-[#78C2FF]">
+                                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[#3B9EFF]/12 text-[#2563EB] dark:text-[#78C2FF] shrink-0">
                                     {modeBadge}
                                   </span>
                                 </div>
-                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
                                   {desc}
                                 </p>
                                 <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                                  현재:{' '}
                                   {installed
                                     ? installed.enabled
-                                      ? `v${activeVer} (활성)`
-                                      : `v${activeVer} (내장 화면 사용 중)`
-                                    : '미설치 (내장 기본)'}{' '}
-                                  {latestVer ? `· 최신 Release: v${latestVer}` : ''}
-                                  {repo ? ` · ${repo}` : ''}
+                                      ? `설치됨 v${activeVer}`
+                                      : `일시 중지 v${activeVer}`
+                                    : '미설치'}
+                                  {latestVer ? ` · 최신 v${latestVer}` : ''}
                                 </p>
                               </div>
                             </div>
@@ -646,34 +700,12 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                                     <CloudDownload className="w-3.5 h-3.5" />
                                   )}
                                   <span>
-                                    {installed
-                                      ? `OTA 업데이트 (v${latestVer})`
-                                      : `OTA 설치 (v${latestVer})`}
+                                    {installed ? `업데이트 (v${latestVer})` : `설치 (v${latestVer})`}
                                   </span>
                                 </button>
                               )}
 
-                              {installed && mode === 'slot-override' && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    handleToggleModuleEnabled(installed, !installed.enabled)
-                                  }
-                                  className={`kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 ${
-                                    installed.enabled
-                                      ? 'kora-btn-glass text-amber-700 dark:text-amber-300'
-                                      : 'kora-btn-primary'
-                                  }`}
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5" />
-                                  <span>
-                                    {installed.enabled ? '내장 기본 화면 사용' : '모듈 활성화'}
-                                  </span>
-                                </button>
-                              )}
-
-                              {installed && mode !== 'slot-override' && (
+                              {installed && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -686,7 +718,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                                   className="kora-btn-glass kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
                                 >
                                   <Check className="w-3.5 h-3.5" />
-                                  <span>{installed.enabled ? '활성화됨' : '비활성'}</span>
+                                  <span>{installed.enabled ? '사용 중' : '다시 켜기'}</span>
                                 </button>
                               )}
 
@@ -698,7 +730,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                                   className="kora-btn-glass kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1.5 disabled:opacity-50"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
-                                  <span>이전 버전으로 되돌리기 (v{prevVersion})</span>
+                                  <span>이전 버전 (v{prevVersion})</span>
                                 </button>
                               )}
 
@@ -708,7 +740,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                                   disabled={isBusy}
                                   onClick={() => void handleRemoveModule(installed)}
                                   className="kora-btn-glass kora-press min-h-[36px] px-2.5 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center gap-1 disabled:opacity-50"
-                                  title="설치된 모듈 및 보관 버전 삭제"
+                                  title="설치된 모듈 제거"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                   <span>제거</span>
@@ -718,6 +750,193 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {/* Data Package: Korean Tag Dictionary (`rona-data-tags-kr`) */}
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-white/[0.07] space-y-2">
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      데이터 패키지
+                    </p>
+                    <div className="kora-glass-tile rounded-2xl p-3.5 space-y-2.5">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-bold text-slate-900 dark:text-white">
+                            한국어 태그 사전
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                            데이터
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          이미지 프롬프트 한글 자동완성 태그 사전입니다.
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                          {installedTagData
+                            ? `설치됨 v${installedTagData.version} (${installedTagData.count.toLocaleString()}개)`
+                            : '미설치'}
+                          {remoteTagData ? ` · 최신 v${remoteTagData.version}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(!installedTagData || hasTagDataPackageUpdate(installedTagData, remoteTagData)) && (
+                          <button
+                            type="button"
+                            disabled={tagDataBusy}
+                            onClick={() => void handleInstallOrUpdateTagData()}
+                            className="kora-btn-primary kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            {tagDataBusy ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <CloudDownload className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {installedTagData
+                                ? `업데이트 (v${remoteTagData?.version || '최신'})`
+                                : `설치 (v${remoteTagData?.version || '1.0.0'})`}
+                            </span>
+                          </button>
+                        )}
+                        {installedTagData && (
+                          <button
+                            type="button"
+                            disabled={tagDataBusy}
+                            onClick={handleRemoveTagData}
+                            className="kora-btn-glass kora-press min-h-[36px] px-2.5 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>제거</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {tab === 'updates' && (
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                        설치된 모듈 · 데이터 업데이트
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {availableUpdateCount > 0
+                          ? `업데이트 가능한 항목 ${availableUpdateCount}개`
+                          : '설치된 항목을 최신 버전으로 유지합니다'}
+                        {otaCheckedAt ? ` · ${otaCheckedAt}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={otaLoading}
+                      onClick={() => void handleRefreshOtaCatalog(false)}
+                      className="kora-btn-primary kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${otaLoading ? 'animate-spin' : ''}`} />
+                      <span>업데이트 확인</span>
+                    </button>
+                  </div>
+
+                  {installedUpdateRows.length === 0 && !installedTagData ? (
+                    <div className="kora-glass-tile rounded-2xl p-6 text-center space-y-2.5">
+                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        설치된 모듈이나 데이터가 없습니다.
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        모듈 · 데이터 탭에서 필요한 기능을 먼저 설치해 주세요.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setTab('ota')}
+                        className="kora-btn-tonal kora-press min-h-[36px] px-4 rounded-xl text-xs font-semibold inline-flex items-center justify-center"
+                      >
+                        모듈 · 데이터 보러 가기
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {installedUpdateRows.map(({ id, catalog, installed }) => {
+                        if (!installed) return null;
+                        const latestVer = catalog ? cleanSemver(catalog.latestVersion) : '';
+                        const hasUpdate =
+                          Boolean(latestVer) && compareSemver(latestVer, installed.activeVersion) > 0;
+                        const isBusy = busyModuleId === id;
+                        return (
+                          <div
+                            key={id}
+                            className="kora-glass-tile rounded-2xl p-3.5 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                                {installed.name}
+                              </p>
+                              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                                현재 v{installed.activeVersion}
+                                {latestVer ? ` → 최신 v${latestVer}` : ''}
+                              </p>
+                            </div>
+                            <div className="shrink-0">
+                              {hasUpdate && catalog?.downloadUrl ? (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleInstallOrUpdateOtaModule(catalog)}
+                                  className="kora-btn-primary kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                                >
+                                  {isBusy ? (
+                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CloudDownload className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>업데이트</span>
+                                </button>
+                              ) : (
+                                <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                                  최신
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {installedTagData && (
+                        <div className="kora-glass-tile rounded-2xl p-3.5 flex items-center justify-between gap-3">
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                              한국어 태그 사전
+                            </p>
+                            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                              현재 v{installedTagData.version}
+                              {remoteTagData ? ` → 최신 v${remoteTagData.version}` : ''}
+                            </p>
+                          </div>
+                          <div className="shrink-0">
+                            {hasTagDataPackageUpdate(installedTagData, remoteTagData) ? (
+                              <button
+                                type="button"
+                                disabled={tagDataBusy}
+                                onClick={() => void handleInstallOrUpdateTagData()}
+                                className="kora-btn-primary kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                              >
+                                {tagDataBusy ? (
+                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <CloudDownload className="w-3.5 h-3.5" />
+                                )}
+                                <span>업데이트</span>
+                              </button>
+                            ) : (
+                              <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                                최신
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -767,17 +986,6 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {activeSlotMod && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleModuleEnabled(activeSlotMod, false)}
-                              className="kora-btn-glass kora-press min-h-[38px] px-2.5 rounded-xl text-[11px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1 whitespace-nowrap"
-                              title="내장 기본 화면으로 즉시 복귀"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>내장 기본</span>
-                            </button>
-                          )}
                           {!pack.builtin && (
                             <>
                               {pack.kind === 'custom_endpoint' && (

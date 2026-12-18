@@ -112,10 +112,8 @@ import {
   DEFAULT_COMPONENT_MANIFEST_URL,
   inspectInstalledComponents,
   runOneClickComponentUpdate,
-  type ComponentStatusRow,
   type ComponentUpdateSummary,
 } from '../utils/componentUpdater';
-import { installRonaModuleFromOta } from '../sdk/ronaExtensionStore';
 import {
   ensureLocalLlmLoaded,
   getActiveLlamaRuntimeInfo,
@@ -429,49 +427,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     };
   }, []);
   const [updateError, setUpdateError] = useState<string | null>(null);
-  const [installedOverview, setInstalledOverview] = useState<string>('v1.0 · 최신 상태');
-  const [installedVersionClean, setInstalledVersionClean] = useState<string>('v1.0');
-  const [diagnosticOverview, setDiagnosticOverview] = useState<string>('');
-  const [versionTapCount, setVersionTapCount] = useState(0);
-  const [showDiagnosticShas, setShowDiagnosticShas] = useState(false);
+  const [installedOverview, setInstalledOverview] = useState<string>('버전 확인 중...');
+  const [installedVersionClean, setInstalledVersionClean] = useState<string>('');
   const [showManifestEditor, setShowManifestEditor] = useState(false);
-  const [resettingOta, setResettingOta] = useState(false);
   const [installingApk, setInstallingApk] = useState(false);
-  const [installingOtaModId, setInstallingOtaModId] = useState<string | null>(null);
-
-  const handleOneTapModuleOta = async (row: ComponentStatusRow) => {
-    if (!row.otaModuleEntry || installingOtaModId) return;
-    setInstallingOtaModId(row.id);
-    setUpdateError(null);
-    try {
-      const rec = await installRonaModuleFromOta(row.otaModuleEntry);
-      setUpdateSummary((prev) =>
-        prev
-          ? {
-              ...prev,
-              notice: `${rec.name} 모듈 (v${rec.activeVersion}) 원탭 OTA 적용 완료`,
-              rows: prev.rows.map((r) =>
-                r.id !== row.id
-                  ? r
-                  : {
-                      ...r,
-                      currentVersion: `v${rec.activeVersion}`,
-                      state: 'updated_ota',
-                      detail: `원탭 OTA 설치 완료 · rona_vault/modules/${rec.moduleId}/${rec.activeVersion}`,
-                      moduleInstalled: true,
-                      moduleEnabled: true,
-                      canOneTapModuleOta: false,
-                    }
-              ),
-            }
-          : prev
-      );
-    } catch (err) {
-      setUpdateError(err instanceof Error ? err.message : '모듈 원탭 OTA 설치 실패');
-    } finally {
-      setInstallingOtaModId(null);
-    }
-  };
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const [liteRtInfo, setLiteRtInfo] = useState<ActiveLiteRtRuntimeInfo | null>(() =>
     getActiveLiteRtRuntimeInfo()
@@ -578,18 +537,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         ).replace(/^v/i, '');
         const cleanVer = `v${appVer}`;
         setInstalledVersionClean(cleanVer);
-        const rpgVer = info.rpgBridgeVersion || '내장';
-        const risuVer =
-          info.installedInfo?.risuOtaShortSha ||
-          info.risuMeta?.shortSha ||
-          info.localManifest?.risu?.shortSha ||
-          '내장';
-        setInstalledOverview(`${cleanVer} · 최신 상태`);
-        setDiagnosticOverview(
-          `앱 ${cleanVer} · RPG Maker ${rpgVer} · RisuAI ${risuVer}`
-        );
+        setInstalledOverview(cleanVer);
       })
-      .catch(() => {});
+      .catch(() => {
+        setInstalledOverview('버전 확인 실패');
+      });
     if (!isNative) return;
     const refreshNativeStatus = () => {
       void KoraOnDevice.getEngineStatus()
@@ -1202,18 +1154,18 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     try {
       const summary = await runOneClickComponentUpdate({
         manifestUrl: settings.componentManifestUrl || DEFAULT_COMPONENT_MANIFEST_URL,
-        risuManifestUrl: settings.risuOtaManifestUrl,
-        autoApplyOta: true,
+        autoApplyOta: false,
         autoInstallApk: false,
         onStep: (msg) => setUpdateStepText(msg),
       });
       setUpdateSummary(summary);
-      const appRow = summary.rows.find((r) => r.id === 'app');
-      const rpgRow = summary.rows.find((r) => r.id === 'rpgmaker');
-      const risuRow = summary.rows.find((r) => r.id === 'risu');
-      if (appRow && rpgRow && risuRow) {
+      const apkRow = summary.rows.find((r) => r.id === 'apk');
+      if (apkRow) {
+        setInstalledVersionClean(apkRow.currentVersion);
         setInstalledOverview(
-          `${appRow.currentVersion} · RPG Maker ${rpgRow.currentVersion} · RisuAI ${risuRow.currentVersion}`
+          summary.apkUpdateAvailable
+            ? `${apkRow.currentVersion} → ${apkRow.latestVersion}`
+            : `${apkRow.currentVersion} · 최신`
         );
       }
     } catch (err) {
@@ -1275,24 +1227,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       setInstallingApk(false);
       setUpdateStepText(null);
       setUpdateProgressPct(null);
-    }
-  };
-
-  const handleResetAllOtaOverrides = async () => {
-    if (!isNative || resettingOta) return;
-    setResettingOta(true);
-    setUpdateError(null);
-    try {
-      await Promise.all([
-        KoraOnDevice.resetWebOta().catch(() => null),
-        KoraOnDevice.resetRisuOta().catch(() => null),
-      ]);
-      window.location.reload();
-    } catch (err) {
-      setUpdateError(
-        err instanceof Error ? err.message : '내장 버전 복원에 실패했습니다.'
-      );
-      setResettingOta(false);
     }
   };
 
@@ -1720,45 +1654,30 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </CollapsibleBlock>
         )}
 
-        {/* SYSTEM TAB — One-Button Component Auto-Updater */}
+        {/* SYSTEM TAB — APK Update Check Only */}
         {activeSection === 'general' && (
           <CollapsibleBlock
-            title="버전 · 업데이트"
+            title="앱 버전 · 업데이트"
             subtitle={installedOverview}
             open={openBlocks.updates}
             onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, updates: v }))}
           >
             <div className="space-y-3.5 pt-2">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] px-3.5 py-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = versionTapCount + 1;
-                    if (next >= 5) {
-                      setVersionTapCount(0);
-                      setShowDiagnosticShas((prev) => !prev);
-                    } else {
-                      setVersionTapCount(next);
-                    }
-                  }}
-                  className="text-left min-w-0 select-none"
-                  title="앱 버전"
-                >
-                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    Rona AI {installedVersionClean}
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    Rona AI {installedVersionClean || '버전 확인 중'}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {showDiagnosticShas && diagnosticOverview
-                      ? diagnosticOverview
-                      : '웹 UI · 게임 플레이어 · 태그 사전'}
+                    앱 본체(APK) 업데이트만 확인합니다. 모듈과 데이터는 홈의 앱 관리에서 갱신할 수 있습니다.
                   </p>
-                </button>
+                </div>
                 <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
                   {updateSummary?.apkUpdateAvailable
                     ? '업데이트 가능'
-                    : updateSummary?.hasWebOtaApplied || updateSummary?.hasRisuOtaApplied
-                      ? '업데이트 완료'
-                      : '최신 상태'}
+                    : updateSummary
+                      ? '최신'
+                      : '확인 전'}
                 </span>
               </div>
 
@@ -1776,28 +1695,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   )}
                   <span>
                     {updatingComponents
-                      ? updateStepText || '최신 버전 확인 · 적용 중...'
-                      : '업데이트 확인'}
+                      ? updateStepText || '최신 APK 확인 중...'
+                      : 'APK 업데이트 확인'}
                   </span>
                 </button>
-
-                {updateSummary?.needsReload && (
-                  <button
-                    type="button"
-                    onClick={() => window.location.reload()}
-                    className="min-h-[46px] px-4 rounded-xl border border-emerald-500/50 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    지금 새로고침하여 반영
-                  </button>
-                )}
 
                 {isNative && updateSummary?.apkUpdateAvailable && updateSummary.apkUrl && (
                   <button
                     type="button"
                     disabled={installingApk}
                     onClick={() => void handleInstallApkUpdate()}
-                    className="min-h-[46px] px-4 rounded-xl border border-[#3B9EFF]/50 bg-[#3B9EFF]/10 text-[#2563EB] dark:text-[#60A5FA] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+                    className="min-h-[44px] px-4 rounded-xl border border-[#3B9EFF]/50 bg-[#3B9EFF]/10 text-[#2563EB] dark:text-[#60A5FA] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
                   >
                     {installingApk ? (
                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -1806,7 +1714,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     )}
                     {installingApk
                       ? 'APK 다운로드 중...'
-                      : `통합 APK 설치 (v${updateSummary.apkVersion || '최신'})`}
+                      : `APK 설치 (v${updateSummary.apkVersion || '최신'})`}
                   </button>
                 )}
               </div>
@@ -1857,113 +1765,20 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </div>
               )}
 
-              {updateSummary && updateSummary.rows.length > 0 && (
-                <div className="divide-y divide-slate-200/70 dark:divide-white/[0.07] border-t border-slate-200/70 dark:border-white/[0.07]">
-                  {updateSummary.rows.map((row) => {
-                    const stateLabel =
-                      row.state === 'updated_ota'
-                        ? '업데이트 완료'
-                        : row.state === 'up_to_date'
-                          ? '최신'
-                          : row.state === 'ota_available'
-                            ? row.moduleInstalled
-                              ? 'OTA 업데이트 가능'
-                              : 'OTA 설치 가능'
-                            : row.state === 'apk_ready'
-                              ? '신규 APK 준비됨'
-                              : row.state === 'upstream_newer'
-                                ? '외부 업스트림 참고'
-                                : row.state === 'error'
-                                  ? '적용 실패'
-                                  : '확인 대기';
-                    const stateColor =
-                      row.state === 'updated_ota' || row.state === 'up_to_date'
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : row.state === 'ota_available' || row.state === 'apk_ready'
-                          ? 'text-[#3B9EFF]'
-                          : row.state === 'upstream_newer'
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : row.state === 'error'
-                              ? 'text-rose-500 dark:text-rose-400'
-                              : 'text-slate-400';
-
-                    return (
-                      <div
-                        key={row.id}
-                        className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                            {row.name}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {showDiagnosticShas && row.diagnosticVersion
-                              ? `${row.detail} · ${row.diagnosticVersion}`
-                              : row.detail}
-                          </div>
-                        </div>
-                        <div className="text-[11px] font-mono tabular-nums flex flex-wrap items-center gap-1.5 shrink-0">
-                          <span className="text-slate-600 dark:text-slate-300">
-                            {row.currentVersion}
-                          </span>
-                          <span className="text-slate-400" aria-hidden="true">
-                            →
-                          </span>
-                          <span className="text-slate-800 dark:text-slate-100 font-semibold">
-                            {row.latestVersion}
-                          </span>
-                          <span className="text-slate-400" aria-hidden="true">
-                            ·
-                          </span>
-                          <span className={`font-sans font-semibold ${stateColor}`}>
-                            {stateLabel}
-                          </span>
-                          {row.canOneTapModuleOta && row.otaModuleEntry && (
-                            <button
-                              type="button"
-                              disabled={installingOtaModId === row.id}
-                              onClick={() => void handleOneTapModuleOta(row)}
-                              className="ml-1 px-2.5 py-1 rounded-lg bg-[#3B9EFF] hover:bg-[#2589F5] text-white font-sans font-semibold text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
-                            >
-                              {installingOtaModId === row.id && (
-                                <RefreshCw className="w-3 h-3 animate-spin" />
-                              )}
-                              <span>{row.moduleInstalled ? 'OTA 업데이트' : 'OTA 설치'}</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
                 <button
                   type="button"
                   onClick={() => setShowManifestEditor((v) => !v)}
                   className="text-slate-500 dark:text-slate-400 hover:text-[#3B9EFF] font-medium"
                 >
-                  {showManifestEditor ? '업데이트 매니페스트 URL 닫기' : '업데이트 서버 URL 고급 설정'}
+                  {showManifestEditor ? '업데이트 주소 설정 닫기' : '업데이트 주소 설정'}
                 </button>
-                {isNative &&
-                  (updateSummary?.installedInfo?.hasWebOtaOverride ||
-                    updateSummary?.installedInfo?.hasRisuOtaOverride) && (
-                    <button
-                      type="button"
-                      disabled={resettingOta}
-                      onClick={() => void handleResetAllOtaOverrides()}
-                      className="text-amber-600 dark:text-amber-400 hover:underline font-medium"
-                    >
-                      {resettingOta ? '복원 중...' : 'OTA 해제 · 내장 버전 복원'}
-                    </button>
-                  )}
               </div>
 
               {showManifestEditor && (
                 <div className="kora-glass-tile space-y-2 p-3 rounded-xl">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                    통합 구성요소 매니페스트 JSON URL
+                    APK 업데이트 주소
                   </label>
                   <input
                     type="text"
@@ -3792,47 +3607,76 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       className={numInputClass}
                     />
                     {selectedSdModel && selectedSdModel.kind !== 'api' && (
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
-                        <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
-                          가속 백엔드
-                        </span>
-                        <div className="flex flex-wrap gap-1">
-                          {(
-                            [
-                              ['default', '자동 (OpenCL 우선)'],
-                              ['opencl', 'OpenCL'],
-                              ['vulkan', 'Vulkan'],
-                              ['cpu', 'CPU'],
-                            ] as const
-                          ).map(([bKey, bLabel]) => {
-                            const isBackendActive = (selectedSdModel.backend || 'default') === bKey;
-                            return (
-                              <button
-                                key={bKey}
-                                type="button"
-                                onClick={() => {
-                                  const nextModels = sdStudio.models.map((m) =>
-                                    m.id === selectedSdModel.id ? { ...m, backend: bKey } : m
-                                  );
-                                  onUpdateSettings({
-                                    sdStudio: {
-                                      ...sdStudio,
-                                      models: nextModels,
-                                    },
-                                  });
-                                  syncSdModelsRegistry(nextModels, settings.activeLoras || []);
-                                }}
-                                className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors ${
-                                  isBackendActive
-                                    ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                                    : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                                }`}
-                              >
-                                {bLabel}
-                              </button>
-                            );
-                          })}
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                            가속 백엔드
+                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {(
+                              [
+                                ['default', '자동'],
+                                ['hexagon', 'Hexagon NPU'],
+                                ['opencl', 'OpenCL'],
+                                ['vulkan', 'Vulkan'],
+                                ['cpu', 'CPU'],
+                              ] as const
+                            ).map(([bKey, bLabel]) => {
+                              const isBackendActive = (selectedSdModel.backend || 'default') === bKey;
+                              return (
+                                <button
+                                  key={bKey}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextModels = sdStudio.models.map((m) =>
+                                      m.id === selectedSdModel.id ? { ...m, backend: bKey } : m
+                                    );
+                                    onUpdateSettings({
+                                      sdStudio: {
+                                        ...sdStudio,
+                                        models: nextModels,
+                                      },
+                                    });
+                                    syncSdModelsRegistry(nextModels, settings.activeLoras || []);
+                                  }}
+                                  className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors ${
+                                    isBackendActive
+                                      ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {bLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
+                        {selectedSdModel.backend === 'hexagon' && (() => {
+                          const reqList = String(selectedSdModel.devices || 'HTP0')
+                            .split(/[,\s]+/)
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          const physicalCdspCount = Math.max(
+                            1,
+                            engineStatus?.sdDetectedHtpDevices?.length || 1
+                          );
+                          const useParamsEviction =
+                            String(selectedSdModel.offloadParamsToCpu || 'default').toLowerCase() !==
+                            'off';
+                          const collapsedToSingle =
+                            reqList.length > 1 && physicalCdspCount <= 1 && useParamsEviction;
+                          const cappedToTwo =
+                            reqList.length > 2 && physicalCdspCount <= 1 && !useParamsEviction;
+                          return (
+                            <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                              {collapsedToSingle
+                                ? '파라미터 오프로드 활성 상태에서는 단일 HTP(HTP0)로 자동 조정됩니다.'
+                                : cappedToTwo
+                                  ? '단일 CDSP 기기에서는 최대 2개 HTP 세션으로 자동 제한됩니다.'
+                                  : 'Hexagon NPU 가속을 사용합니다.'}
+                            </p>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>
@@ -4675,8 +4519,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     <label className="block text-[11px] text-slate-600 dark:text-slate-300">가로</label>
                     <NumericInput
                       value={settings.imgWidth}
-                      min={256}
-                      max={2048}
+                      min={64}
+                      max={4096}
                       fallbackOnEmpty={1024}
                       onChange={(v) => onUpdateSettings({ imgWidth: v })}
                       className={numInputClass}
@@ -4686,8 +4530,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     <label className="block text-[11px] text-slate-600 dark:text-slate-300">세로</label>
                     <NumericInput
                       value={settings.imgHeight}
-                      min={256}
-                      max={2048}
+                      min={64}
+                      max={4096}
                       fallbackOnEmpty={1024}
                       onChange={(v) => onUpdateSettings({ imgHeight: v })}
                       className={numInputClass}

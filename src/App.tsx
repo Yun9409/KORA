@@ -80,9 +80,6 @@ const LtmConstellationView = lazy(() =>
 const UnifiedGalleryView = lazy(() =>
   import('./components/UnifiedGalleryView').then((m) => ({ default: m.UnifiedGalleryView }))
 );
-const SdStudioView = lazy(() =>
-  import('./components/SdStudioView').then((m) => ({ default: m.SdStudioView }))
-);
 const WebUiBrowserPanel = lazy(() =>
   import('./components/WebUiBrowserPanel').then((m) => ({ default: m.WebUiBrowserPanel }))
 );
@@ -101,17 +98,6 @@ const CustomPackRunner = lazy(() =>
 const RonaBackgroundModulesHost = lazy(() =>
   import('./components/CustomPackRunner').then((m) => ({
     default: m.RonaBackgroundModulesHost,
-  }))
-);
-const RpgMakerPlayerView = lazy(() =>
-  import('./components/RpgMakerPlayerView').then((m) => ({ default: m.RpgMakerPlayerView }))
-);
-const LocaleEmulatorView = lazy(() =>
-  import('./components/LocaleEmulatorView').then((m) => ({ default: m.LocaleEmulatorView }))
-);
-const MediaPlayerFallbackView = lazy(() =>
-  import('./components/MediaPlayerFallbackView').then((m) => ({
-    default: m.MediaPlayerFallbackView,
   }))
 );
 const AiCoreHubView = lazy(() =>
@@ -1972,6 +1958,38 @@ export default function App() {
     return mod;
   }, [installedRonaModules, slotLoadBypass]);
 
+  // Only expose modular slot tiles (Lana, 게임, 언어 복구, 미디어) once their OTA module is installed & enabled.
+  const visibleCartridges = useMemo(() => {
+    const slotMap: Record<string, RonaInstalledModuleRecord | null> = {
+      'pack-sd-studio': activeLanaSlotMod,
+      'pack-rpgmaker': activeGameSlotMod,
+      'pack-locale': activeEncodingSlotMod,
+      'pack-media': activeMediaSlotMod,
+    };
+    const out: KoraCartridge[] = [];
+    for (const c of cartridges) {
+      if (Object.prototype.hasOwnProperty.call(slotMap, c.id)) {
+        const mod = slotMap[c.id];
+        if (!mod) continue;
+        out.push({
+          ...c,
+          mounted: true,
+          version: mod.activeVersion,
+          subtitle: mod.description || c.subtitle,
+        });
+      } else {
+        out.push(c);
+      }
+    }
+    return out;
+  }, [
+    cartridges,
+    activeLanaSlotMod,
+    activeGameSlotMod,
+    activeEncodingSlotMod,
+    activeMediaSlotMod,
+  ]);
+
   const handleUpsertModuleLtm = useCallback((nodes: LtmMemoryNode[]) => {
     setLtmMemories((prev) => {
       const byId = new Map(prev.map((m) => [m.id, m]));
@@ -2615,7 +2633,7 @@ export default function App() {
             <HomeLauncher
               models={models}
               settings={settings}
-              cartridges={cartridges}
+              cartridges={visibleCartridges}
               activePresetName={presets.find((p) => p.id === activePresetId)?.name}
               presetCount={presets.length}
               isLaunching={homeLaunching}
@@ -2923,18 +2941,32 @@ export default function App() {
                   }}
                 />
               ) : (
-                <SdStudioView
-                  settings={settings}
-                  models={models}
-                  activeCharacter={
-                    characters.find((c) => c.id === activeCharId) || characters[0] || null
-                  }
-                  onUpdateSettings={updateSettings}
-                  onBack={() => stepBackNavigation('ui')}
-                  onOpenGallery={() => navigateToTab('image')}
-                  onOpenSettings={() => navigateToTab('settings')}
-                  onOpenModelHub={openModelHubWithContext}
-                />
+                <div className="kora-studio-canvas flex-1 flex items-center justify-center p-5">
+                  <div className="kora-surface max-w-sm w-full rounded-2xl p-5 text-center space-y-3">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Lana 모듈이 설치되어 있지 않습니다
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      앱 관리에서 Lana 모듈을 설치하면 이미지 생성 기능을 바로 사용할 수 있습니다.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => navigateToTab('home')}
+                        className="kora-btn-glass h-10 rounded-xl text-xs font-semibold"
+                      >
+                        홈으로
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVaultOpen(true)}
+                        className="kora-btn-primary h-10 rounded-xl text-xs font-semibold"
+                      >
+                        앱 관리 열기
+                      </button>
+                    </div>
+                  </div>
+                </div>
               ))}
 
             {activeTab === 'webui' && (
@@ -3043,12 +3075,32 @@ export default function App() {
                   }}
                 />
               ) : (
-                <RpgMakerPlayerView
-                  settings={settings}
-                  models={models}
-                  onOpenLocaleEmulator={() => navigateToTab('locale')}
-                  onImmersiveChange={setImmersiveGameActive}
-                />
+                <div className="kora-studio-canvas flex-1 flex items-center justify-center p-5">
+                  <div className="kora-surface max-w-sm w-full rounded-2xl p-5 text-center space-y-3">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      게임 모듈이 설치되어 있지 않습니다
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      앱 관리에서 게임 모듈을 설치하면 바로 실행할 수 있습니다.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => navigateToTab('home')}
+                        className="kora-btn-glass h-10 rounded-xl text-xs font-semibold"
+                      >
+                        홈으로
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVaultOpen(true)}
+                        className="kora-btn-primary h-10 rounded-xl text-xs font-semibold"
+                      >
+                        앱 관리 열기
+                      </button>
+                    </div>
+                  </div>
+                </div>
               ))}
 
             {activeTab === 'locale' &&
@@ -3087,9 +3139,32 @@ export default function App() {
                   }}
                 />
               ) : (
-                <LocaleEmulatorView
-                  onOpenRpgMaker={() => navigateToTab('rpgmaker')}
-                />
+                <div className="kora-studio-canvas flex-1 flex items-center justify-center p-5">
+                  <div className="kora-surface max-w-sm w-full rounded-2xl p-5 text-center space-y-3">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      언어 복구 모듈이 설치되어 있지 않습니다
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      앱 관리에서 언어 복구 모듈을 설치하면 바로 사용할 수 있습니다.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => navigateToTab('home')}
+                        className="kora-btn-glass h-10 rounded-xl text-xs font-semibold"
+                      >
+                        홈으로
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVaultOpen(true)}
+                        className="kora-btn-primary h-10 rounded-xl text-xs font-semibold"
+                      >
+                        앱 관리 열기
+                      </button>
+                    </div>
+                  </div>
+                </div>
               ))}
 
             {activeTab === 'media' &&
@@ -3128,9 +3203,32 @@ export default function App() {
                   }}
                 />
               ) : (
-                <MediaPlayerFallbackView
-                  onOpenVaultModal={() => setVaultOpen(true)}
-                />
+                <div className="kora-studio-canvas flex-1 flex items-center justify-center p-5">
+                  <div className="kora-surface max-w-sm w-full rounded-2xl p-5 text-center space-y-3">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      미디어 모듈이 설치되어 있지 않습니다
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      앱 관리에서 미디어 모듈을 설치하면 영상 재생과 장면 찾기를 사용할 수 있습니다.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => navigateToTab('home')}
+                        className="kora-btn-glass h-10 rounded-xl text-xs font-semibold"
+                      >
+                        홈으로
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVaultOpen(true)}
+                        className="kora-btn-primary h-10 rounded-xl text-xs font-semibold"
+                      >
+                        앱 관리 열기
+                      </button>
+                    </div>
+                  </div>
+                </div>
               ))}
 
             {activeTab === 'aicore' && (
@@ -3309,7 +3407,7 @@ export default function App() {
         open={drawerOpen}
         activeTab={activeTab}
         activePackId={activePackId}
-        cartridges={cartridges}
+        cartridges={visibleCartridges}
         theme={settings.theme}
         mlKitGenAi={settings.mlKitGenAi}
         presetSummary={
@@ -3334,7 +3432,7 @@ export default function App() {
         <Suspense fallback={null}>
           <CartridgeVaultModal
             open={vaultOpen}
-            cartridges={cartridges}
+            cartridges={visibleCartridges}
             onClose={() => setVaultOpen(false)}
             onToggleMount={handleToggleMountCartridge}
             onAddCartridge={handleAddCartridge}
@@ -3388,7 +3486,7 @@ export default function App() {
                   </p>
                   <p className="text-[10.5px] text-slate-300 truncate">
                     {hubRegisteredToast.autoSlot === 'draft'
-                      ? 'RONA 비공개 보관함 격리 · 드래프트(-md) 자동 연결됨'
+                      ? '보관함에 저장 · 드래프트 모델로 자동 연결됨'
                       : `${hubRegisteredToast.badge} 자동 분류 완료`}
                   </p>
                 </div>

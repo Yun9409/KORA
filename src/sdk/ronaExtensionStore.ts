@@ -794,6 +794,16 @@ export function getActiveSlotOverrideModule(
   return matches[0];
 }
 
+export function isSlotModuleInstalledAndEnabled(slot: RonaModuleSlot): boolean {
+  return Boolean(getActiveSlotOverrideModule(slot));
+}
+
+export function assertSlotModuleInstalled(slot: RonaModuleSlot, label: string): void {
+  if (!isSlotModuleInstalledAndEnabled(slot)) {
+    throw new Error(`${label} 모듈이 설치되어 있지 않습니다. 앱 관리에서 먼저 설치해 주세요.`);
+  }
+}
+
 export function getEnabledBackgroundModules(): RonaInstalledModuleRecord[] {
   return getInstalledRonaModules().filter(
     (m) =>

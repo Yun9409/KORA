@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, Globe, Images, RefreshCw, RotateCcw, Square } from 'lucide-react';
+import { ExternalLink, Globe, Images, RefreshCw, Square } from 'lucide-react';
 import {
   exportActiveKoreanTagCsv,
   loadActiveKoreanTagDictionary,
@@ -269,14 +269,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       }
       if (!active) return;
       if (!extBundle?.entryHtml) {
-        if (slotOverrideRef.current) {
-          slotOverrideRef.current.onFallbackToBuiltin(
-            false,
-            '모듈 번들을 불러올 수 없어 내장 기본 화면으로 자동 복귀했습니다.'
-          );
-          return;
-        }
-        setErrorMsg('확장 팩 데이터를 찾을 수 없습니다. 앱 관리에서 다시 불러와 주세요.');
+        setErrorMsg('설치된 모듈 파일을 찾을 수 없습니다. 앱 관리에서 모듈을 다시 설치해 주세요.');
         return;
       }
       bundleRef.current = extBundle;
@@ -291,14 +284,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     loadApp()
       .catch((err) => {
         if (!active) return;
-        if (slotOverrideRef.current) {
-          slotOverrideRef.current.onFallbackToBuiltin(
-            false,
-            err instanceof Error ? err.message : '모듈 로드 실패로 내장 화면으로 복귀했습니다.'
-          );
-          return;
-        }
-        setErrorMsg(err instanceof Error ? err.message : '팩 로드 중 오류가 발생했습니다.');
+        setErrorMsg(err instanceof Error ? err.message : '모듈 로드 중 오류가 발생했습니다.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -641,16 +627,14 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         <div className="kora-surface max-w-md w-full rounded-2xl p-5 space-y-3">
           <h2 className="text-sm font-bold text-slate-900 dark:text-white">{pack.name}</h2>
           <p className="text-xs text-rose-500 leading-relaxed">{errorMsg}</p>
-          {slotOverride && (
-            <button
-              type="button"
-              onClick={() => slotOverride.onFallbackToBuiltin(true)}
-              className="kora-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              내장 기본 화면 사용
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="kora-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            다시 불러오기
+          </button>
         </div>
       </div>
     );
@@ -672,17 +656,6 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {slotOverride && (
-              <button
-                type="button"
-                onClick={() => slotOverride.onFallbackToBuiltin(true)}
-                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1 whitespace-nowrap"
-                title="이 모듈을 비활성화하고 본체 내장 기본 화면으로 전환"
-              >
-                <RotateCcw className="w-3 h-3 shrink-0" />
-                <span>내장 기본 화면</span>
-              </button>
-            )}
             {pack.kind === 'custom_webapp' && (
               <button
                 type="button"

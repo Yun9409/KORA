@@ -410,8 +410,8 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
               <input
                 type="number"
                 step={8}
-                min={256}
-                max={2048}
+                min={64}
+                max={4096}
                 value={width}
                 onChange={(e) => setWidth(Number(e.target.value) || 832)}
                 className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
@@ -424,8 +424,8 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
               <input
                 type="number"
                 step={8}
-                min={256}
-                max={2048}
+                min={64}
+                max={4096}
                 value={height}
                 onChange={(e) => setHeight(Number(e.target.value) || 1216)}
                 className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"

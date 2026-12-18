@@ -652,6 +652,25 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     });
 
+    // On-device EmbeddingGemma 2 (.litertlm) multimodal search engine (lazy-loaded only on user search, bfloat16/float32 ONLY)
+    private final KoraEmbeddingGemmaEngine embeddingGemmaEngine = new KoraEmbeddingGemmaEngine(
+        new KoraEmbeddingGemmaEngine.HostBridge() {
+            @Override
+            public Context getContext() {
+                return KoraOnDevicePlugin.this.getContext();
+            }
+
+            @Override
+            public void onBeforeEmbeddingLoad(long estimatedModelBytes) {
+                long avail = readRealMemoryStats().availBytes;
+                long needed = Math.max(512L * 1024L * 1024L, estimatedModelBytes + 384L * 1024L * 1024L);
+                if (avail > 0 && avail < needed) {
+                    ensureAllLocalEnginesUnloadedInternal("embeddingGemmaLowRam", true, false, null, false);
+                }
+            }
+        }
+    );
+
     // Short TTL cache for thermal sysfs/hwmon polling to avoid redundant file reads on every turn
     private final Object thermalCacheLock = new Object();
     private long lastThermalScanMs = 0L;
@@ -5162,6 +5181,9 @@ public class KoraOnDevicePlugin extends Plugin {
             if (unloadLiteRtInternal()) {
                 unloaded.add(prevLiteRtName.isEmpty() ? "LiteRT-LM" : prevLiteRtName);
             }
+            if (embeddingGemmaEngine.unload()) {
+                unloaded.add("EmbeddingGemma 2");
+            }
             if (!excludeAiCore && aiCoreBridge.unload()) {
                 unloaded.add("AICore (" + aiCoreBridge.getCachedModelName() + ")");
             }
@@ -9060,6 +9082,302 @@ public class KoraOnDevicePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    private File[] getEmbeddingModelRoots() {
+        List<File> roots = new ArrayList<>();
+        Context ctx = getContext();
+        if (ctx != null) {
+            File extFiles = ctx.getExternalFilesDir(null);
+            if (extFiles != null) {
+                roots.add(new File(extFiles, RonaVaultContract.RONA_VAULT_DIR + "/" + RonaVaultContract.KORA_VAULT_LLM_MODELS_SUBDIR));
+                roots.add(new File(extFiles, RonaVaultContract.RONA_VAULT_DIR));
+                roots.add(new File(extFiles, RonaVaultContract.KORA_VAULT_DIR + "/" + RonaVaultContract.KORA_VAULT_LLM_MODELS_SUBDIR));
+            }
+            roots.add(new File(ctx.getFilesDir(), RonaVaultContract.RONA_VAULT_DIR));
+        }
+        File extStorage = Environment.getExternalStorageDirectory();
+        if (extStorage != null) {
+            roots.add(new File(extStorage, "Download/" + RonaVaultContract.RONA_VAULT_DIR + "/" + RonaVaultContract.KORA_VAULT_LLM_MODELS_SUBDIR));
+            roots.add(new File(extStorage, "Download/" + RonaVaultContract.KORA_VAULT_DIR + "/" + RonaVaultContract.KORA_VAULT_LLM_MODELS_SUBDIR));
+            roots.add(new File(extStorage, "Download/RonaModels"));
+            roots.add(new File(extStorage, "Download/KoraModels"));
+        }
+        return roots.toArray(new File[0]);
+    }
+
+    private static void validateEmbeddingPrecisionArg(String requestedPrecision) {
+        String norm = requestedPrecision != null ? requestedPrecision.trim().toLowerCase(Locale.ROOT) : "";
+        if ("float16".equals(norm) || "fp16".equals(norm) || "f16".equals(norm) || "half".equals(norm)) {
+            throw new IllegalArgumentException("EmbeddingGemma 2는 bfloat16 또는 float32만 지원합니다.");
+        }
+        if (!norm.isEmpty() && !"auto".equals(norm)
+            && !KoraEmbeddingGemmaEngine.PRECISION_BFLOAT16.equals(norm)
+            && !KoraEmbeddingGemmaEngine.PRECISION_FLOAT32.equals(norm)) {
+            throw new IllegalArgumentException("지원하지 않는 정밀도입니다: " + requestedPrecision);
+        }
+    }
+
+    private File resolveEmbeddingModelFile(String explicitPath) {
+        if (explicitPath != null && !explicitPath.trim().isEmpty()) {
+            File f = new File(explicitPath.trim());
+            if (f.isFile() && f.canRead()) return f;
+        }
+        List<KoraEmbeddingGemmaEngine.ModelCandidate> cands =
+            KoraEmbeddingGemmaEngine.discoverEmbeddingModels(getEmbeddingModelRoots());
+        if (!cands.isEmpty()) {
+            return new File(cands.get(0).path);
+        }
+        return null;
+    }
+
+    @PluginMethod
+    public void getEmbeddingGemmaStatus(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                List<KoraEmbeddingGemmaEngine.ModelCandidate> cands =
+                    KoraEmbeddingGemmaEngine.discoverEmbeddingModels(getEmbeddingModelRoots());
+                JSArray modelsArr = new JSArray();
+                for (KoraEmbeddingGemmaEngine.ModelCandidate c : cands) {
+                    JSObject m = new JSObject();
+                    m.put("name", c.name);
+                    m.put("path", c.path);
+                    m.put("sizeBytes", c.sizeBytes);
+                    modelsArr.put(m);
+                }
+                JSArray allowed = new JSArray();
+                allowed.put(KoraEmbeddingGemmaEngine.PRECISION_BFLOAT16);
+                allowed.put(KoraEmbeddingGemmaEngine.PRECISION_FLOAT32);
+
+                JSObject ret = new JSObject();
+                ret.put("available", !cands.isEmpty());
+                ret.put("loaded", embeddingGemmaEngine.isLoaded());
+                ret.put("loadedModel", embeddingGemmaEngine.getLoadedModelName());
+                ret.put("backend", embeddingGemmaEngine.getActiveBackend());
+                ret.put("precision", embeddingGemmaEngine.getActivePrecision());
+                ret.put("allowedPrecisions", allowed);
+                ret.put("float16Forbidden", true);
+                ret.put("models", modelsArr);
+                call.resolve(ret);
+            } catch (Throwable e) {
+                call.reject("임베딩 상태 확인 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void unloadEmbeddingGemma(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            embeddingGemmaEngine.unload();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void embedWithEmbeddingGemma(PluginCall call) {
+        final String text = call.getString("text", "");
+        final String imageDataUrl = call.getString("imageDataUrl", "");
+        final String modelPath = call.getString("modelPath", "");
+        final String precision = call.getString("precision", "auto");
+        final boolean isQuery = safeBool(call, "isQuery", true);
+
+        try {
+            validateEmbeddingPrecisionArg(precision);
+        } catch (IllegalArgumentException e) {
+            call.reject(e.getMessage());
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File modelFile = resolveEmbeddingModelFile(modelPath);
+                if (modelFile == null) {
+                    call.reject("EmbeddingGemma 2(.litertlm) 모델이 기기에 설치되어 있지 않습니다.");
+                    return;
+                }
+                embeddingGemmaEngine.ensureLoaded(modelFile, "gpu", precision);
+                final float[] vec;
+                if (imageDataUrl != null && !imageDataUrl.trim().isEmpty()) {
+                    String rawB64 = imageDataUrl.contains(",")
+                        ? imageDataUrl.substring(imageDataUrl.indexOf(',') + 1)
+                        : imageDataUrl;
+                    byte[] imgBytes = Base64.decode(rawB64, Base64.DEFAULT);
+                    vec = embeddingGemmaEngine.embedImageBytes(imgBytes);
+                } else {
+                    vec = embeddingGemmaEngine.embedText(text, isQuery);
+                }
+                JSArray embArr = new JSArray();
+                for (float v : vec) {
+                    embArr.put((double) v);
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("embedding", embArr);
+                ret.put("dimension", vec.length);
+                ret.put("precision", embeddingGemmaEngine.getActivePrecision());
+                ret.put("backend", embeddingGemmaEngine.getActiveBackend());
+                ret.put("modelName", embeddingGemmaEngine.getLoadedModelName());
+                call.resolve(ret);
+            } catch (Throwable e) {
+                call.reject("임베딩 생성 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void searchGalleryWithEmbeddingGemma(PluginCall call) {
+        final String query = call.getString("query", "").trim();
+        final JSArray rawItems = call.getArray("items");
+        final int topK = Math.max(1, Math.min(100, safeInt(call, "topK", 24)));
+        final String modelPath = call.getString("modelPath", "");
+        final String precision = call.getString("precision", "auto");
+
+        if (query.isEmpty()) {
+            JSObject empty = new JSObject();
+            empty.put("ok", true);
+            empty.put("hits", new JSArray());
+            empty.put("precision", embeddingGemmaEngine.getActivePrecision());
+            call.resolve(empty);
+            return;
+        }
+        try {
+            validateEmbeddingPrecisionArg(precision);
+        } catch (IllegalArgumentException e) {
+            call.reject(e.getMessage());
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File modelFile = resolveEmbeddingModelFile(modelPath);
+                if (modelFile == null) {
+                    JSObject none = new JSObject();
+                    none.put("ok", false);
+                    none.put("available", false);
+                    none.put("hits", new JSArray());
+                    none.put("precision", KoraEmbeddingGemmaEngine.PRECISION_FLOAT32);
+                    call.resolve(none);
+                    return;
+                }
+                List<KoraEmbeddingGemmaEngine.ImageSearchItem> searchItems = new ArrayList<>();
+                if (rawItems != null) {
+                    for (int i = 0; i < rawItems.length(); i++) {
+                        JSONObject o = rawItems.optJSONObject(i);
+                        if (o == null) continue;
+                        String id = o.optString("id", "").trim();
+                        if (id.isEmpty()) continue;
+                        String filePath = o.optString("filePath", "").trim();
+                        String caption = o.optString("caption", "").trim();
+                        searchItems.add(new KoraEmbeddingGemmaEngine.ImageSearchItem(id, filePath, caption));
+                    }
+                }
+                List<KoraEmbeddingGemmaEngine.SearchHit> hits = embeddingGemmaEngine.searchImages(
+                    modelFile,
+                    query,
+                    searchItems,
+                    topK,
+                    precision
+                );
+                JSArray hitArr = new JSArray();
+                for (KoraEmbeddingGemmaEngine.SearchHit h : hits) {
+                    JSObject ho = new JSObject();
+                    ho.put("id", h.id);
+                    ho.put("score", h.score);
+                    ho.put("source", h.source);
+                    hitArr.put(ho);
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("available", true);
+                ret.put("hits", hitArr);
+                ret.put("precision", embeddingGemmaEngine.getActivePrecision());
+                ret.put("backend", embeddingGemmaEngine.getActiveBackend());
+                ret.put("modelName", embeddingGemmaEngine.getLoadedModelName());
+                call.resolve(ret);
+            } catch (Throwable e) {
+                call.reject("이미지 검색 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void searchMediaScenesWithEmbeddingGemma(PluginCall call) {
+        final String itemId = call.getString("itemId", "").trim();
+        final int trackIndex = safeInt(call, "trackIndex", 0);
+        final String query = call.getString("query", "").trim();
+        final int maxFrames = Math.max(4, Math.min(32, safeInt(call, "maxFrames", 18)));
+        final int topK = Math.max(1, Math.min(30, safeInt(call, "topK", 12)));
+        final String modelPath = call.getString("modelPath", "");
+        final String precision = call.getString("precision", "auto");
+
+        if (itemId.isEmpty() || query.isEmpty()) {
+            JSObject empty = new JSObject();
+            empty.put("ok", true);
+            empty.put("hits", new JSArray());
+            empty.put("usedEmbedding", false);
+            empty.put("precision", embeddingGemmaEngine.getActivePrecision());
+            call.resolve(empty);
+            return;
+        }
+        try {
+            validateEmbeddingPrecisionArg(precision);
+        } catch (IllegalArgumentException e) {
+            call.reject(e.getMessage());
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                Context ctx = getContext();
+                File target = KoraMediaVaultManager.resolveTrackFile(ctx, itemId, trackIndex, "");
+                if (target == null || !target.isFile()) {
+                    call.reject("대상 영상 파일을 찾을 수 없습니다.");
+                    return;
+                }
+                String baseName = target.getName();
+                int dotIdx = baseName.lastIndexOf('.');
+                String stem = dotIdx > 0 ? baseName.substring(0, dotIdx) : baseName;
+                File koSrt = new File(target.getParentFile(), stem + ".ko.srt");
+                File modelFile = resolveEmbeddingModelFile(modelPath);
+
+                List<KoraEmbeddingGemmaEngine.SearchHit> hits = embeddingGemmaEngine.searchVideoScenes(
+                    modelFile,
+                    target,
+                    koSrt.isFile() ? koSrt : null,
+                    query,
+                    maxFrames,
+                    topK,
+                    precision
+                );
+                JSArray hitArr = new JSArray();
+                for (KoraEmbeddingGemmaEngine.SearchHit h : hits) {
+                    JSObject ho = new JSObject();
+                    ho.put("itemId", itemId);
+                    ho.put("trackIndex", trackIndex);
+                    ho.put("title", target.getName());
+                    ho.put("timestampMs", h.timestampMs);
+                    ho.put("score", h.score);
+                    ho.put("source", h.source);
+                    ho.put("snippet", h.snippet);
+                    hitArr.put(ho);
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("hits", hitArr);
+                ret.put("usedEmbedding", modelFile != null && modelFile.isFile());
+                ret.put("precision", embeddingGemmaEngine.getActivePrecision());
+                ret.put("backend", embeddingGemmaEngine.getActiveBackend());
+                ret.put("modelName", embeddingGemmaEngine.getLoadedModelName());
+                if (modelFile == null && hits.isEmpty()) {
+                    ret.put("message", "일치하는 자막이 없습니다. EmbeddingGemma 2 모델을 추가하면 영상 장면까지 함께 찾을 수 있습니다.");
+                }
+                call.resolve(ret);
+            } catch (Throwable e) {
+                call.reject("장면 찾기 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            }
+        });
     }
     @PluginMethod
     public void checkAiCoreStatus(PluginCall call) {

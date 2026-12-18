@@ -399,7 +399,9 @@ export function buildRonaBootstrapScript(options: {
       list: function (opts) { return sendRpc('gallery.list', opts || {}); },
       save: function (input) { return sendRpc('gallery.save', input || {}); },
       pick: function (opts) { return sendRpc('gallery.pick', opts || {}); },
-      open: function () { return sendRpc('gallery.open'); }
+      open: function () { return sendRpc('gallery.open'); },
+      search: function (opts) { return sendRpc('gallery.search', opts || {}); },
+      getEmbeddingStatus: function () { return sendRpc('gallery.getEmbeddingStatus'); }
     },
     memories: {
       list: function (opts) { return sendRpc('memories.list', opts || {}); },
@@ -535,7 +537,9 @@ export function buildRonaBootstrapScript(options: {
           });
         });
       },
-      clearSubtitleCache: function (opts) { return sendRpc('media.clearSubtitleCache', opts || {}); }
+      clearSubtitleCache: function (opts) { return sendRpc('media.clearSubtitleCache', opts || {}); },
+      searchScenes: function (opts) { return sendRpc('media.searchScenes', opts || {}); },
+      getEmbeddingStatus: function () { return sendRpc('media.getEmbeddingStatus'); }
     },
     audio: {
       speak: function (text, opts) { return sendRpc('audio.speak', Object.assign({ text: text }, opts || {})); },

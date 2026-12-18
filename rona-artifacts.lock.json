@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-18T03:31:07.252Z",
+  "generatedAt": "2026-12-18T04:42:42.602Z",
   "owner": "Yun9409",
   "releaseBaseline": "v1.0.0",
   "artifacts": {
@@ -26,28 +26,28 @@
       ]
     },
     "rona-engine-llamacpp": {
-      "version": "1.0.0",
-      "tag": "v1.0.0",
+      "version": "1.0.1",
+      "tag": "v1.0.1",
       "repo": "Yun9409/rona-engine-llamacpp",
       "kind": "native-so-zip",
       "targetDir": "android/app/src/main/jniLibs/arm64-v8a",
       "upstream": {
-        "sha": "77d428cd108ce44220489bd8539ee296d18db498",
-        "shortSha": "77d428c",
-        "commitDate": "2026-12-17T12:36:13+02:00"
+        "sha": "",
+        "shortSha": "",
+        "commitDate": ""
       },
       "assets": [
         {
-          "name": "rona-engine-llamacpp-arm64-v8a-v1.0.0.zip",
-          "url": "https://github.com/Yun9409/rona-engine-llamacpp/releases/download/v1.0.0/rona-engine-llamacpp-arm64-v8a-v1.0.0.zip",
-          "size": 19445400,
-          "sha256": "867cb213b581effff9ac8d3351bf41e2508503f6d7ab362ec67e6d8b72d1773c"
+          "name": "manifest.json",
+          "url": "https://github.com/Yun9409/rona-engine-llamacpp/releases/download/v1.0.1/manifest.json",
+          "size": 1136,
+          "sha256": "25103dc43b7fbc4a1f884051cc2667f87d58c454cca52099caad148b5d7c4e56"
         },
         {
-          "name": "manifest.json",
-          "url": "https://github.com/Yun9409/rona-engine-llamacpp/releases/download/v1.0.0/manifest.json",
-          "size": 1208,
-          "sha256": "f0c19e755ca4c88961dc33f2fff27c1d02031fc1405e7032a57afa3669a551a2"
+          "name": "rona-engine-llamacpp-arm64-v8a-v1.0.1.zip",
+          "url": "https://github.com/Yun9409/rona-engine-llamacpp/releases/download/v1.0.1/rona-engine-llamacpp-arm64-v8a-v1.0.1.zip",
+          "size": 18865818,
+          "sha256": "c867dc3d7e21518ce5dcf6a55936626b5c18c8c28f3a559b9bf950b9c9ac169c"
         }
       ]
     },
@@ -73,8 +73,8 @@
       ]
     },
     "rona-engine-litertlm": {
-      "version": "1.0.0",
-      "tag": "v1.0.0",
+      "version": "1.1.0",
+      "tag": "v1.1.0",
       "repo": "Yun9409/rona-engine-litertlm",
       "kind": "android-aar",
       "groupId": "com.rona",
@@ -82,22 +82,22 @@
       "liteRtLmVersion": "0.21.0",
       "assets": [
         {
-          "name": "rona-engine-litertlm-1.0.0.aar",
-          "url": "https://github.com/Yun9409/rona-engine-litertlm/releases/download/v1.0.0/rona-engine-litertlm-1.0.0.aar",
-          "size": 41909,
-          "sha256": "47454b6da0524324ac60c8da4514f590a667c865673db102e86200caba0a9873"
-        },
-        {
-          "name": "rona-engine-litertlm-1.0.0.pom",
-          "url": "https://github.com/Yun9409/rona-engine-litertlm/releases/download/v1.0.0/rona-engine-litertlm-1.0.0.pom",
-          "size": 1234,
-          "sha256": "aa81f2a3cc83eb254b14bcd0903ecbdfdc4e6b14f6e0b721ebe8ad3abb3a6bc2"
-        },
-        {
           "name": "litertlm-version.json",
-          "url": "https://github.com/Yun9409/rona-engine-litertlm/releases/download/v1.0.0/litertlm-version.json",
-          "size": 47,
-          "sha256": "58de4e5e418f20d1d66291b11d0f0dce9c80eb6c51f41ca3bcca25ca0fed4ea1"
+          "url": "https://github.com/Yun9409/rona-engine-litertlm/releases/download/v1.1.0/litertlm-version.json",
+          "size": 195,
+          "sha256": "fac2e4336092c4fa8d7e8e4c1e86dbf8dd8083faa7b361e574778b4fb950b7a8"
+        },
+        {
+          "name": "rona-engine-litertlm-1.1.0.aar",
+          "url": "https://github.com/Yun9409/rona-engine-litertlm/releases/download/v1.1.0/rona-engine-litertlm-1.1.0.aar",
+          "size": 60148,
+          "sha256": "550307c465ba995ae1dd5e0ae62cde019d6f8723b0a20637a2450eb3c7767cff"
+        },
+        {
+          "name": "rona-engine-litertlm-1.1.0.pom",
+          "url": "https://github.com/Yun9409/rona-engine-litertlm/releases/download/v1.1.0/rona-engine-litertlm-1.1.0.pom",
+          "size": 1234,
+          "sha256": "271ee157880e22ebdd42bb8333f51a53cd88be170a6803e01ee8e4b9a6c84cce"
         }
       ]
     },
@@ -332,17 +332,17 @@
       ]
     },
     "rona-core-image-hub": {
-      "version": "1.0.0",
-      "tag": "v1.0.0",
+      "version": "1.0.1",
+      "tag": "v1.0.1",
       "repo": "Yun9409/rona-core-image-hub",
       "kind": "npm-tgz",
       "npmName": "@rona/core-image-hub",
       "assets": [
         {
-          "name": "rona-core-image-hub-1.0.0.tgz",
-          "url": "https://github.com/Yun9409/rona-core-image-hub/releases/download/v1.0.0/rona-core-image-hub-1.0.0.tgz",
-          "size": 149605,
-          "sha256": "fd1b2dd39776872d515d24566c75eae23dbe31e8b387b0619c7bf8f428c302b6"
+          "name": "rona-core-image-hub-1.0.1.tgz",
+          "url": "https://github.com/Yun9409/rona-core-image-hub/releases/download/v1.0.1/rona-core-image-hub-1.0.1.tgz",
+          "size": 149606,
+          "sha256": "4ef09ead57dd9a6b17bfa6e54f469c9c2e2e8aea17a064bf9ea7624370ca9914"
         }
       ]
     },

@@ -938,6 +938,57 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     [items],
   );
 
+  const [gemmaScores, setGemmaScores] = useState<Map<string, number>>(() => new Map());
+  const [gemmaSearchActive, setGemmaSearchActive] = useState(false);
+
+  useEffect(() => {
+    const cleanQ = query.trim();
+    if (!cleanQ || !isNativeAndroidApp()) {
+      setGemmaScores(new Map());
+      setGemmaSearchActive(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void KoraOnDevice.searchGalleryWithEmbeddingGemma({
+        query: cleanQ,
+        items: items.slice(0, 160).map((it) => ({
+          id: it.id,
+          filePath: it.nativePath || '',
+          caption: [it.prompt, mlKitDescriptions[it.id], it.model, it.fileName]
+            .filter(Boolean)
+            .join(' '),
+        })),
+        topK: 48,
+        precision: 'auto',
+      })
+        .then((res) => {
+          if (cancelled) return;
+          if (res.ok && res.available && Array.isArray(res.hits) && res.hits.length > 0) {
+            const next = new Map<string, number>();
+            for (const h of res.hits) {
+              next.set(h.id, h.score);
+            }
+            setGemmaScores(next);
+            setGemmaSearchActive(true);
+          } else {
+            setGemmaScores(new Map());
+            setGemmaSearchActive(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setGemmaScores(new Map());
+            setGemmaSearchActive(false);
+          }
+        });
+    }, 320);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, items, mlKitDescriptions]);
+
   useEffect(() => {
     if (!query.trim() || !semanticSearchEnabled) return;
     scheduleGallerySemanticSearch({
@@ -976,18 +1027,31 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
         mlDesc.includes(q) ||
         meta.label.toLowerCase().includes(q);
       if (lexicalMatch) return true;
+      if (gemmaSearchActive && (gemmaScores.get(item.id) ?? 0) >= 0.2) return true;
       const sim = semanticResult.scores.get(item.id) ?? 0;
       return sim >= 0.42;
     });
-    if (q && semanticResult.active) {
+    if (q && (gemmaSearchActive || semanticResult.active)) {
       return [...list].sort((a, b) => {
+        const ga = gemmaScores.get(a.id) ?? 0;
+        const gb = gemmaScores.get(b.id) ?? 0;
+        if (gemmaSearchActive && ga !== gb) return gb - ga;
         const sa = semanticResult.scores.get(a.id) ?? 0;
         const sb = semanticResult.scores.get(b.id) ?? 0;
         return sb - sa;
       });
     }
     return list;
-  }, [items, sourceFilter, mediaFilter, query, mlKitDescriptions, semanticResult]);
+  }, [
+    items,
+    sourceFilter,
+    mediaFilter,
+    query,
+    mlKitDescriptions,
+    semanticResult,
+    gemmaSearchActive,
+    gemmaScores,
+  ]);
 
   useEffect(() => {
     setVisibleCount(60);
@@ -1626,11 +1690,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={
-                  semanticSearchEnabled && isMlKitFeatureUsable('embedding', settings)
-                    ? '시맨틱 · 프롬프트 · 파일명 검색'
-                    : '프롬프트 · 파일명 검색'
-                }
+                placeholder="이미지 내용 · 프롬프트 · 파일명 검색"
                 className="kora-input w-full h-8 pl-8 pr-2.5 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
               />
             </div>
