@@ -477,7 +477,7 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
     activeLoras: (settings.activeLoras || []).map((l) => ({
       id: l.id,
       name: resolveLoraDisplayName(l, rawLoraMap, assetNameMap),
-      path: l.filePath,
+      path: l.filePath || (typeof l.id === 'string' && l.id.startsWith('loras:') ? l.id : undefined),
       weight: l.weight,
       enabled: l.enabled !== false,
     })),
@@ -908,13 +908,31 @@ export function createRonaHostBridge(
       const rawLoras = Array.isArray(fields.activeLoras) ? fields.activeLoras : (fields.loras as unknown[]);
       patch.activeLoras = rawLoras
         .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
-        .map((l, idx) => ({
-          id: typeof l.id === 'string' && l.id ? l.id : `lora-${idx}-${Date.now()}`,
-          name: typeof l.name === 'string' ? l.name : 'LoRA',
-          weight: typeof l.weight === 'number' ? l.weight : 0.8,
-          filePath: typeof l.path === 'string' ? l.path : typeof l.filePath === 'string' ? l.filePath : undefined,
-          enabled: l.enabled !== false,
-        }));
+        .map((l, idx) => {
+          const rawWeight =
+            typeof l.weight === 'number'
+              ? l.weight
+              : typeof l.strength === 'number'
+                ? l.strength
+                : typeof l.multiplier === 'number'
+                  ? l.multiplier
+                  : Number(l.weight);
+          const rawPath =
+            typeof l.path === 'string' && l.path.trim()
+              ? l.path.trim()
+              : typeof l.filePath === 'string' && l.filePath.trim()
+                ? l.filePath.trim()
+                : typeof l.id === 'string' && l.id.trim().startsWith('loras:')
+                  ? l.id.trim()
+                  : undefined;
+          return {
+            id: typeof l.id === 'string' && l.id ? l.id : `lora-${idx}-${Date.now()}`,
+            name: typeof l.name === 'string' ? l.name : 'LoRA',
+            weight: Number.isFinite(rawWeight) ? rawWeight : 0.8,
+            filePath: rawPath,
+            enabled: l.enabled !== false,
+          };
+        });
     }
 
     let nextStudio = studio;

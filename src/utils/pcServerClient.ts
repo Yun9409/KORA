@@ -406,6 +406,7 @@ interface PcSdJob {
   height: number;
   model: string;
   outputFile: string | null;
+  warnings?: string[];
 }
 
 let activeImageAbort: AbortController | null = null;
@@ -446,8 +447,22 @@ export async function generatePcServerImage(
   const startedAt = Date.now();
   const sd = settings.sdStudio;
   const loras = (settings.activeLoras || [])
-    .filter((l) => l.enabled !== false && Number.isFinite(l.weight) && l.weight !== 0)
-    .map((l) => ({ id: l.filePath || '', name: l.name, weight: l.weight }));
+    .filter((l) => {
+      if (!l || l.enabled === false) return false;
+      const w = Number(l.weight);
+      return Number.isFinite(w) && w !== 0;
+    })
+    .map((l) => {
+      const rawPath = (l.filePath || '').trim();
+      const rawId = (l.id || '').trim();
+      const ref = rawPath || (rawId.startsWith('loras:') ? rawId : '');
+      return {
+        ...(ref ? { id: ref, path: ref } : {}),
+        name: l.name,
+        weight: Number(l.weight),
+        enabled: true,
+      };
+    });
   const body = {
     prompt: joinPrompt(settings.imgPromptPrefix, params.prompt),
     negative_prompt: params.negativePrompt ?? settings.imgNegativePrompt,
@@ -490,8 +505,16 @@ export async function generatePcServerImage(
         stage: job.stage,
         alive: job.status === 'running',
         accelerator: 'PC GPU 서버',
+        ...(Array.isArray(job.warnings) && job.warnings.length > 0
+          ? { fallbackReason: job.warnings.join(' / ') }
+          : {}),
       });
-      if (job.status === 'done') break;
+      if (job.status === 'done') {
+        if (Array.isArray(job.warnings) && job.warnings.length > 0) {
+          console.warn('[RONA PC Server] 이미지 생성 경고:', job.warnings);
+        }
+        break;
+      }
       if (job.status === 'cancelled') throw createAbortError();
       if (job.status === 'error') throw new Error(job.error || '이미지 생성에 실패했습니다.');
       await sleep(500);
