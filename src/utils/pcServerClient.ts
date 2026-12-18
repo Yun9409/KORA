@@ -57,16 +57,81 @@ export interface PcServerLlmPreset {
   extra_args: string;
 }
 
+export type PcServerSdLoraApplyMode = 'auto' | 'merge' | 'forward' | 'immediately' | 'at_runtime';
+
 export interface PcServerSdPreset {
-  flash_attn: boolean;
+  flash_attn: boolean | string;
+  flash_attn_mode?: string;
   offload_to_cpu: boolean;
   clip_on_cpu: boolean;
   vae_on_cpu: boolean;
   vae_tiling: boolean;
   vae_tile_size: number;
+  vae_tile_overlap?: number;
   weight_type: string;
+  lora_apply_mode?: PcServerSdLoraApplyMode;
+  prediction?: string;
+  vae_format?: string;
+  rng?: string;
+  tensor_type_rules?: string;
+  conditioning_cache_size?: number;
+  batched_cfg?: 'on' | 'off';
   threads: number;
   extra_args: string;
+}
+
+export interface PcServerSdEngineSettings extends PcServerSdPreset {
+  sd_unload_grace_sec: number;
+}
+
+export interface PcServerLlmEngineSettings extends PcServerLlmPreset {
+  llm_idle_timeout_sec: number;
+}
+
+export interface PcServerEngineSettingsResponse {
+  ok: boolean;
+  sdModelId: string;
+  llmModelId: string;
+  sd: PcServerSdEngineSettings;
+  llm: PcServerLlmEngineSettings;
+  sd_default: PcServerSdPreset;
+  llm_default: PcServerLlmPreset;
+  sd_models: Record<string, PcServerSdPreset>;
+  llm_models: Record<string, PcServerLlmPreset>;
+  server: {
+    llm_idle_timeout_sec: number;
+    sd_unload_grace_sec: number;
+  };
+  recommended?: { llm: PcServerLlmPreset; sd: PcServerSdPreset };
+  cpu?: { recommendedThreads: number; recommendedThreadsBatch: number; model: string };
+  engine?: {
+    state: string;
+    stateLabel: string;
+    llmRunning: boolean;
+    llmModelId: string;
+    llmModelName: string;
+    sdRunning: boolean;
+    sdModelName: string;
+  };
+  warnings?: string[];
+  sdInvalidated?: boolean;
+  llmRunning?: boolean;
+  llmBusy?: boolean;
+  llmReloadOnNextRequest?: boolean;
+  appliedMessage?: string;
+}
+
+export interface PcServerEngineSettingsPatch {
+  sdModelId?: string;
+  llmModelId?: string;
+  resetSdModel?: boolean;
+  resetLlmModel?: boolean;
+  sd?: Partial<PcServerSdEngineSettings>;
+  llm?: Partial<PcServerLlmEngineSettings>;
+  server?: Partial<{
+    llm_idle_timeout_sec: number;
+    sd_unload_grace_sec: number;
+  }>;
 }
 
 export interface PcServerPresetsPayload {
@@ -222,7 +287,7 @@ async function pcFetch(
   } catch (err) {
     if (outer?.aborted) throw createAbortError();
     if (ctrl.signal.aborted) throw new Error('PC 서버 응답 시간이 초과되었습니다. 주소와 방화벽을 확인해 주세요.');
-    throw new Error(`PC 서버에 연결하지 못했습니다. 주소와 네트워크를 확인해 주세요. (${err instanceof Error ? err.message : String(err)})`);
+    throw new Error('PC 서버에 연결하지 못했습니다. 서버 실행 여부와 네트워크 주소를 확인해 주세요.');
   } finally {
     clearTimeout(timer);
     outer?.removeEventListener('abort', onOuterAbort);
@@ -231,13 +296,14 @@ async function pcFetch(
 
 async function readError(res: Response): Promise<string> {
   if (res.status === 401) return 'PC 서버 인증에 실패했습니다. API 토큰을 확인해 주세요.';
+  if (res.status === 404) return 'PC 서버가 이 설정 API를 지원하지 않습니다. PC 서버를 최신 버전으로 업데이트해 주세요.';
   try {
     const data = (await res.json()) as { error?: { message?: string } };
     if (data?.error?.message) return data.error.message;
   } catch {
     /* 본문 없음 */
   }
-  return `PC 서버 오류 (${res.status})`;
+  return `PC 서버 요청에 실패했습니다. 응답 코드: ${res.status}`;
 }
 
 async function pcJson<T>(
@@ -276,6 +342,70 @@ export function savePcServerPresets(
   const out = pcJson<PcServerPresetsPayload>(settings, '/api/presets', { method: 'PUT', body: JSON.stringify(body) });
   void out.then((p) => rememberCtxHints(p)).catch(() => undefined);
   return out;
+}
+
+function rememberEngineCtxHints(p: Pick<PcServerEngineSettingsResponse, 'llm_default' | 'llm_models'>) {
+  ctxHints.set('__default__', p.llm_default.ctx_size);
+  for (const [id, preset] of Object.entries(p.llm_models || {})) ctxHints.set(id, preset.ctx_size);
+}
+
+/** PC 서버의 SD·LLM 엔진 설정 전체를 조회합니다. 구버전 서버에서는 기존 프리셋·설정 경로로 자동 폴백합니다. */
+export async function fetchPcServerEngineSettings(
+  settings: PcSettings,
+  opts: { sdModelId?: string; llmModelId?: string; signal?: AbortSignal } = {}
+): Promise<PcServerEngineSettingsResponse> {
+  const params = new URLSearchParams();
+  if (opts.sdModelId) params.set('sdModel', opts.sdModelId);
+  if (opts.llmModelId) params.set('llmModel', opts.llmModelId);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const res = await pcFetch(settings, `/api/engine/settings${qs}`, { signal: opts.signal });
+  if (res.status === 404) {
+    const [pre, cfg] = await Promise.all([
+      fetchPcServerPresets(settings),
+      pcJson<{ llm_idle_timeout_sec?: number; sd_unload_grace_sec?: number }>(settings, '/api/config', {
+        signal: opts.signal,
+      }).catch(() => ({ llm_idle_timeout_sec: 300, sd_unload_grace_sec: 0 })),
+    ]);
+    const idleSec = typeof cfg.llm_idle_timeout_sec === 'number' ? cfg.llm_idle_timeout_sec : 300;
+    const graceSec = typeof cfg.sd_unload_grace_sec === 'number' ? cfg.sd_unload_grace_sec : 0;
+    const sdModelId = opts.sdModelId || '';
+    const llmModelId = opts.llmModelId || '';
+    const sdBase = (sdModelId && pre.sd[sdModelId]) || pre.sd_default;
+    const llmBase = (llmModelId && pre.llm[llmModelId]) || pre.llm_default;
+    const fallback: PcServerEngineSettingsResponse = {
+      ok: true,
+      sdModelId,
+      llmModelId,
+      sd: { ...sdBase, sd_unload_grace_sec: graceSec },
+      llm: { ...llmBase, llm_idle_timeout_sec: idleSec },
+      sd_default: pre.sd_default,
+      llm_default: pre.llm_default,
+      sd_models: pre.sd,
+      llm_models: pre.llm,
+      server: { llm_idle_timeout_sec: idleSec, sd_unload_grace_sec: graceSec },
+      recommended: pre.recommended,
+      cpu: pre.cpu,
+    };
+    rememberEngineCtxHints(fallback);
+    return fallback;
+  }
+  if (!res.ok) throw new Error(await readError(res));
+  const data = (await res.json()) as PcServerEngineSettingsResponse;
+  rememberEngineCtxHints(data);
+  return data;
+}
+
+/** PC 서버의 SD·LLM 엔진 설정을 부분 업데이트해 PC의 config.json에 즉시 저장합니다. */
+export async function updatePcServerEngineSettings(
+  settings: PcSettings,
+  patch: PcServerEngineSettingsPatch
+): Promise<PcServerEngineSettingsResponse> {
+  const data = await pcJson<PcServerEngineSettingsResponse>(settings, '/api/engine/settings', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  rememberEngineCtxHints(data);
+  return data;
 }
 
 export async function unloadPcServerEngine(settings: PcSettings): Promise<void> {

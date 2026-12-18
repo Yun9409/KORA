@@ -1,21 +1,41 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Check, Eye, EyeOff, Loader2, Plus, Power, RefreshCw, Save, Server, Sparkles, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
+  Loader2,
+  Plus,
+  Power,
+  RefreshCw,
+  Save,
+  Server,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import type { RonaServerModelItem, RonaServerModelsCatalog } from '../sdk/ronaSdkTypes';
 import type { ActiveLoraItem, EngineSettings } from '../types/studio';
 import { NumericInput } from './NumericInput';
 import {
   describePcServerStatus,
+  fetchPcServerEngineSettings,
   fetchPcServerModels,
-  fetchPcServerPresets,
   hasPcServerConfigured,
   isPcServerImage,
   isPcServerLlm,
-  savePcServerPresets,
   setPcServerCtxHint,
   testPcServerConnection,
   unloadPcServerEngine,
+  updatePcServerEngineSettings,
+  type PcServerEngineSettingsResponse,
+  type PcServerLlmEngineSettings,
   type PcServerLlmPreset,
-  type PcServerPresetsPayload,
+  type PcServerSdEngineSettings,
+  type PcServerSdLoraApplyMode,
   type PcServerSdPreset,
 } from '../utils/pcServerClient';
 
@@ -34,12 +54,13 @@ interface FieldDef {
   opts?: Array<[string, string]>;
   min?: number;
   max?: number;
-  step?: number;
+  fallbackOnEmpty?: number;
   hint?: string;
   numeric?: boolean;
   cats?: string[];
   chips?: Array<[string, string | number]>;
   recKey?: 'threads' | 'threads_batch';
+  visibleWhen?: (values: Record<string, unknown>) => boolean;
 }
 
 interface SectionDef {
@@ -47,40 +68,278 @@ interface SectionDef {
   fields: FieldDef[];
 }
 
-const KV_TYPES: Array<[string, string]> = ['f32', 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl', 'f8_e4m3'].map((v) => [v, v]);
+const KV_TYPES: Array<[string, string]> = ['f32', 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl', 'f8_e4m3'].map((v) => [
+  v,
+  v,
+]);
+
+const SD_FLASH_ATTN_PRESETS: Array<[string, string]> = [
+  ['off', '사용 안 함'],
+  ['off,diffusion=on,vae=on', '확산 + VAE 권장'],
+  ['off,diffusion=on', '확산만 사용'],
+  ['on', '전체 켜기'],
+  ['auto', '자동'],
+];
+
+const SD_LORA_APPLY_OPTS: Array<[string, string]> = [
+  ['auto', '자동 권장'],
+  ['merge', '가중치 병합'],
+  ['forward', '실행 시 적용'],
+];
+
+const SD_PREDICTION_OPTS: Array<[string, string]> = [
+  ['', '모델 기본값'],
+  ['eps', 'eps'],
+  ['v', 'v'],
+  ['edm_v', 'edm_v'],
+  ['flow', 'flow'],
+  ['flux_flow', 'flux_flow'],
+  ['sefi_flow', 'sefi_flow'],
+  ['minit2i_flow', 'minit2i_flow'],
+  ['sensenova_u1_flow', 'sensenova_u1_flow'],
+  ['flux3_flow', 'flux3_flow'],
+  ['h3_av_flow', 'h3_av_flow'],
+  ['ming_image_flow', 'ming_image_flow'],
+];
+
+const SD_VAE_FORMAT_OPTS: Array<[string, string]> = [
+  ['', '자동'],
+  ['flux', 'flux'],
+  ['sd3', 'sd3'],
+  ['flux2', 'flux2'],
+  ['wan', 'wan'],
+];
+
+const SD_RNG_OPTS: Array<[string, string]> = [
+  ['', '기본값'],
+  ['cuda', 'GPU 난수'],
+  ['cpu', 'CPU 난수'],
+  ['std_default', '표준 난수'],
+];
+
+const SD_PRIMARY_SECTIONS: SectionDef[] = [
+  {
+    title: '메모리 · 속도 최적화',
+    fields: [
+      {
+        key: 'vae_tiling',
+        label: 'VAE 타일링',
+        kind: 'bool',
+        hint: '고해상도 생성 시 VAE 메모리 부족을 줄입니다. 켜면 겹침 비율 0.125가 기본 적용됩니다.',
+      },
+      {
+        key: 'vae_tile_overlap',
+        label: 'VAE 타일 겹침 비율',
+        kind: 'float',
+        min: 0,
+        max: 0.99,
+        fallbackOnEmpty: 0.125,
+        chips: [
+          ['권장 0.125', 0.125],
+          ['0.25', 0.25],
+          ['0.5', 0.5],
+        ],
+        hint: 'VAE 타일링이 켜져 있을 때 타일 경계 겹침 비율입니다.',
+        visibleWhen: (v) => Boolean(v.vae_tiling),
+      },
+      {
+        key: 'vae_tile_size',
+        label: 'VAE 타일 크기',
+        kind: 'number',
+        min: 0,
+        max: 4096,
+        fallbackOnEmpty: 512,
+        chips: [
+          ['자동', 0],
+          ['256', 256],
+          ['512', 512],
+        ],
+        hint: '0이면 엔진 기본 크기를 사용합니다.',
+        visibleWhen: (v) => Boolean(v.vae_tiling),
+      },
+      {
+        key: 'vae_on_cpu',
+        label: 'VAE CPU 처리',
+        kind: 'bool',
+        hint: 'VAE 디코딩을 시스템 메모리에서 처리해 VRAM 사용량을 줄입니다.',
+      },
+      {
+        key: 'clip_on_cpu',
+        label: '텍스트 인코더 CPU 처리',
+        kind: 'bool',
+        hint: '텍스트 인코더를 CPU로 유지해 VRAM 여유를 확보합니다.',
+      },
+      {
+        key: 'offload_to_cpu',
+        label: '가중치 CPU 오프로드',
+        kind: 'bool',
+        hint: '모델 가중치를 RAM에 두고 필요한 시점에 GPU로 올려 실행합니다.',
+      },
+      {
+        key: 'lora_apply_mode',
+        label: 'LoRA 적용 방식',
+        kind: 'select',
+        opts: SD_LORA_APPLY_OPTS,
+        hint: '양자화 모델에서는 자동 권장 모드가 화질 저하를 방지합니다.',
+      },
+      {
+        key: 'flash_attn_select',
+        label: 'Flash Attention',
+        kind: 'select',
+        opts: SD_FLASH_ATTN_PRESETS,
+        hint: '확산 모델과 VAE에 Flash Attention을 적용해 속도와 메모리를 개선합니다.',
+      },
+      {
+        key: 'conditioning_cache_size',
+        label: '컨디셔닝 캐시 크기',
+        kind: 'number',
+        min: 0,
+        max: 128,
+        fallbackOnEmpty: 8,
+        chips: [
+          ['끄기', 0],
+          ['기본 8', 8],
+          ['16', 16],
+        ],
+        hint: '0이면 프롬프트 컨디셔닝 캐시를 사용하지 않습니다.',
+      },
+      {
+        key: 'batched_cfg',
+        label: '배치 CFG',
+        kind: 'select',
+        opts: [
+          ['off', '끔'],
+          ['on', '켬'],
+        ],
+        hint: '조건·비조건 CFG 연산을 한 번에 묶어 처리합니다. VRAM이 부족하면 끄세요.',
+      },
+    ],
+  },
+];
+
+const SD_ADVANCED_SECTIONS: SectionDef[] = [
+  {
+    title: '고급 이미지 엔진 옵션',
+    fields: [
+      { key: 'weight_type', label: '가중치 양자화 형식', kind: 'text', hint: '비우면 모델 기본값. 예: q8_0, q4_0, f16' },
+      { key: 'prediction', label: '예측 방식', kind: 'select', opts: SD_PREDICTION_OPTS },
+      { key: 'vae_format', label: 'VAE 형식', kind: 'select', opts: SD_VAE_FORMAT_OPTS },
+      { key: 'rng', label: '난수 생성기', kind: 'select', opts: SD_RNG_OPTS },
+      { key: 'tensor_type_rules', label: '텐서별 양자화 규칙', kind: 'text', hint: '비우면 기본 규칙을 사용합니다.' },
+      { key: 'threads', label: 'CPU 스레드 수', kind: 'number', min: 0, max: 512, hint: '0이면 자동', recKey: 'threads' },
+      {
+        key: 'sd_unload_grace_sec',
+        label: '생성 후 모델 유지 시간',
+        kind: 'number',
+        min: 0,
+        max: 3600,
+        chips: [
+          ['즉시 해제', 0],
+          ['30초', 30],
+          ['2분', 120],
+        ],
+        hint: '초 단위. 0이면 이미지 생성 직후 VRAM을 반환합니다.',
+      },
+      { key: 'extra_args', label: '추가 실행 옵션', kind: 'text', hint: '현재 PC 이미지 엔진이 지원하는 옵션만 전달됩니다.' },
+    ],
+  },
+];
 
 const LLM_SECTIONS: SectionDef[] = [
   {
-    title: '오프로드 · 메모리 배치',
+    title: '메모리 · 장치 배치',
     fields: [
-      { key: 'fit', label: '자동 적합 (--fit)', kind: 'select', opts: [['on', '켬'], ['off', '끔']], hint: 'VRAM에 맞게 레이어와 컨텍스트를 자동 조정합니다.' },
-      { key: 'fit_ctx', label: '최소 컨텍스트 하한 (--fitc)', kind: 'number', min: 256 },
-      { key: 'n_gpu_layers', label: 'GPU 레이어 수 (-ngl)', kind: 'ngl', hint: 'auto 또는 0~999' },
-      { key: 'cpu_moe', label: 'MoE 전문가 전체를 CPU로 (--cpu-moe)', kind: 'bool' },
-      { key: 'n_cpu_moe', label: 'MoE 앞쪽 N개 레이어만 CPU로 (--n-cpu-moe)', kind: 'number', min: 0, max: 999 },
+      {
+        key: 'fit',
+        label: '자동 메모리 맞춤',
+        kind: 'select',
+        opts: [
+          ['on', '켬'],
+          ['off', '끔'],
+        ],
+        hint: 'VRAM 여유에 맞게 레이어와 컨텍스트를 자동 조정합니다.',
+      },
+      { key: 'fit_ctx', label: '최소 컨텍스트 하한', kind: 'number', min: 256, max: 1048576, fallbackOnEmpty: 4096 },
+      { key: 'n_gpu_layers', label: 'GPU 레이어 수', kind: 'ngl', hint: 'auto 또는 0~999' },
+      { key: 'cpu_moe', label: 'MoE 전문가 전체 CPU 배치', kind: 'bool' },
+      { key: 'n_cpu_moe', label: 'CPU로 보낼 MoE 레이어 수', kind: 'number', min: 0, max: 999 },
       {
         key: 'override_tensor',
-        label: '텐서 단위 배치 (--override-tensor)',
+        label: '텐서 단위 배치 규칙',
         kind: 'lines',
-        hint: '한 줄에 하나. 예: .ffn_.*_exps.=CPU',
+        hint: '한 줄에 하나씩 입력합니다.',
         chips: [
-          ['MoE 전문가 → CPU', '.ffn_.*_exps.=CPU'],
-          ['FFN 전체 → CPU', '.ffn_.*=CPU'],
+          ['MoE 전문가 CPU', '.ffn_.*_exps.=CPU'],
+          ['FFN 전체 CPU', '.ffn_.*=CPU'],
         ],
       },
-      { key: 'kv_offload', label: 'KV 캐시를 GPU에 배치', kind: 'bool', hint: '끄면 KV 캐시가 시스템 메모리로 이동합니다.' },
-      { key: 'load_mode', label: '로딩 방식', kind: 'select', opts: [['mmap', 'mmap'], ['no-mmap', 'no-mmap'], ['mlock', 'mlock']] },
-      { key: 'split_mode', label: '멀티 GPU 분할 (--split-mode)', kind: 'select', opts: [['layer', 'layer'], ['row', 'row'], ['tensor', 'tensor'], ['none', 'none']] },
-      { key: 'main_gpu', label: '주 GPU 번호 (--main-gpu)', kind: 'number', min: 0, max: 63 },
+      {
+        key: 'kv_offload',
+        label: 'KV 캐시 GPU 배치',
+        kind: 'bool',
+        hint: '끄면 KV 캐시를 시스템 메모리에 배치합니다.',
+      },
+      {
+        key: 'load_mode',
+        label: '모델 로딩 방식',
+        kind: 'select',
+        opts: [
+          ['mmap', '메모리 매핑'],
+          ['no-mmap', '직접 읽기'],
+          ['mlock', '메모리 고정'],
+        ],
+      },
+      {
+        key: 'split_mode',
+        label: '멀티 GPU 분할',
+        kind: 'select',
+        opts: [
+          ['layer', '레이어 분할'],
+          ['row', '행 분할'],
+          ['tensor', '텐서 분할'],
+          ['none', '분할 안 함'],
+        ],
+      },
+      { key: 'main_gpu', label: '주 GPU 번호', kind: 'number', min: 0, max: 63 },
+      {
+        key: 'llm_idle_timeout_sec',
+        label: '미사용 시 자동 언로드 시간',
+        kind: 'number',
+        min: -1,
+        max: 86400,
+        fallbackOnEmpty: 300,
+        chips: [
+          ['1분', 60],
+          ['5분', 300],
+          ['15분', 900],
+          ['항상 유지', -1],
+        ],
+        hint: '초 단위. 0이면 응답 직후 종료, -1이면 메모리에 계속 유지합니다.',
+      },
     ],
   },
   {
     title: '어텐션 · KV 캐시',
     fields: [
-      { key: 'flash_attn', label: 'Flash Attention', kind: 'select', opts: [['auto', '자동'], ['on', '켬'], ['off', '끔']] },
+      {
+        key: 'flash_attn',
+        label: 'Flash Attention',
+        kind: 'select',
+        opts: [
+          ['auto', '자동'],
+          ['on', '켬'],
+          ['off', '끔'],
+        ],
+      },
       { key: 'cache_type_k', label: 'K 캐시 양자화', kind: 'select', opts: KV_TYPES },
-      { key: 'cache_type_v', label: 'V 캐시 양자화', kind: 'select', opts: KV_TYPES, hint: 'V 캐시를 양자화하면 Flash Attention이 필요합니다.' },
-      { key: 'swa_full', label: 'SWA 전체 확장 (--swa-full)', kind: 'bool' },
+      {
+        key: 'cache_type_v',
+        label: 'V 캐시 양자화',
+        kind: 'select',
+        opts: KV_TYPES,
+        hint: 'V 캐시 양자화는 Flash Attention이 켜져 있어야 동작합니다.',
+      },
+      { key: 'swa_full', label: '슬라이딩 윈도우 전체 확장', kind: 'bool' },
     ],
   },
   {
@@ -88,68 +347,125 @@ const LLM_SECTIONS: SectionDef[] = [
     fields: [
       {
         key: 'ctx_size',
-        label: '컨텍스트 길이 (--ctx-size)',
+        label: '컨텍스트 길이',
         kind: 'number',
         min: 256,
-        chips: [['2K', 2048], ['4K', 4096], ['8K', 8192], ['16K', 16384], ['32K', 32768], ['64K', 65536], ['128K', 131072], ['256K', 262144]],
+        max: 4194304,
+        fallbackOnEmpty: 8192,
+        chips: [
+          ['2K', 2048],
+          ['4K', 4096],
+          ['8K', 8192],
+          ['16K', 16384],
+          ['32K', 32768],
+          ['64K', 65536],
+          ['128K', 131072],
+          ['256K', 262144],
+        ],
       },
-      { key: 'batch_size', label: '배치 크기 (--batch-size)', kind: 'number', min: 1 },
-      { key: 'ubatch_size', label: '마이크로배치 (--ubatch-size)', kind: 'number', min: 1, chips: [['256 (8GB 권장)', 256], ['512', 512]] },
-      { key: 'parallel', label: '병렬 슬롯 (--parallel)', kind: 'number', min: 1, max: 64 },
-      { key: 'threads', label: 'CPU 스레드 (--threads)', kind: 'number', min: 0, hint: '0이면 자동', recKey: 'threads' },
-      { key: 'threads_batch', label: '배치 스레드 (--threads-batch)', kind: 'number', min: 0, hint: '0이면 자동', recKey: 'threads_batch' },
-      { key: 'prio', label: '프로세스 우선순위 (--prio)', kind: 'select', opts: [['-1', '낮음'], ['0', '보통'], ['1', '중간'], ['2', '높음'], ['3', '실시간']], numeric: true },
+      { key: 'batch_size', label: '배치 크기', kind: 'number', min: 1, max: 65536, fallbackOnEmpty: 2048 },
+      {
+        key: 'ubatch_size',
+        label: '마이크로배치 크기',
+        kind: 'number',
+        min: 1,
+        max: 65536,
+        fallbackOnEmpty: 512,
+        chips: [
+          ['256 권장', 256],
+          ['512', 512],
+        ],
+      },
+      { key: 'parallel', label: '병렬 슬롯 수', kind: 'number', min: 1, max: 64, fallbackOnEmpty: 1 },
+      { key: 'threads', label: 'CPU 스레드 수', kind: 'number', min: 0, max: 512, hint: '0이면 자동', recKey: 'threads' },
+      {
+        key: 'threads_batch',
+        label: '배치 처리 스레드 수',
+        kind: 'number',
+        min: 0,
+        max: 512,
+        hint: '0이면 자동',
+        recKey: 'threads_batch',
+      },
+      {
+        key: 'prio',
+        label: '프로세스 우선순위',
+        kind: 'select',
+        opts: [
+          ['-1', '낮음'],
+          ['0', '보통'],
+          ['1', '중간'],
+          ['2', '높음'],
+          ['3', '실시간'],
+        ],
+        numeric: true,
+      },
     ],
   },
   {
-    title: 'MTP · 투기적 디코딩',
+    title: '투기적 디코딩',
     fields: [
-      { key: 'speculative_mode', label: '방식', kind: 'select', opts: [['none', '사용 안 함'], ['draft-mtp', 'draft-mtp'], ['draft-model', '드래프트 모델']] },
-      { key: 'draft_model_id', label: '드래프트 · MTP 모델', kind: 'model', cats: ['draft_mtp', 'llm'], hint: '드래프트 폴더와 LLM 폴더의 GGUF에서 고릅니다.' },
-      { key: 'spec_draft_n_max', label: '최대 초안 토큰 (--spec-draft-n-max)', kind: 'number', min: 1, max: 256 },
-      { key: 'spec_draft_p_min', label: '최소 확률 (--spec-draft-p-min)', kind: 'float', min: 0, max: 1 },
+      {
+        key: 'speculative_mode',
+        label: '투기적 디코딩 방식',
+        kind: 'select',
+        opts: [
+          ['none', '사용 안 함'],
+          ['draft-mtp', 'MTP 내장 예측'],
+          ['draft-model', '드래프트 모델'],
+        ],
+      },
+      {
+        key: 'draft_model_id',
+        label: '드래프트 모델',
+        kind: 'model',
+        cats: ['draft_mtp', 'llm'],
+        hint: '드래프트 폴더와 LLM 폴더의 모델에서 선택합니다.',
+      },
+      { key: 'spec_draft_n_max', label: '최대 초안 토큰 수', kind: 'number', min: 1, max: 256, fallbackOnEmpty: 16 },
+      { key: 'spec_draft_p_min', label: '최소 채택 확률', kind: 'float', min: 0, max: 1, fallbackOnEmpty: 0.75 },
     ],
   },
   {
-    title: '템플릿 · 샘플링 · 고급',
+    title: '대화 템플릿 · 샘플링 기본값',
     fields: [
-      { key: 'jinja', label: 'Jinja 템플릿 (--jinja)', kind: 'bool' },
-      { key: 'enable_thinking', label: '추론(Thinking) 모드', kind: 'select', opts: [['auto', '모델 기본'], ['on', '켬'], ['off', '끔']] },
-      { key: 'temperature', label: 'temperature', kind: 'float', min: 0, max: 5 },
-      { key: 'top_p', label: 'top_p', kind: 'float', min: 0, max: 1 },
-      { key: 'top_k', label: 'top_k', kind: 'number', min: 0 },
-      { key: 'min_p', label: 'min_p', kind: 'float', min: 0, max: 1 },
-      { key: 'repeat_penalty', label: 'repeat_penalty', kind: 'float', min: 0, max: 5 },
-      { key: 'presence_penalty', label: 'presence_penalty', kind: 'float', min: -5, max: 5 },
-      { key: 'frequency_penalty', label: 'frequency_penalty', kind: 'float', min: -5, max: 5 },
-      { key: 'seed', label: 'seed', kind: 'number', min: -1, hint: '-1이면 매번 무작위' },
-      { key: 'max_tokens', label: 'max_tokens', kind: 'number', min: -1, hint: '-1이면 제한 없음' },
-      { key: 'extra_args', label: '추가 CLI 인자', kind: 'text', hint: '현재 llama-server가 지원하는 옵션만 전달됩니다.' },
-    ],
-  },
-];
-
-const SD_SECTIONS: SectionDef[] = [
-  {
-    title: '메모리 · 속도 (8GB VRAM 최적화)',
-    fields: [
-      { key: 'flash_attn', label: 'Flash Attention', kind: 'bool' },
-      { key: 'offload_to_cpu', label: '가중치 CPU 오프로드 (--offload-to-cpu)', kind: 'bool' },
-      { key: 'clip_on_cpu', label: '텍스트 인코더(CLIP) CPU 유지', kind: 'bool' },
-      { key: 'vae_on_cpu', label: 'VAE CPU 유지', kind: 'bool' },
-      { key: 'vae_tiling', label: 'VAE 타일링 (--vae-tiling)', kind: 'bool' },
-      { key: 'vae_tile_size', label: 'VAE 타일 크기(px)', kind: 'number', min: 0, max: 4096 },
-      { key: 'weight_type', label: '가중치 양자화 타입 (--type)', kind: 'text', hint: '비우면 모델 기본값. 예: q8_0, q4_0, f16' },
-      { key: 'threads', label: 'CPU 스레드', kind: 'number', min: 0, hint: '0이면 자동', recKey: 'threads' },
-      { key: 'extra_args', label: '추가 CLI 인자', kind: 'text' },
+      { key: 'jinja', label: 'Jinja 템플릿 사용', kind: 'bool' },
+      {
+        key: 'enable_thinking',
+        label: '추론 모드',
+        kind: 'select',
+        opts: [
+          ['auto', '모델 기본'],
+          ['on', '켬'],
+          ['off', '끔'],
+        ],
+      },
+      { key: 'temperature', label: '창의성 온도', kind: 'float', min: 0, max: 5, fallbackOnEmpty: 0.7 },
+      { key: 'top_p', label: '누적 확률 임계값', kind: 'float', min: 0, max: 1, fallbackOnEmpty: 0.95 },
+      { key: 'top_k', label: '상위 후보 개수', kind: 'number', min: 0, max: 100000, fallbackOnEmpty: 40 },
+      { key: 'min_p', label: '최소 확률 임계값', kind: 'float', min: 0, max: 1, fallbackOnEmpty: 0.05 },
+      { key: 'repeat_penalty', label: '반복 억제', kind: 'float', min: 0, max: 5, fallbackOnEmpty: 1.0 },
+      { key: 'presence_penalty', label: '등장 빈도 억제', kind: 'float', min: -5, max: 5, fallbackOnEmpty: 0 },
+      { key: 'frequency_penalty', label: '빈도 비례 억제', kind: 'float', min: -5, max: 5, fallbackOnEmpty: 0 },
+      { key: 'seed', label: '고정 시드', kind: 'number', min: -1, max: 4294967295, fallbackOnEmpty: -1, hint: '-1이면 매번 무작위' },
+      {
+        key: 'max_tokens',
+        label: '최대 응답 토큰 수',
+        kind: 'number',
+        min: -1,
+        max: 4194304,
+        fallbackOnEmpty: -1,
+        hint: '-1이면 제한 없음',
+      },
+      { key: 'extra_args', label: '추가 실행 옵션', kind: 'text', hint: '현재 PC LLM 엔진이 지원하는 옵션만 전달됩니다.' },
     ],
   },
 ];
 
 const V_CACHE_FA_FREE = ['f16', 'f32', 'bf16'];
 
-function applyLlmGuards(preset: PcServerLlmPreset): { preset: PcServerLlmPreset; notes: string[] } {
-  const p: PcServerLlmPreset = { ...preset };
+function applyLlmGuards<T extends PcServerLlmPreset>(preset: T): { preset: T; notes: string[] } {
+  const p: T = { ...preset };
   const notes: string[] = [];
   if (!V_CACHE_FA_FREE.includes(p.cache_type_v) && p.flash_attn === 'off') {
     p.flash_attn = 'on';
@@ -165,15 +481,56 @@ function applyLlmGuards(preset: PcServerLlmPreset): { preset: PcServerLlmPreset;
   return { preset: p, notes };
 }
 
+function normalizeSdLoraModeForUi(mode?: PcServerSdLoraApplyMode): PcServerSdLoraApplyMode {
+  if (mode === 'immediately') return 'merge';
+  if (mode === 'at_runtime') return 'forward';
+  if (mode === 'merge' || mode === 'forward' || mode === 'auto') return mode;
+  return 'auto';
+}
+
+function sdFlashAttnToSelectValue(sd: PcServerSdPreset): string {
+  const mode = (sd.flash_attn_mode || '').trim();
+  if (mode) return mode;
+  if (typeof sd.flash_attn === 'string') {
+    const clean = sd.flash_attn.trim();
+    if (!clean || clean.toLowerCase() === 'false' || clean === '0') return 'off';
+    if (clean.toLowerCase() === 'true' || clean === '1') return 'off,diffusion=on,vae=on';
+    return clean;
+  }
+  return sd.flash_attn ? 'off,diffusion=on,vae=on' : 'off';
+}
+
+function normalizeSdDraft(src: PcServerSdPreset, graceSec: number): PcServerSdEngineSettings {
+  return {
+    ...src,
+    flash_attn: src.flash_attn ?? false,
+    flash_attn_mode: src.flash_attn_mode ?? '',
+    vae_tile_overlap:
+      typeof src.vae_tile_overlap === 'number' && Number.isFinite(src.vae_tile_overlap) ? src.vae_tile_overlap : 0.125,
+    lora_apply_mode: normalizeSdLoraModeForUi(src.lora_apply_mode),
+    conditioning_cache_size:
+      typeof src.conditioning_cache_size === 'number' && Number.isFinite(src.conditioning_cache_size)
+        ? src.conditioning_cache_size
+        : 8,
+    batched_cfg: src.batched_cfg === 'on' ? 'on' : 'off',
+    prediction: src.prediction ?? '',
+    vae_format: src.vae_format ?? '',
+    rng: src.rng ?? '',
+    tensor_type_rules: src.tensor_type_rules ?? '',
+    sd_unload_grace_sec: typeof graceSec === 'number' && Number.isFinite(graceSec) ? graceSec : 0,
+  };
+}
+
 const inputCls = 'kora-input w-full h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100';
 const numCls = 'kora-input w-full h-10 px-3 rounded-xl text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100';
-const tileCls = 'rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-slate-900/[0.03] dark:bg-white/[0.03] p-3 space-y-2.5';
-const labelCls = 'text-[11px] font-semibold text-slate-600 dark:text-slate-300';
+const tileCls =
+  'rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-slate-900/[0.03] dark:bg-white/[0.03] p-3 space-y-2.5 min-w-0';
+const labelCls = 'text-[11px] font-semibold text-slate-600 dark:text-slate-300 break-words';
 const hintCls = 'text-[10.5px] text-slate-500 dark:text-slate-400 break-words';
 const btnCls =
-  'kora-btn-glass min-h-[36px] px-3 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50';
+  'kora-btn-glass min-h-[38px] px-3 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50';
 const btnPrimaryCls =
-  'kora-btn-primary min-h-[36px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50';
+  'kora-btn-primary min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50';
 const chipCls =
   'kora-btn-glass min-h-[28px] px-2.5 rounded-full text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap';
 
@@ -199,179 +556,200 @@ interface PresetFormProps {
 
 const PresetForm: React.FC<PresetFormProps> = ({ sections, values, catalog, rec, onChange }) => (
   <div className="space-y-3">
-    {sections.map((sec) => (
-      <div key={sec.title} className="space-y-2">
-        <p className="text-[11.5px] font-bold text-[var(--kora-accent-text)]">{sec.title}</p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {sec.fields.map((f) => {
-            const cur = values[f.key];
-            let control: React.ReactNode;
-            if (f.kind === 'bool') {
-              return (
-                <label key={f.key} className="kora-glass-tile flex items-center justify-between gap-3 px-3 py-2 rounded-xl min-w-0 cursor-pointer">
-                  <span className="min-w-0">
-                    <span className="block text-xs font-semibold text-slate-800 dark:text-slate-100 break-words">{f.label}</span>
-                    {f.hint && <span className={hintCls}>{f.hint}</span>}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(cur)}
-                    onChange={(e) => onChange(f.key, e.target.checked)}
-                    className="accent-[#3B9EFF] w-4 h-4 shrink-0"
-                  />
-                </label>
-              );
-            }
-            if (f.kind === 'select') {
-              control = (
-                <select
-                  value={String(cur)}
-                  onChange={(e) => onChange(f.key, f.numeric ? Number(e.target.value) : e.target.value)}
-                  className={inputCls}
-                >
-                  {(f.opts || []).map(([v, l]) => (
-                    <option key={v} value={v}>
-                      {l}
-                    </option>
-                  ))}
-                </select>
-              );
-            } else if (f.kind === 'number' || f.kind === 'float') {
-              control = (
-                <NumericInput
-                  value={typeof cur === 'number' ? cur : 0}
-                  min={f.min}
-                  max={f.max}
-                  allowFloat={f.kind === 'float'}
-                  allowMinusOne={f.min === -1}
-                  allowNegative={(f.min ?? 0) < 0}
-                  commitOnBlurOnly
-                  ariaLabel={f.label}
-                  onChange={(n) => onChange(f.key, n)}
-                  className={numCls}
-                />
-              );
-            } else if (f.kind === 'ngl') {
-              control = (
-                <input
-                  type="text"
-                  defaultValue={cur === 'auto' ? 'auto' : String(cur)}
-                  key={`ngl-${String(cur)}`}
-                  placeholder="auto"
-                  autoCapitalize="none"
-                  onBlur={(e) => {
-                    const t = e.target.value.trim().toLowerCase();
-                    onChange(f.key, t === '' || t === 'auto' ? 'auto' : Math.max(0, Math.min(999, Math.round(Number(t)) || 0)));
-                  }}
-                  className={numCls}
-                />
-              );
-            } else if (f.kind === 'lines') {
-              const arr = Array.isArray(cur) ? (cur as string[]) : [];
-              control = (
-                <textarea
-                  key={`lines-${arr.join('|')}`}
-                  defaultValue={arr.join('\n')}
-                  rows={3}
-                  spellCheck={false}
-                  onBlur={(e) =>
-                    onChange(
-                      f.key,
-                      e.target.value
-                        .split(/\r?\n/)
-                        .map((s) => s.trim())
-                        .filter(Boolean)
-                    )
-                  }
-                  className="kora-input w-full px-3 py-2 rounded-xl text-[11px] font-mono text-slate-900 dark:text-slate-100 resize-y"
-                />
-              );
-            } else if (f.kind === 'model') {
-              const models = (catalog?.models || []).filter((m) => (f.cats || []).includes(m.category));
-              control = (
-                <select value={String(cur || '')} onChange={(e) => onChange(f.key, e.target.value)} className={inputCls}>
-                  <option value="">선택 안 함</option>
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.displayName} ({fmtBytes(m.sizeBytes)})
-                    </option>
-                  ))}
-                </select>
-              );
-            } else {
-              control = (
-                <input
-                  type="text"
-                  value={String(cur ?? '')}
-                  onChange={(e) => onChange(f.key, e.target.value)}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  className={inputCls}
-                />
-              );
-            }
-            const chips: Array<[string, string | number]> = [...(f.chips || [])];
-            return (
-              <div key={f.key} className="space-y-1 min-w-0">
-                <label className={labelCls}>{f.label}</label>
-                {control}
-                {(chips.length > 0 || (f.recKey && rec)) && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {chips.map(([text, val]) => (
-                      <button
-                        key={text}
-                        type="button"
-                        className={chipCls}
-                        onClick={() => {
-                          if (f.kind === 'lines') {
-                            const arr = Array.isArray(cur) ? [...(cur as string[])] : [];
-                            if (!arr.includes(String(val))) arr.push(String(val));
-                            onChange(f.key, arr);
-                          } else {
-                            onChange(f.key, val);
-                          }
-                        }}
-                      >
-                        {text}
-                      </button>
+    {sections.map((sec) => {
+      const visibleFields = sec.fields.filter((f) => !f.visibleWhen || f.visibleWhen(values));
+      if (visibleFields.length === 0) return null;
+      return (
+        <div key={sec.title} className="space-y-2">
+          <p className="text-[11.5px] font-bold text-[var(--kora-accent-text)]">{sec.title}</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {visibleFields.map((f) => {
+              const cur = values[f.key];
+              let control: React.ReactNode;
+              if (f.kind === 'bool') {
+                return (
+                  <label
+                    key={f.key}
+                    className="kora-glass-tile flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl min-w-0 cursor-pointer"
+                  >
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold text-slate-800 dark:text-slate-100 break-words">{f.label}</span>
+                      {f.hint && <span className={`${hintCls} block mt-0.5`}>{f.hint}</span>}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cur)}
+                      onChange={(e) => onChange(f.key, e.target.checked)}
+                      className="accent-[#3B9EFF] w-4 h-4 shrink-0"
+                    />
+                  </label>
+                );
+              }
+              if (f.kind === 'select') {
+                const curStr = String(cur ?? '');
+                const baseOpts = f.opts || [];
+                const hasCurrent = baseOpts.some(([v]) => v === curStr);
+                const opts = hasCurrent || !curStr ? baseOpts : [...baseOpts, [curStr, curStr] as [string, string]];
+                control = (
+                  <select
+                    value={curStr}
+                    onChange={(e) => onChange(f.key, f.numeric ? Number(e.target.value) : e.target.value)}
+                    className={inputCls}
+                  >
+                    {opts.map(([v, l]) => (
+                      <option key={v} value={v}>
+                        {l}
+                      </option>
                     ))}
-                    {f.recKey && rec && (
-                      <button
-                        type="button"
-                        className={chipCls}
-                        onClick={() => onChange(f.key, f.recKey === 'threads' ? rec.recommendedThreads : rec.recommendedThreadsBatch)}
-                      >
-                        이 PC 권장 {f.recKey === 'threads' ? rec.recommendedThreads : rec.recommendedThreadsBatch}
-                      </button>
-                    )}
-                  </div>
-                )}
-                {f.hint && <p className={hintCls}>{f.hint}</p>}
-              </div>
-            );
-          })}
+                  </select>
+                );
+              } else if (f.kind === 'number' || f.kind === 'float') {
+                control = (
+                  <NumericInput
+                    value={typeof cur === 'number' && Number.isFinite(cur) ? cur : (f.fallbackOnEmpty ?? 0)}
+                    min={f.min}
+                    max={f.max}
+                    allowFloat={f.kind === 'float'}
+                    allowMinusOne={f.min === -1}
+                    allowNegative={(f.min ?? 0) < 0}
+                    fallbackOnEmpty={f.fallbackOnEmpty ?? 0}
+                    ariaLabel={f.label}
+                    onChange={(n) => onChange(f.key, n)}
+                    className={numCls}
+                  />
+                );
+              } else if (f.kind === 'ngl') {
+                control = (
+                  <input
+                    type="text"
+                    defaultValue={cur === 'auto' ? 'auto' : String(cur)}
+                    key={`ngl-${String(cur)}`}
+                    placeholder="auto"
+                    autoCapitalize="none"
+                    onBlur={(e) => {
+                      const t = e.target.value.trim().toLowerCase();
+                      onChange(f.key, t === '' || t === 'auto' ? 'auto' : Math.max(0, Math.min(999, Math.round(Number(t)) || 0)));
+                    }}
+                    className={numCls}
+                  />
+                );
+              } else if (f.kind === 'lines') {
+                const arr = Array.isArray(cur) ? (cur as string[]) : [];
+                control = (
+                  <textarea
+                    key={`lines-${arr.join('|')}`}
+                    defaultValue={arr.join('\n')}
+                    rows={3}
+                    spellCheck={false}
+                    onBlur={(e) =>
+                      onChange(
+                        f.key,
+                        e.target.value
+                          .split(/\r?\n/)
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                      )
+                    }
+                    className="kora-input w-full px-3 py-2 rounded-xl text-[11px] font-mono text-slate-900 dark:text-slate-100 resize-y"
+                  />
+                );
+              } else if (f.kind === 'model') {
+                const models = (catalog?.models || []).filter((m) => (f.cats || []).includes(m.category));
+                control = (
+                  <select value={String(cur || '')} onChange={(e) => onChange(f.key, e.target.value)} className={inputCls}>
+                    <option value="">선택 안 함</option>
+                    {models.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.displayName} ({fmtBytes(m.sizeBytes)})
+                      </option>
+                    ))}
+                  </select>
+                );
+              } else {
+                control = (
+                  <input
+                    type="text"
+                    value={String(cur ?? '')}
+                    onChange={(e) => onChange(f.key, e.target.value)}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className={inputCls}
+                  />
+                );
+              }
+              const chips: Array<[string, string | number]> = [...(f.chips || [])];
+              return (
+                <div key={f.key} className="space-y-1 min-w-0">
+                  <label className={labelCls}>{f.label}</label>
+                  {control}
+                  {(chips.length > 0 || (f.recKey && rec)) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {chips.map(([text, val]) => (
+                        <button
+                          key={text}
+                          type="button"
+                          className={chipCls}
+                          onClick={() => {
+                            if (f.kind === 'lines') {
+                              const arr = Array.isArray(cur) ? [...(cur as string[])] : [];
+                              if (!arr.includes(String(val))) arr.push(String(val));
+                              onChange(f.key, arr);
+                            } else {
+                              onChange(f.key, val);
+                            }
+                          }}
+                        >
+                          {text}
+                        </button>
+                      ))}
+                      {f.recKey && rec && (
+                        <button
+                          type="button"
+                          className={chipCls}
+                          onClick={() => onChange(f.key, f.recKey === 'threads' ? rec.recommendedThreads : rec.recommendedThreadsBatch)}
+                        >
+                          이 PC 권장 {f.recKey === 'threads' ? rec.recommendedThreads : rec.recommendedThreadsBatch}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {f.hint && <p className={hintCls}>{f.hint}</p>}
+                </div>
+              );
+            })}
+          </div>
         </div>
-      </div>
-    ))}
+      );
+    })}
   </div>
 );
 
 export const PcServerSettingsPanel: React.FC<PcServerSettingsPanelProps> = ({ mode, settings, onUpdateSettings }) => {
   const [showToken, setShowToken] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [loadingSettings, setLoadingSettings] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [probe, setProbe] = useState<{ ok: boolean; text: string } | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
   const [catalog, setCatalog] = useState<RonaServerModelsCatalog | null>(null);
-  const [presets, setPresets] = useState<PcServerPresetsPayload | null>(null);
-  const [llmDraft, setLlmDraft] = useState<PcServerLlmPreset | null>(null);
-  const [sdDraft, setSdDraft] = useState<PcServerSdPreset | null>(null);
+  const [engineData, setEngineData] = useState<PcServerEngineSettingsResponse | null>(null);
+  const [engineTab, setEngineTab] = useState<'image' | 'llm'>(mode);
+  const [sdScope, setSdScope] = useState<'default' | 'model'>('default');
+  const [llmScope, setLlmScope] = useState<'default' | 'model'>('default');
+  const [sdDraft, setSdDraft] = useState<PcServerSdEngineSettings | null>(null);
+  const [llmDraft, setLlmDraft] = useState<PcServerLlmEngineSettings | null>(null);
+  const [showAdvancedSd, setShowAdvancedSd] = useState(false);
   const [guardNotes, setGuardNotes] = useState<string[]>([]);
   const [loraPick, setLoraPick] = useState('');
 
   const configured = hasPcServerConfigured(settings);
   const llmModelId = settings.pcServerLlmModelId || '';
   const sdModelId = settings.pcServerSdModelId || '';
+
+  useEffect(() => {
+    setEngineTab(mode);
+  }, [mode]);
 
   const llmModels = useMemo(() => (catalog?.models || []).filter((m) => m.category === 'llm'), [catalog]);
   const imageModels = useMemo(
@@ -383,43 +761,71 @@ export const PcServerSettingsPanel: React.FC<PcServerSettingsPanelProps> = ({ mo
   const loadAll = useCallback(
     async (rescan = false) => {
       if (!hasPcServerConfigured(settings)) return;
-      const [cat, pre] = await Promise.all([fetchPcServerModels(settings, rescan), fetchPcServerPresets(settings)]);
-      setCatalog(cat);
-      setPresets(pre);
-      setPcServerCtxHint('__default__', pre.llm_default.ctx_size);
-      for (const [id, p] of Object.entries(pre.llm)) setPcServerCtxHint(id, p.ctx_size);
+      setLoadingSettings(true);
+      setLoadError(null);
+      try {
+        const [cat, eng] = await Promise.all([
+          fetchPcServerModels(settings, rescan),
+          fetchPcServerEngineSettings(settings, { sdModelId, llmModelId }),
+        ]);
+        setCatalog(cat);
+        setEngineData(eng);
+        setPcServerCtxHint('__default__', eng.llm_default.ctx_size);
+        for (const [id, p] of Object.entries(eng.llm_models || {})) setPcServerCtxHint(id, p.ctx_size);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLoadError(msg);
+        throw err;
+      } finally {
+        setLoadingSettings(false);
+      }
     },
-    [settings]
+    [settings, sdModelId, llmModelId]
   );
 
   useEffect(() => {
-    if (!configured) return;
-    let alive = true;
-    void loadAll()
-      .catch(() => undefined)
-      .finally(() => {
-        if (!alive) return;
-      });
-    return () => {
-      alive = false;
-    };
-    // 주소·토큰이 바뀔 때마다 다시 불러오지 않고, 처음 열릴 때만 시도합니다.
+    if (!configured) {
+      setEngineData(null);
+      setLoadError(null);
+      return;
+    }
+    void loadAll().catch(() => undefined);
+    // 주소·토큰 입력 도중 매 글자마다 요청하지 않고, 패널 진입·연결 설정 시점에 불러옵니다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, configured]);
 
-  // 프리셋 편집 초안: 모델이나 서버 프리셋이 바뀌면 새로 채웁니다.
+  // 선택된 모델에 전용 오버라이드가 이미 있으면 모델 범위, 없으면 기본값 범위로 자동 맞춤
   useEffect(() => {
-    if (!presets || mode !== 'llm') return;
-    const src = (llmModelId && presets.llm[llmModelId]) || presets.llm_default;
-    const g = applyLlmGuards(src);
-    setLlmDraft(g.preset);
-    setGuardNotes(g.notes);
-  }, [presets, llmModelId, mode]);
+    if (!engineData) return;
+    setSdScope(sdModelId && Boolean(engineData.sd_models?.[sdModelId]) ? 'model' : 'default');
+  }, [engineData, sdModelId]);
 
   useEffect(() => {
-    if (!presets || mode !== 'image') return;
-    setSdDraft((presets.sd[sdModelId] || presets.sd_default) as PcServerSdPreset);
-  }, [presets, sdModelId, mode]);
+    if (!engineData) return;
+    setLlmScope(llmModelId && Boolean(engineData.llm_models?.[llmModelId]) ? 'model' : 'default');
+  }, [engineData, llmModelId]);
+
+  // SD 편집 초안 동기화
+  useEffect(() => {
+    if (!engineData) return;
+    const src =
+      sdScope === 'model' && sdModelId
+        ? (engineData.sd_models?.[sdModelId] ?? engineData.sd_default)
+        : engineData.sd_default;
+    setSdDraft(normalizeSdDraft(src, engineData.server.sd_unload_grace_sec));
+  }, [engineData, sdModelId, sdScope]);
+
+  // LLM 편집 초안 동기화
+  useEffect(() => {
+    if (!engineData) return;
+    const src =
+      llmScope === 'model' && llmModelId
+        ? (engineData.llm_models?.[llmModelId] ?? engineData.llm_default)
+        : engineData.llm_default;
+    const g = applyLlmGuards({ ...src, llm_idle_timeout_sec: engineData.server.llm_idle_timeout_sec });
+    setLlmDraft(g.preset);
+    setGuardNotes(g.notes);
+  }, [engineData, llmModelId, llmScope]);
 
   const run = async (key: string, fn: () => Promise<void>) => {
     if (busy) return;
@@ -444,55 +850,114 @@ export const PcServerSettingsPanel: React.FC<PcServerSettingsPanelProps> = ({ mo
   const handleRescan = () =>
     run('rescan', async () => {
       await loadAll(true);
-      setNotice({ kind: 'ok', text: '서버의 모델 폴더를 다시 읽었습니다.' });
+      setNotice({ kind: 'ok', text: 'PC 서버의 모델 폴더를 다시 읽었습니다.' });
     });
 
   const handleUnload = () =>
     run('unload', async () => {
       await unloadPcServerEngine(settings);
-      setNotice({ kind: 'ok', text: '서버의 LLM과 이미지 엔진을 모두 종료하고 VRAM을 반환했습니다.' });
+      setNotice({ kind: 'ok', text: 'PC 서버의 LLM과 이미지 엔진을 모두 종료하고 VRAM을 반환했습니다.' });
     });
 
-  const rec = presets?.cpu ?? null;
+  const rec = engineData?.cpu ?? null;
+
+  const saveSd = () =>
+    run('save-sd', async () => {
+      if (!sdDraft) return;
+      const targetModelId = sdScope === 'model' && sdModelId ? sdModelId : '';
+      const out = await updatePcServerEngineSettings(settings, {
+        sdModelId: targetModelId || undefined,
+        sd: sdDraft,
+      });
+      setEngineData(out);
+      setNotice({
+        kind: 'ok',
+        text: out.appliedMessage || '저장됨 — 다음 이미지 생성부터 적용됩니다.',
+      });
+    });
+
+  const resetSdModelOverride = () =>
+    run('del-sd', async () => {
+      if (!sdModelId) return;
+      const out = await updatePcServerEngineSettings(settings, {
+        sdModelId,
+        resetSdModel: true,
+      });
+      setEngineData(out);
+      setSdScope('default');
+      setNotice({ kind: 'ok', text: '이 모델의 전용 이미지 설정을 지웠습니다. 전체 기본 설정이 적용됩니다.' });
+    });
 
   const saveLlm = () =>
     run('save-llm', async () => {
       if (!llmDraft) return;
       const g = applyLlmGuards(llmDraft);
-      const body = llmModelId ? { llm: { [llmModelId]: g.preset } } : { llm_default: g.preset };
-      const out = await savePcServerPresets(settings, body);
-      setPresets(out);
-      const w = out.warnings?.[llmModelId || 'llm_default'] || [];
-      setNotice({ kind: w.length ? 'warn' : 'ok', text: `서버에 저장했습니다.${w.length ? ` ${w.join(' ')}` : ''}` });
+      const targetModelId = llmScope === 'model' && llmModelId ? llmModelId : '';
+      const out = await updatePcServerEngineSettings(settings, {
+        llmModelId: targetModelId || undefined,
+        llm: g.preset,
+      });
+      setEngineData(out);
+      const warns = out.warnings || [];
+      const baseMsg = out.appliedMessage || '저장됨 — 다음 대화 로드부터 적용됩니다.';
+      setNotice({
+        kind: warns.length > 0 ? 'warn' : 'ok',
+        text: warns.length > 0 ? `${baseMsg} ${warns.join(' ')}` : baseMsg,
+      });
     });
 
-  const saveSd = () =>
-    run('save-sd', async () => {
-      if (!sdDraft) return;
-      const body = sdModelId ? { sd: { [sdModelId]: sdDraft } } : { sd_default: sdDraft };
-      const out = await savePcServerPresets(settings, body);
-      setPresets(out);
-      setNotice({ kind: 'ok', text: '서버에 저장했습니다.' });
-    });
-
-  const resetLlmPreset = () =>
+  const resetLlmModelOverride = () =>
     run('del-llm', async () => {
       if (!llmModelId) return;
-      const out = await savePcServerPresets(settings, { llm: { [llmModelId]: null } });
-      setPresets(out);
-      setNotice({ kind: 'ok', text: '이 모델의 저장된 설정을 지웠습니다. 기본 설정이 적용됩니다.' });
+      const out = await updatePcServerEngineSettings(settings, {
+        llmModelId,
+        resetLlmModel: true,
+      });
+      setEngineData(out);
+      setLlmScope('default');
+      setNotice({ kind: 'ok', text: '이 모델의 전용 LLM 설정을 지웠습니다. 전체 기본 설정이 적용됩니다.' });
     });
 
   const changeLlm = (key: string, value: unknown) => {
     setLlmDraft((prev) => {
       if (!prev) return prev;
-      const g = applyLlmGuards({ ...prev, [key]: value } as PcServerLlmPreset);
+      const g = applyLlmGuards({ ...prev, [key]: value } as PcServerLlmEngineSettings);
       setGuardNotes(g.notes);
       return g.preset;
     });
   };
 
-  const changeSd = (key: string, value: unknown) => setSdDraft((prev) => (prev ? ({ ...prev, [key]: value } as PcServerSdPreset) : prev));
+  const changeSd = (key: string, value: unknown) => {
+    setSdDraft((prev) => {
+      if (!prev) return prev;
+      if (key === 'flash_attn_select') {
+        const modeVal = String(value || 'off');
+        if (modeVal === 'off') {
+          return { ...prev, flash_attn: false, flash_attn_mode: '' };
+        }
+        return { ...prev, flash_attn: true, flash_attn_mode: modeVal };
+      }
+      if (key === 'vae_tiling') {
+        const on = Boolean(value);
+        const curOverlap =
+          typeof prev.vae_tile_overlap === 'number' && Number.isFinite(prev.vae_tile_overlap) ? prev.vae_tile_overlap : 0.125;
+        return {
+          ...prev,
+          vae_tiling: on,
+          vae_tile_overlap: on && curOverlap <= 0 ? 0.125 : curOverlap,
+        };
+      }
+      return { ...prev, [key]: value } as PcServerSdEngineSettings;
+    });
+  };
+
+  const sdFormValues = useMemo(() => {
+    if (!sdDraft) return null;
+    return {
+      ...sdDraft,
+      flash_attn_select: sdFlashAttnToSelectValue(sdDraft),
+    } as Record<string, unknown>;
+  }, [sdDraft]);
 
   const addLora = (id: string) => {
     const m = byCat(['loras']).find((x) => x.id === id);
@@ -531,10 +996,12 @@ export const PcServerSettingsPanel: React.FC<PcServerSettingsPanelProps> = ({ mo
   );
 
   const active = mode === 'llm' ? isPcServerLlm(settings) : isPcServerImage(settings);
+  const selectedSdName = sdModelId ? imageModels.find((m) => m.id === sdModelId)?.displayName || '선택한 모델' : '';
+  const selectedLlmName = llmModelId ? llmModels.find((m) => m.id === llmModelId)?.displayName || '선택한 모델' : '';
 
   return (
-    <div className="space-y-3">
-      {/* 연결 */}
+    <div className="space-y-3 min-w-0">
+      {/* PC 서버 연결 */}
       <div className={tileCls}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -609,6 +1076,7 @@ export const PcServerSettingsPanel: React.FC<PcServerSettingsPanelProps> = ({ mo
         )}
         {notice && (
           <div
+            role="status"
             className={`rounded-xl px-3 py-2 text-[11.5px] break-words border flex items-start gap-2 ${
               notice.kind === 'err'
                 ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300'
@@ -622,83 +1090,31 @@ export const PcServerSettingsPanel: React.FC<PcServerSettingsPanelProps> = ({ mo
           </div>
         )}
         <p className={hintCls}>
-          LAN 또는 Tailscale 주소를 입력하세요. Server 모드에서는 이 기기의 온디바이스 엔진을 전혀 올리지 않습니다.
+          LAN 또는 Tailscale 주소를 입력하세요. PC 서버 모드에서는 이 기기의 온디바이스 엔진 설정을 건드리지 않습니다.
         </p>
       </div>
 
+      {/* 현재 모드 모델 선택 */}
       {mode === 'llm' && (
-        <>
-          <div className={tileCls}>
-            <div className="space-y-1 min-w-0">
-              <label className={labelCls}>PC 서버 LLM 모델</label>
-              {modelSelect(
-                llmModelId,
-                llmModels,
-                (m) => onUpdateSettings({ pcServerLlmModelId: m?.id || '', pcServerLlmModelLabel: m?.displayName || '' }),
-                llmModels.length ? '서버 기본 모델 (첫 번째)' : '연결 확인 후 모델 목록이 표시됩니다'
-              )}
-              <p className={hintCls}>채팅 요청이 오면 서버가 모델을 자동으로 올리고, 설정한 시간 동안 쓰지 않으면 VRAM을 돌려줍니다.</p>
-            </div>
+        <div className={tileCls}>
+          <div className="space-y-1 min-w-0">
+            <label className={labelCls}>PC 서버 LLM 모델</label>
+            {modelSelect(
+              llmModelId,
+              llmModels,
+              (m) => onUpdateSettings({ pcServerLlmModelId: m?.id || '', pcServerLlmModelLabel: m?.displayName || '' }),
+              llmModels.length ? '서버 기본 모델' : '연결 확인 후 모델 목록이 표시됩니다'
+            )}
+            <p className={hintCls}>채팅 요청이 오면 서버가 모델을 자동으로 불러오고, 미사용 시간이 지나면 메모리를 반환합니다.</p>
           </div>
-
-          {llmDraft ? (
-            <div className={tileCls}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                  모델별 상세 설정 · {llmModelId ? llmModels.find((m) => m.id === llmModelId)?.displayName || '선택한 모델' : '기본값'}
-                </span>
-                {llmModelId && presets?.llm[llmModelId] && (
-                  <button type="button" disabled={Boolean(busy)} onClick={() => void resetLlmPreset()} className={`${btnCls} text-rose-500`}>
-                    <X className="w-3.5 h-3.5" />
-                    저장된 설정 삭제
-                  </button>
-                )}
-              </div>
-              {guardNotes.map((n) => (
-                <div key={n} className="rounded-xl px-3 py-2 text-[11.5px] bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 break-words">
-                  {n}
-                </div>
-              ))}
-              <PresetForm
-                sections={LLM_SECTIONS}
-                values={llmDraft as unknown as Record<string, unknown>}
-                catalog={catalog}
-                rec={rec}
-                onChange={changeLlm}
-              />
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
-                <button
-                  type="button"
-                  disabled={!presets?.recommended || Boolean(busy)}
-                  onClick={() => {
-                    if (!presets?.recommended) return;
-                    const g = applyLlmGuards(presets.recommended.llm);
-                    setLlmDraft(g.preset);
-                    setGuardNotes(g.notes);
-                    setNotice({ kind: 'ok', text: '8GB VRAM 추천값을 채웠습니다. [서버에 저장]을 눌러야 적용됩니다.' });
-                  }}
-                  className={btnCls}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  8GB VRAM 추천 프리셋
-                </button>
-                <button type="button" disabled={Boolean(busy)} onClick={() => void saveLlm()} className={btnPrimaryCls}>
-                  {busy === 'save-llm' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                  서버에 저장
-                </button>
-              </div>
-            </div>
-          ) : (
-            configured && <p className={hintCls}>[연결 확인]을 누르면 서버의 모델별 상세 설정을 불러옵니다.</p>
-          )}
-        </>
+        </div>
       )}
 
       {mode === 'image' && (
         <>
           <div className={tileCls}>
             <div className="space-y-1 min-w-0">
-              <label className={labelCls}>이미지 모델 (체크포인트 · 디퓨전)</label>
+              <label className={labelCls}>이미지 모델</label>
               {modelSelect(
                 sdModelId,
                 imageModels,
@@ -767,7 +1183,6 @@ export const PcServerSettingsPanel: React.FC<PcServerSettingsPanelProps> = ({ mo
                         max={2}
                         allowFloat
                         allowNegative
-                        commitOnBlurOnly
                         ariaLabel={`${l.name} 가중치`}
                         onChange={(n) =>
                           onUpdateSettings({
@@ -790,43 +1205,283 @@ export const PcServerSettingsPanel: React.FC<PcServerSettingsPanelProps> = ({ mo
               </div>
             )}
           </div>
+        </>
+      )}
 
-          {sdDraft ? (
-            <div className={tileCls}>
-              <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                모델별 이미지 설정 · {sdModelId ? imageModels.find((m) => m.id === sdModelId)?.displayName || '선택한 모델' : '기본값'}
-              </span>
-              <PresetForm
-                sections={SD_SECTIONS}
-                values={sdDraft as unknown as Record<string, unknown>}
-                catalog={catalog}
-                rec={rec}
-                onChange={changeSd}
-              />
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+      {/* PC 엔진 설정 (이미지 / LLM 통합 원격 관리) */}
+      {configured && (
+        <div className={tileCls}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-900 dark:text-white">PC 엔진 설정</p>
+              <p className={hintCls}>변경한 값은 PC에 즉시 저장되며 안드로이드 온디바이스 설정과 분리됩니다.</p>
+            </div>
+            <button
+              type="button"
+              disabled={loadingSettings || Boolean(busy)}
+              onClick={() => void loadAll().catch(() => undefined)}
+              className={`${btnCls} min-h-[32px] px-2.5 text-[11px]`}
+            >
+              {loadingSettings ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              다시 불러오기
+            </button>
+          </div>
+
+          {loadingSettings && !engineData && (
+            <div className="flex items-center gap-2 rounded-xl px-3 py-3 text-xs text-slate-600 dark:text-slate-300 bg-slate-500/8">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0 text-[var(--kora-accent-text)]" />
+              <span>PC 서버 엔진 설정을 불러오는 중입니다...</span>
+            </div>
+          )}
+
+          {loadError && !engineData && (
+            <div className="rounded-xl px-3 py-2.5 text-[11.5px] bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-300 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="min-w-0 break-words">{loadError}</span>
+            </div>
+          )}
+
+          {engineData && (
+            <>
+              {/* 이미지 / LLM 엔진 탭 전환 */}
+              <div
+                role="tablist"
+                aria-label="PC 엔진 설정 종류"
+                className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.05]"
+              >
                 <button
                   type="button"
-                  disabled={!presets?.recommended || Boolean(busy)}
-                  onClick={() => {
-                    if (!presets?.recommended) return;
-                    setSdDraft(presets.recommended.sd);
-                    setNotice({ kind: 'ok', text: '8GB VRAM 추천값을 채웠습니다. [서버에 저장]을 눌러야 적용됩니다.' });
-                  }}
-                  className={btnCls}
+                  role="tab"
+                  aria-selected={engineTab === 'image'}
+                  onClick={() => setEngineTab('image')}
+                  className={`min-h-[38px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 min-w-0 transition-colors ${
+                    engineTab === 'image'
+                      ? 'bg-white dark:bg-slate-800 text-[var(--kora-accent-text)] shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  8GB VRAM 추천 프리셋
+                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">PC 이미지 엔진 설정</span>
                 </button>
-                <button type="button" disabled={Boolean(busy)} onClick={() => void saveSd()} className={btnPrimaryCls}>
-                  {busy === 'save-sd' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                  서버에 저장
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={engineTab === 'llm'}
+                  onClick={() => setEngineTab('llm')}
+                  className={`min-h-[38px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 min-w-0 transition-colors ${
+                    engineTab === 'llm'
+                      ? 'bg-white dark:bg-slate-800 text-[var(--kora-accent-text)] shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Cpu className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">PC LLM 엔진 설정</span>
                 </button>
               </div>
-            </div>
-          ) : (
-            configured && <p className={hintCls}>[연결 확인]을 누르면 서버의 이미지 설정을 불러옵니다.</p>
+
+              {/* PC 이미지 엔진 설정 */}
+              {engineTab === 'image' && sdDraft && sdFormValues && (
+                <div className="space-y-3 pt-1 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white break-words">
+                        적용 대상 · {sdScope === 'model' && selectedSdName ? selectedSdName : '전체 기본 설정'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {sdModelId && (
+                        <div className="inline-flex rounded-lg bg-slate-900/[0.05] dark:bg-white/[0.06] p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setSdScope('default')}
+                            className={`px-2 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                              sdScope === 'default'
+                                ? 'bg-white dark:bg-slate-800 text-[var(--kora-accent-text)]'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            전체 기본
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSdScope('model')}
+                            className={`px-2 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                              sdScope === 'model'
+                                ? 'bg-white dark:bg-slate-800 text-[var(--kora-accent-text)]'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            선택 모델 전용
+                          </button>
+                        </div>
+                      )}
+                      {sdScope === 'model' && sdModelId && engineData.sd_models?.[sdModelId] && (
+                        <button
+                          type="button"
+                          disabled={Boolean(busy)}
+                          onClick={() => void resetSdModelOverride()}
+                          className={`${btnCls} min-h-[32px] px-2.5 text-[11px] text-rose-500`}
+                        >
+                          <X className="w-3 h-3" />
+                          전용 설정 삭제
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <PresetForm
+                    sections={SD_PRIMARY_SECTIONS}
+                    values={sdFormValues}
+                    catalog={catalog}
+                    rec={rec}
+                    onChange={changeSd}
+                  />
+
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedSd((v) => !v)}
+                      className={`${btnCls} w-full justify-between`}
+                    >
+                      <span>고급 이미지 옵션</span>
+                      {showAdvancedSd ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
+                    </button>
+                    {showAdvancedSd && (
+                      <div className="pt-2.5">
+                        <PresetForm
+                          sections={SD_ADVANCED_SECTIONS}
+                          values={sdFormValues}
+                          catalog={catalog}
+                          rec={rec}
+                          onChange={changeSd}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={!engineData.recommended || Boolean(busy)}
+                      onClick={() => {
+                        if (!engineData.recommended) return;
+                        setSdDraft(normalizeSdDraft(engineData.recommended.sd, sdDraft.sd_unload_grace_sec));
+                        setNotice({ kind: 'ok', text: '8GB VRAM 추천값을 채웠습니다. 저장 버튼을 눌러 PC에 반영하세요.' });
+                      }}
+                      className={btnCls}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      8GB VRAM 추천 프리셋
+                    </button>
+                    <button type="button" disabled={Boolean(busy)} onClick={() => void saveSd()} className={btnPrimaryCls}>
+                      {busy === 'save-sd' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                      {busy === 'save-sd' ? '저장 중...' : 'PC에 이미지 설정 저장'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* PC LLM 엔진 설정 */}
+              {engineTab === 'llm' && llmDraft && (
+                <div className="space-y-3 pt-1 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white break-words">
+                        적용 대상 · {llmScope === 'model' && selectedLlmName ? selectedLlmName : '전체 기본 설정'}
+                      </span>
+                      {engineData.engine?.llmRunning && (
+                        <p className={hintCls}>
+                          현재 실행 중인 모델: {engineData.engine.llmModelName || '불러옴'} · 저장 시 다음 대화 요청부터 새 설정으로 다시 불러옵니다.
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {llmModelId && (
+                        <div className="inline-flex rounded-lg bg-slate-900/[0.05] dark:bg-white/[0.06] p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setLlmScope('default')}
+                            className={`px-2 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                              llmScope === 'default'
+                                ? 'bg-white dark:bg-slate-800 text-[var(--kora-accent-text)]'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            전체 기본
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLlmScope('model')}
+                            className={`px-2 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                              llmScope === 'model'
+                                ? 'bg-white dark:bg-slate-800 text-[var(--kora-accent-text)]'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            선택 모델 전용
+                          </button>
+                        </div>
+                      )}
+                      {llmScope === 'model' && llmModelId && engineData.llm_models?.[llmModelId] && (
+                        <button
+                          type="button"
+                          disabled={Boolean(busy)}
+                          onClick={() => void resetLlmModelOverride()}
+                          className={`${btnCls} min-h-[32px] px-2.5 text-[11px] text-rose-500`}
+                        >
+                          <X className="w-3 h-3" />
+                          전용 설정 삭제
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {guardNotes.map((n) => (
+                    <div
+                      key={n}
+                      className="rounded-xl px-3 py-2 text-[11.5px] bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 break-words"
+                    >
+                      {n}
+                    </div>
+                  ))}
+
+                  <PresetForm
+                    sections={LLM_SECTIONS}
+                    values={llmDraft as unknown as Record<string, unknown>}
+                    catalog={catalog}
+                    rec={rec}
+                    onChange={changeLlm}
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={!engineData.recommended || Boolean(busy)}
+                      onClick={() => {
+                        if (!engineData.recommended) return;
+                        const g = applyLlmGuards({
+                          ...engineData.recommended.llm,
+                          llm_idle_timeout_sec: llmDraft.llm_idle_timeout_sec,
+                        });
+                        setLlmDraft(g.preset);
+                        setGuardNotes(g.notes);
+                        setNotice({ kind: 'ok', text: '8GB VRAM 추천값을 채웠습니다. 저장 버튼을 눌러 PC에 반영하세요.' });
+                      }}
+                      className={btnCls}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      8GB VRAM 추천 프리셋
+                    </button>
+                    <button type="button" disabled={Boolean(busy)} onClick={() => void saveLlm()} className={btnPrimaryCls}>
+                      {busy === 'save-llm' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                      {busy === 'save-llm' ? '저장 중...' : 'PC에 LLM 설정 저장'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
-        </>
+        </div>
       )}
     </div>
   );
