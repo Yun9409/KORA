@@ -1631,67 +1631,100 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
         </div>
 
         {/* Source Filters & Search */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {filterChips.map((chip) => {
-              const active = sourceFilter === chip.id;
-              return (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
+              {filterChips.map((chip) => {
+                const active = sourceFilter === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setSourceFilter(chip.id)}
+                    className={`h-8 px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 ${
+                      active
+                        ? 'kora-btn-primary bg-[#3B9EFF] text-white shadow-sm'
+                        : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <span>{chip.label}</span>
+                    <span className={`text-[10px] ${active ? 'text-white/85' : 'text-slate-400'}`}>
+                      {counts[chip.id]}
+                    </span>
+                  </button>
+                );
+              })}
+              {videoCount > 0 && (
+                <div className="flex items-center gap-1 pl-1.5 ml-0.5 border-l border-slate-200/70 dark:border-white/[0.08] shrink-0">
+                  {(
+                    [
+                      { id: 'all', label: '모든 미디어' },
+                      { id: 'image', label: '이미지' },
+                      { id: 'video', label: `영상 ${videoCount}` },
+                    ] as const
+                  ).map((m) => {
+                    const active = mediaFilter === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setMediaFilter(m.id)}
+                        className={`h-8 px-2.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
+                          active
+                            ? 'kora-glass-pill bg-indigo-500 text-white shadow-sm'
+                            : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {m.id === 'video' && <Film className="w-3 h-3 shrink-0" />}
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {items.length > 0 && (
+              confirmClearAll ? (
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleClearAll()}
+                    className="h-8 px-2.5 rounded-xl bg-rose-500 text-white text-[11px] font-semibold shrink-0"
+                  >
+                    확인
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(false)}
+                    className="h-8 px-2 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 text-[11px] font-medium shrink-0"
+                  >
+                    취소
+                  </button>
+                </div>
+              ) : (
                 <button
-                  key={chip.id}
                   type="button"
-                  onClick={() => setSourceFilter(chip.id)}
-                  className={`h-8 px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 ${
-                    active
-                      ? 'kora-btn-primary bg-[#3B9EFF] text-white shadow-sm'
-                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                  }`}
+                  onClick={() => setConfirmClearAll(true)}
+                  title="전체 비우기"
+                  aria-label="전체 비우기"
+                  className="h-8 w-8 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-500 hover:text-rose-500 flex items-center justify-center shrink-0"
                 >
-                  <span>{chip.label}</span>
-                  <span className={`text-[10px] ${active ? 'text-white/85' : 'text-slate-400'}`}>
-                    {counts[chip.id]}
-                  </span>
+                  <Trash2 className="w-3.5 h-3.5" />
                 </button>
-              );
-            })}
-            {videoCount > 0 && (
-              <div className="flex items-center gap-1 pl-1.5 ml-0.5 border-l border-slate-200/70 dark:border-white/[0.08]">
-                {(
-                  [
-                    { id: 'all', label: '모든 미디어' },
-                    { id: 'image', label: '이미지' },
-                    { id: 'video', label: `영상 ${videoCount}` },
-                  ] as const
-                ).map((m) => {
-                  const active = mediaFilter === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setMediaFilter(m.id)}
-                      className={`h-8 px-2.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1 ${
-                        active
-                          ? 'kora-glass-pill bg-indigo-500 text-white shadow-sm'
-                          : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {m.id === 'video' && <Film className="w-3 h-3 shrink-0" />}
-                      {m.label}
-                    </button>
-                  );
-                })}
-              </div>
+              )
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 flex-1 sm:flex-initial sm:w-72 min-w-[170px]">
-            <div className="relative flex-1">
+          <div className="flex items-center gap-1.5 w-full min-w-0">
+            <div className="relative flex-1 min-w-0">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="이미지 내용 · 프롬프트 · 파일명 검색"
-                className="kora-input w-full h-8 pl-8 pr-2.5 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+                placeholder="내용 · 프롬프트 · 파일명 검색"
+                className="kora-input w-full min-w-0 h-8 pl-8 pr-2.5 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
               />
             </div>
             {shouldShowMlKitFeatureButton('embedding', settings) && (() => {
@@ -1720,25 +1753,25 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                             onUpdated: () => setSemanticTick((t) => t + 1),
                           });
                         }
-                        showToast('시맨틱 검색(ML Kit Embedding)을 켰습니다.');
+                        showToast('의미 검색을 켰습니다.');
                       } else {
-                        showToast('시맨틱 검색을 껐습니다.');
+                        showToast('의미 검색을 껐습니다.');
                       }
                     });
                   }}
                   title={
                     embReady
-                      ? 'ML Kit 시맨틱 벡터 검색 켜기/끄기'
-                      : embCap.reason || '시맨틱 검색 상태 확인'
+                      ? '의미 검색 켜기/끄기'
+                      : embCap.reason || '의미 검색 상태 확인'
                   }
-                  className={`h-8 px-2 rounded-xl text-[10.5px] font-semibold border flex items-center gap-1 whitespace-nowrap shrink-0 transition ${
+                  className={`h-8 px-2.5 rounded-xl text-[11px] font-semibold border flex items-center gap-1 whitespace-nowrap shrink-0 transition ${
                     activeChip
                       ? 'bg-sky-500/18 border-sky-500/40 text-sky-700 dark:text-sky-300'
                       : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                   }`}
                 >
                   <Sparkles className="w-3 h-3 text-sky-500 shrink-0" />
-                  <span>시맨틱</span>
+                  <span>의미 검색</span>
                   {!embReady && (
                     <span
                       className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -1757,35 +1790,6 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
               <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/15 text-sky-600 dark:text-sky-300 whitespace-nowrap shrink-0">
                 유사도 정렬
               </span>
-            )}
-            {items.length > 0 && (
-              confirmClearAll ? (
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void handleClearAll()}
-                    className="h-8 px-2.5 rounded-xl bg-rose-500 text-white text-[11px] font-semibold shrink-0"
-                  >
-                    확인
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClearAll(false)}
-                    className="h-8 px-2 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 text-[11px] font-medium shrink-0"
-                  >
-                    취소
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmClearAll(true)}
-                  title="전체 비우기"
-                  className="h-8 w-8 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-500 hover:text-rose-500 flex items-center justify-center shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )
             )}
           </div>
         </div>
