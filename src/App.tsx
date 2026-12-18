@@ -1,5 +1,5 @@
 import { lazy, Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Menu, Monitor, Moon, Settings, Sun, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, Menu, Monitor, Moon, Settings, Sun, X } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { animate } from 'animejs';
 import { shouldRunSmoothMotion, stopAnime } from './utils/animeMotion';
@@ -168,7 +168,11 @@ import {
   useI18n,
 } from './utils/i18n';
 import { applyDomI18nLanguage } from './utils/domI18n';
-import { normalizePcServerSettingsPatch } from './utils/pcServerClient';
+import {
+  normalizePcServerSettingsPatch,
+  PC_SERVER_WARNING_EVENT,
+  type PcServerWarningEventDetail,
+} from './utils/pcServerClient';
 
 declare global {
   interface Window {
@@ -363,6 +367,24 @@ export default function App() {
   const [sdCompletedToast, setSdCompletedToast] =
     useState<SdStudioCompletionEvent | null>(null);
   const sdToastTimerRef = useRef<number | null>(null);
+  const [pcWarningToast, setPcWarningToast] =
+    useState<PcServerWarningEventDetail | null>(null);
+  const pcWarningTimerRef = useRef<number | null>(null);
+
+  const clearPcWarningTimer = useCallback(() => {
+    if (pcWarningTimerRef.current !== null) {
+      window.clearTimeout(pcWarningTimerRef.current);
+      pcWarningTimerRef.current = null;
+    }
+  }, []);
+
+  const schedulePcWarningDismiss = useCallback(() => {
+    clearPcWarningTimer();
+    pcWarningTimerRef.current = window.setTimeout(() => {
+      pcWarningTimerRef.current = null;
+      setPcWarningToast(null);
+    }, 8000);
+  }, [clearPcWarningTimer]);
 
   const clearSdToastTimer = useCallback(() => {
     if (sdToastTimerRef.current !== null) {
@@ -591,6 +613,9 @@ export default function App() {
       }
       if (sdToastTimerRef.current !== null) {
         window.clearTimeout(sdToastTimerRef.current);
+      }
+      if (pcWarningTimerRef.current !== null) {
+        window.clearTimeout(pcWarningTimerRef.current);
       }
     };
   }, []);
@@ -1759,11 +1784,20 @@ export default function App() {
       }
     };
     window.addEventListener('kora:sd-completed-toast', onBridgeSdCompleted);
+    const onPcServerWarning = (event: Event) => {
+      const detail = (event as CustomEvent<PcServerWarningEventDetail>).detail;
+      if (detail && detail.message) {
+        setPcWarningToast(detail);
+        schedulePcWarningDismiss();
+      }
+    };
+    window.addEventListener(PC_SERVER_WARNING_EVENT, onPcServerWarning);
     return () => {
       unbind();
       window.removeEventListener('kora:sd-completed-toast', onBridgeSdCompleted);
+      window.removeEventListener(PC_SERVER_WARNING_EVENT, onPcServerWarning);
     };
-  }, [updateSettings, scheduleSdToastDismiss]);
+  }, [updateSettings, scheduleSdToastDismiss, schedulePcWarningDismiss]);
 
   // Bridge local LLM / image generation activity counts into native KoraKeepAliveService locks
   useEffect(() => {
@@ -3629,6 +3663,59 @@ export default function App() {
                   <X className="w-4 h-4" />
                 </button>
               </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Global PC Server Warning Toast */}
+      <AnimatePresence>
+        {pcWarningToast && (
+          <motion.div
+            key={pcWarningToast.id}
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 10 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            role="alert"
+            aria-live="assertive"
+            onMouseEnter={clearPcWarningTimer}
+            onMouseLeave={schedulePcWarningDismiss}
+            onFocusCapture={clearPcWarningTimer}
+            onBlurCapture={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                schedulePcWarningDismiss();
+              }
+            }}
+            className={`fixed inset-x-0 z-[67] flex justify-center px-4 pointer-events-none ${
+              sdCompletedToast || hubRegisteredToast
+                ? 'bottom-[max(5.75rem,calc(var(--safe-bottom)+4.5rem))]'
+                : 'bottom-[max(1.25rem,var(--safe-bottom))]'
+            }`}
+          >
+            <div className="pointer-events-auto max-w-md w-full rounded-2xl border border-amber-400/50 bg-slate-900/95 text-white px-3.5 py-2.5 shadow-2xl backdrop-blur-md flex items-start justify-between gap-2.5">
+              <div className="flex items-start gap-2 min-w-0">
+                <span className="w-6 h-6 mt-0.5 rounded-full bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-amber-200">PC 서버 이미지 생성 경고</p>
+                  <p className="text-[11px] text-slate-200 break-words leading-snug">
+                    {pcWarningToast.message}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  clearPcWarningTimer();
+                  setPcWarningToast(null);
+                }}
+                className="p-1 text-slate-400 hover:text-white shrink-0"
+                aria-label="경고 알림 닫기"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           </motion.div>
         )}

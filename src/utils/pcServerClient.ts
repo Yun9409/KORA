@@ -114,6 +114,27 @@ type PcSettings = Pick<EngineSettings, 'pcServerBaseUrl' | 'pcServerAccessToken'
 
 export const PC_SERVER_STAGE_LABELS = ['LLM 종료 중', '이미지 모델 로드 중', '생성 중', '메모리 정리 중'] as const;
 
+export const PC_SERVER_WARNING_EVENT = 'kora:pc-server-warning';
+
+export interface PcServerWarningEventDetail {
+  id: string;
+  warnings: string[];
+  message: string;
+  createdAt: string;
+}
+
+function emitPcServerWarningToast(warnings: string[]): void {
+  const cleaned = warnings.map((w) => String(w || '').trim()).filter(Boolean);
+  if (cleaned.length === 0 || typeof window === 'undefined') return;
+  const detail: PcServerWarningEventDetail = {
+    id: `pc-warn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    warnings: cleaned,
+    message: cleaned.join(' · '),
+    createdAt: new Date().toISOString(),
+  };
+  window.dispatchEvent(new CustomEvent<PcServerWarningEventDetail>(PC_SERVER_WARNING_EVENT, { detail }));
+}
+
 // ───────────── Server 모드 표현 (core 패키지와 타입 호환을 유지하기 위해 플래그로 표현) ─────────────
 
 export function isPcServerLlm(s: Pick<EngineSettings, 'pcServerLlmActive'>): boolean {
@@ -474,6 +495,14 @@ export async function generatePcServerImage(
     sampler: settings.imgSampler && settings.imgSampler !== 'default' ? settings.imgSampler : undefined,
     scheduler: settings.imgScheduler && settings.imgScheduler !== 'default' ? settings.imgScheduler : undefined,
     clip_skip: (sd?.generationOptions?.clipSkip ?? 0) > 0 ? sd?.generationOptions?.clipSkip : undefined,
+    flow_shift:
+      typeof sd?.advancedSampling?.flowShift === 'number' && Number.isFinite(sd.advancedSampling.flowShift)
+        ? sd.advancedSampling.flowShift
+        : undefined,
+    distilled_guidance:
+      typeof settings.imgDistilledCfg === 'number' && Number.isFinite(settings.imgDistilledCfg)
+        ? settings.imgDistilledCfg
+        : undefined,
     model: settings.pcServerSdModelId || undefined,
     vae: settings.pcServerSdVaeId || undefined,
     clip_l: settings.pcServerSdClipLId || undefined,
@@ -512,6 +541,7 @@ export async function generatePcServerImage(
       if (job.status === 'done') {
         if (Array.isArray(job.warnings) && job.warnings.length > 0) {
           console.warn('[RONA PC Server] 이미지 생성 경고:', job.warnings);
+          emitPcServerWarningToast(job.warnings);
         }
         break;
       }
