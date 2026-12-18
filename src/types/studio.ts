@@ -975,6 +975,23 @@ export interface EngineSettings {
   customLlmApiPresets: CustomApiEndpointPreset[];
   rememberTokens: boolean;
 
+  // PC 서버(Server 모드) 연결 · 선택 모델
+  /** true 이면 채팅 LLM을 PC 서버로 보냅니다. 이때 activeLlmRuntime 은 항상 'api' 입니다. */
+  pcServerLlmActive?: boolean;
+  /** true 이면 이미지 생성을 PC 서버로 보냅니다. 이때 imageBackend 는 항상 'custom_api' 입니다. */
+  pcServerImageActive?: boolean;
+  pcServerBaseUrl?: string;
+  pcServerAccessToken?: string;
+  pcServerLlmModelId?: string;
+  pcServerLlmModelLabel?: string;
+  pcServerSdModelId?: string;
+  pcServerSdModelLabel?: string;
+  pcServerSdVaeId?: string;
+  pcServerSdClipLId?: string;
+  pcServerSdClipGId?: string;
+  pcServerSdT5xxlId?: string;
+  pcServerSdLlmEncoderId?: string;
+
   // Image Generation Studio (SD Studio, ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API)
   imageBackend: ImageBackendMode;
   activeLoras: ActiveLoraItem[];

@@ -32,6 +32,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Server,
   ShieldCheck,
   Sparkles,
   Square,
@@ -44,6 +45,13 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { animate } from 'animejs';
+import { PcServerSettingsPanel } from './PcServerSettingsPanel';
+import {
+  getEffectiveImageBackend,
+  hasPcServerConfigured,
+  isPcServerImage,
+  isPcServerLlm,
+} from '../utils/pcServerClient';
 import { shouldRunSmoothMotion, stopAnime } from '../utils/animeMotion';
 import type {
   ActiveLoraItem,
@@ -322,6 +330,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     auxRouting: true,
     api: true,
     imageApi: true,
+    pcServer: true,
     updates: true,
     systemPrefs: true,
     chatDisplay: false,
@@ -519,7 +528,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   };
 
   const [aiCoreInfo, setAiCoreInfo] = useState<ActiveAiCoreRuntimeInfo | null>(null);
-  const [switchingRuntime, setSwitchingRuntime] = useState<'api' | 'local' | 'aicore' | null>(null);
+  const [switchingRuntime, setSwitchingRuntime] = useState<'api' | 'server' | 'local' | 'aicore' | null>(null);
   const [runtimeSwitchStatus, setRuntimeSwitchStatus] = useState<string | null>(null);
   const [runtimeSwitchNotice, setRuntimeSwitchNotice] = useState<string | null>(null);
   const [runtimeSwitchError, setRuntimeSwitchError] = useState<string | null>(null);
@@ -757,7 +766,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   };
 
   const fallbackSwitchLocalModel = activeLocalModel || registeredLocalLlms[0] || null;
-  const activeEngineTab: 'api' | 'local' | 'aicore' =
+  const activeEngineTab: 'api' | 'server' | 'local' | 'aicore' = isPcServerLlm(settings)
+    ? 'server'
+    :
     settings.activeLlmRuntime === 'aicore'
       ? 'aicore'
       : settings.activeLlmRuntime === 'llama_native' ||
@@ -786,7 +797,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     return () => stopAnime(anim);
   }, [activeSection, isLocalRuntimeActive, settings.smoothMotionEnabled]);
   const isRemoteApiConfigured = Boolean(settings.llmBaseUrl.trim());
-  const isRemoteApiActive = settings.activeLlmRuntime === 'api';
+  const isRemoteApiActive = settings.activeLlmRuntime === 'api' && !isPcServerLlm(settings);
+  const pcServerHost = (settings.pcServerBaseUrl || '').replace(/^https?:\/\//, '').split('/')[0];
+  const pcServerSummary =
+    settings.pcServerLlmModelLabel ||
+    settings.pcServerLlmModelId ||
+    (hasPcServerConfigured(settings) ? pcServerHost : 'PC 서버 주소 설정 필요');
   const isAnyLocalLoadedInRam = Boolean(
     engineStatus?.llamaRunning || engineStatus?.liteRtLoaded || engineStatus?.aiCoreLoaded
   );
@@ -839,6 +855,31 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         setApiNotice(msg);
         setRuntimeSwitchNotice(msg);
       }
+    } finally {
+      setSwitchingRuntime(null);
+      setRuntimeSwitchStatus(null);
+    }
+  };
+
+  const handleActivatePcServer = async () => {
+    if (switchingRuntime) return;
+    setApiError(null);
+    setRuntimeSwitchError(null);
+    setRuntimeSwitchNotice(null);
+    setSwitchingRuntime('server');
+    setRuntimeSwitchStatus('PC 서버로 전환 중...');
+    try {
+      onUpdateSettings({ activeLlmRuntime: 'api', pcServerLlmActive: true });
+      if (isNative && settings.unloadLocalOnApiSwitch !== false && isAnyLocalLoadedInRam) {
+        await unloadAllLocalLlm({ excludeSd: true }).catch(() => undefined);
+        await refreshNativeEngineSnapshot();
+      }
+      setOpenBlocks((p) => ({ ...p, pcServer: true }));
+      setRuntimeSwitchNotice(
+        hasPcServerConfigured(settings)
+          ? 'PC 서버 모드로 전환했습니다. 이 기기의 모델은 사용하지 않습니다.'
+          : 'PC 서버 모드로 전환했습니다. 아래 [PC 서버] 카드에서 주소와 토큰을 입력해 주세요.'
+      );
     } finally {
       setSwitchingRuntime(null);
       setRuntimeSwitchStatus(null);
@@ -1389,7 +1430,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 ${
                       activeEngineTab === 'local'
                         ? 'bg-[#3B9EFF]/16 text-[#1A7FE8] dark:text-[#7CC4FF]'
-                        : activeEngineTab === 'aicore'
+                        : activeEngineTab === 'server'
+                          ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                          : activeEngineTab === 'aicore'
                           ? 'bg-violet-500/16 text-violet-700 dark:text-violet-300'
                           : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                     }`}
@@ -1399,6 +1442,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         <span ref={enginePulseRef} className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
                         <Cpu className="w-3 h-3 shrink-0" />
                         로컬 모델 활성
+                      </>
+                    ) : activeEngineTab === 'server' ? (
+                      <>
+                        <span ref={enginePulseRef} className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
+                        <Server className="w-3 h-3 shrink-0" />
+                        PC 서버 활성
                       </>
                     ) : activeEngineTab === 'aicore' ? (
                       <>
@@ -1444,7 +1493,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                   {activeEngineTab === 'aicore'
                     ? `Android AICore (${aiCoreInfo?.modelName || 'Gemini Nano'})`
-                    : activeEngineTab === 'local'
+                    : activeEngineTab === 'server'
+                      ? pcServerSummary
+                      : activeEngineTab === 'local'
                       ? activeLocalModel
                         ? activeLocalModel.name || activeLocalModel.fileName
                         : fallbackSwitchLocalModel
@@ -1471,8 +1522,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               )}
             </div>
 
-            {/* 3-Way Segmented Switcher: 원격 API | 로컬 모델 | AICore */}
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-900/[0.06] dark:bg-white/[0.05] border border-slate-200/70 dark:border-white/[0.08]">
+            {/* 4-Way Segmented Switcher: 원격 API | Server | 로컬 모델 | AICore */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-2xl bg-slate-900/[0.06] dark:bg-white/[0.05] border border-slate-200/70 dark:border-white/[0.08]">
               <button
                 type="button"
                 disabled={Boolean(switchingRuntime)}
@@ -1489,6 +1540,23 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   <Globe className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span>원격 API</span>
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(switchingRuntime)}
+                onClick={() => void handleActivatePcServer()}
+                className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap disabled:opacity-60 ${
+                  activeEngineTab === 'server'
+                    ? 'bg-sky-500 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {switchingRuntime === 'server' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Server className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>Server</span>
               </button>
               <button
                 type="button"
@@ -2924,6 +2992,37 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </CollapsibleBlock>
         )}
 
+        {/* Block 0: PC 서버 (Server) */}
+        {activeSection === 'ai_engine' && (
+          <CollapsibleBlock
+            title="PC 서버"
+            subtitle={
+              hasPcServerConfigured(settings)
+                ? `${pcServerHost} · ${settings.pcServerLlmModelLabel || settings.pcServerLlmModelId || '모델 미선택'}`
+                : '주소 미설정'
+            }
+            open={openBlocks.pcServer}
+            onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, pcServer: v }))}
+            headerRight={
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${
+                  activeEngineTab === 'server'
+                    ? 'bg-sky-500/18 text-sky-700 dark:text-sky-300'
+                    : 'bg-slate-500/12 text-slate-500 dark:text-[#9AA0A6]'
+                }`}
+              >
+                {activeEngineTab === 'server' ? '사용 중' : '대기'}
+              </span>
+            }
+          >
+            <PcServerSettingsPanel
+              mode="llm"
+              settings={settings}
+              onUpdateSettings={onUpdateSettings}
+            />
+          </CollapsibleBlock>
+        )}
+
         {/* Block 1: API Connection (Inference Tab) */}
         {activeSection === 'ai_engine' && (
         <CollapsibleBlock
@@ -3364,8 +3463,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 openrouter: '기본 툴: OpenRouter',
                 novelai: '기본 툴: NovelAI V5',
                 custom_api: '기본 툴: 커스텀 API',
-              } as Record<EngineSettings['imageBackend'], string>
-            )[settings.imageBackend] || settings.imageBackend
+                server: '기본 툴: Server (PC GPU)',
+              } as Record<string, string>
+            )[getEffectiveImageBackend(settings)] || settings.imageBackend
           }
           open={openBlocks.imageApi}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, imageApi: v }))}
@@ -3396,6 +3496,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       desc: '온디바이스 · SDAPI',
                     },
                     {
+                      id: 'server',
+                      label: 'Server',
+                      desc: 'PC GPU 서버',
+                    },
+                    {
                       id: 'comfyui',
                       label: 'ComfyUI',
                       desc: '워크플로우 원격 실행',
@@ -3422,12 +3527,16 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     },
                   ] as const
                 ).map((tool) => {
-                  const selected = settings.imageBackend === tool.id;
+                  const selected = getEffectiveImageBackend(settings) === tool.id;
                   return (
                     <button
                       key={tool.id}
                       type="button"
-                      onClick={() => onUpdateSettings({ imageBackend: tool.id })}
+                      onClick={() =>
+                        tool.id === 'server'
+                          ? onUpdateSettings({ imageBackend: 'custom_api', pcServerImageActive: true })
+                          : onUpdateSettings({ imageBackend: tool.id, pcServerImageActive: false })
+                      }
                       className={`text-left p-2.5 rounded-xl transition-colors ${
                         selected
                           ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14'
@@ -3455,6 +3564,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 채팅 장면 생성에 사용할 기본 툴과 API 키를 설정합니다.
               </p>
             </div>
+
+            {isPcServerImage(settings) && (
+              <PcServerSettingsPanel
+                mode="image"
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+              />
+            )}
 
             {/* 로컬 이미지 (SD) Connection */}
             <div className="p-3.5 rounded-xl bg-slate-900/[0.03] dark:bg-white/[0.03] border border-slate-200/75 dark:border-white/[0.08] space-y-2.5">

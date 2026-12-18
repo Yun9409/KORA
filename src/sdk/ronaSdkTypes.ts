@@ -1,4 +1,4 @@
-export const RONA_SDK_VERSION = '1.2.0' as const;
+export const RONA_SDK_VERSION = '1.2.1' as const;
 export const RONA_BRIDGE_VERSION = '1.2.0' as const;
 
 export type RonaPermission =
@@ -119,7 +119,7 @@ export interface RonaLlmMessage {
 export interface RonaLlmChatRequest {
   system?: string;
   messages: RonaLlmMessage[];
-  runtime?: 'auto' | 'llama' | 'litert' | 'aicore' | 'api';
+  runtime?: 'auto' | 'llama' | 'litert' | 'aicore' | 'api' | 'server';
   jsonSchema?: Record<string, unknown>;
   signal?: AbortSignal;
 }
@@ -150,7 +150,7 @@ export interface RonaLlmVisionRequest {
   prompt: string;
   images: string[];
   system?: string;
-  runtime?: 'auto' | 'llama' | 'litert' | 'aicore' | 'api';
+  runtime?: 'auto' | 'llama' | 'litert' | 'aicore' | 'api' | 'server';
   signal?: AbortSignal;
 }
 
@@ -166,8 +166,14 @@ export interface RonaLoraInput {
 export interface RonaImageGenerateRequest {
   prompt: string;
   negativePrompt?: string;
-  backend?: 'sd' | 'comfyui' | 'forge' | 'novelai' | 'openrouter' | 'custom_api';
+  backend?: 'sd' | 'server' | 'comfyui' | 'forge' | 'novelai' | 'openrouter' | 'custom_api';
   modelId?: string;
+  serverModelId?: string;
+  serverVaeId?: string;
+  serverClipLId?: string;
+  serverClipGId?: string;
+  serverT5xxlId?: string;
+  serverLlmEncoderId?: string;
   width?: number;
   height?: number;
   steps?: number;
@@ -257,6 +263,46 @@ export interface RonaImageGenerateResponse {
   elapsedMs?: number;
 }
 
+export type RonaServerModelCategory =
+  | 'llm'
+  | 'checkpoints'
+  | 'diffusion_models'
+  | 'loras'
+  | 'vae'
+  | 'text_encoders'
+  | 'draft_mtp';
+
+export interface RonaServerModelItem {
+  id: string;
+  filename: string;
+  displayName: string;
+  category: RonaServerModelCategory;
+  relativePath: string;
+  sizeBytes: number;
+  modifiedAt: number;
+}
+
+export interface RonaServerModelsCatalog {
+  scannedAt: number;
+  counts: Record<string, number>;
+  warnings: string[];
+  models: RonaServerModelItem[];
+}
+
+export interface RonaServerStatusSnapshot {
+  ok: boolean;
+  reachable: boolean;
+  baseUrl: string;
+  version?: string;
+  state: string;
+  stateLabel: string;
+  gpu?: { backend: string; deviceName: string; vramTotalMb: number; vramFreeMb: number };
+  cuda?: { source: 'system' | 'bundled' | 'none' | string; path: string; version: string };
+  models?: { counts: Record<string, number> };
+  engine?: { llmRunning: boolean; sdRunning: boolean; llmModelName?: string };
+  error?: string;
+}
+
 export interface RonaImageBackendInfo {
   id: string;
   name: string;
@@ -324,6 +370,16 @@ export interface RonaSdStudioSnapshot {
   hexagonDevices?: string;
   detectedHtpDevices?: string[];
   hasHexagon?: boolean;
+  serverBaseUrl?: string;
+  serverSelectedModelId?: string;
+  serverSelectedVaeId?: string;
+  serverSelectedClipLId?: string;
+  serverSelectedClipGId?: string;
+  serverSelectedT5xxlId?: string;
+  serverSelectedLlmEncoderId?: string;
+  serverSelectedLoras?: RonaLoraInput[];
+  serverModels?: RonaServerModelsCatalog;
+  serverStatus?: RonaServerStatusSnapshot;
   vramBudgetMb?: number;
   vaeTiling?: string;
   flashAttn?: string;
@@ -792,6 +848,9 @@ export interface RonaSdk {
     getSdLogs?: (opts?: { includeLogs?: boolean; maxLogLines?: number }) => Promise<RonaSdLogsSnapshot>;
     readLastSdLog?: () => Promise<RonaSdLastRunLog>;
     openModelHub: (ctx?: { tab?: string; mode?: string; hfFilter?: string }) => Promise<void>;
+    listServerModels?: (opts?: { rescan?: boolean }) => Promise<RonaServerModelsCatalog>;
+    getServerStatus?: () => Promise<RonaServerStatusSnapshot>;
+    unloadServerEngine?: () => Promise<{ ok: boolean }>;
   };
   fs: {
     pickAndPreviewMojibake: (opts: { sourceCharset: string }) => Promise<RonaMojibakeRepairResult>;

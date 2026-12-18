@@ -167,6 +167,20 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   customLlmApiPresets: [],
   rememberTokens: true,
 
+  pcServerLlmActive: false,
+  pcServerImageActive: false,
+  pcServerBaseUrl: '',
+  pcServerAccessToken: '',
+  pcServerLlmModelId: '',
+  pcServerLlmModelLabel: '',
+  pcServerSdModelId: '',
+  pcServerSdModelLabel: '',
+  pcServerSdVaeId: '',
+  pcServerSdClipLId: '',
+  pcServerSdClipGId: '',
+  pcServerSdT5xxlId: '',
+  pcServerSdLlmEncoderId: '',
+
   // Image Generation Studio (SD Studio, ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API)
   imageBackend: 'sd',
   activeLoras: [],

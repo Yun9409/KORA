@@ -30,6 +30,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { hasPcServerConfigured, isPcServerImage, isPcServerLlm } from '../utils/pcServerClient';
 import { AnimatePresence, motion } from 'motion/react';
 import type {
   AuxiliaryTaskKind,
@@ -1005,6 +1006,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   };
 
   const activeModelSummary = useMemo(() => {
+    if (isPcServerLlm(settings)) {
+      return `PC 서버 · ${settings.pcServerLlmModelLabel || settings.pcServerLlmModelId || '모델 미선택'}`;
+    }
     const localModel = models.find((m) => m.id === settings.activeLocalModelId);
     if (settings.activeLlmRuntime === 'aicore') {
       return 'Android AICore · Gemini Nano';
@@ -1026,7 +1030,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     ((settings.activeLlmRuntime === 'litert_native' ||
       settings.activeLlmRuntime === 'llama_native') &&
       models.some((m) => m.category === 'llm' && Boolean(m.filePath))) ||
-    Boolean(settings.llmBaseUrl.trim());
+    Boolean(settings.llmBaseUrl.trim()) ||
+    (isPcServerLlm(settings) && hasPcServerConfigured(settings));
 
   const updateCharById = (
     charId: string,
@@ -3008,8 +3013,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     }
 
     const finalPrompt = combineImagePrompt(settings.imgPromptPrefix || '', rawPrompt);
-    const activeToolLabel =
-      WORKSHOP_BACKEND_LABELS[settings.imageBackend] || settings.imageBackend;
+    const activeToolLabel = isPcServerImage(settings)
+      ? 'Server (PC GPU)'
+      : WORKSHOP_BACKEND_LABELS[settings.imageBackend] || settings.imageBackend;
 
     const controller = new AbortController();
     workshopImgAbortRef.current = controller;
@@ -4120,7 +4126,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     </span>
                   </div>
                   <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] border border-[#3B9EFF]/25">
-                    {WORKSHOP_BACKEND_LABELS[settings.imageBackend] || settings.imageBackend}
+                    {isPcServerImage(settings) ? 'Server (PC GPU)' : WORKSHOP_BACKEND_LABELS[settings.imageBackend] || settings.imageBackend}
                   </span>
                 </div>
 

@@ -435,7 +435,10 @@ export function buildRonaBootstrapScript(options: {
       stopSdEngine: function () { return sendRpc('models.stopSdEngine'); },
       getSdLogs: function (opts) { return sendRpc('models.getSdLogs', opts || {}); },
       readLastSdLog: function () { return sendRpc('models.readLastSdLog'); },
-      openModelHub: function (ctx) { return sendRpc('models.openModelHub', ctx || {}); }
+      openModelHub: function (ctx) { return sendRpc('models.openModelHub', ctx || {}); },
+      listServerModels: function (opts) { return sendRpc('models.listServerModels', opts || {}); },
+      getServerStatus: function () { return sendRpc('models.getServerStatus'); },
+      unloadServerEngine: function () { return sendRpc('models.unloadServerEngine'); }
     },
     fs: {
       pickAndPreviewMojibake: function (opts) { return sendRpc('fs.pickAndPreviewMojibake', opts || {}); },

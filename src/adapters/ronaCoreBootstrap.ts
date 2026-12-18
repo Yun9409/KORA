@@ -41,14 +41,16 @@ import {
   recordHttpsUpgradeForOrigin,
   resolveEffectiveHttpUrl,
   resolveMmprojPathForModel,
+  sanitizeBearerToken,
+  summarizeWithMlKit,
+} from '@rona/core-ai';
+import {
   runWithAuxiliaryRouting,
   runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
-  sanitizeBearerToken,
   sendLocalLlmChat,
   sendVisionLlmPrompt,
-  summarizeWithMlKit,
-} from '@rona/core-ai';
+} from '../utils/pcServerRouting';
 import {
   configureImageHubAdapters,
   detectComfyWorkflowControls,

@@ -94,6 +94,18 @@ import {
   syncSdModelsRegistry,
 } from '../utils/sdStudioHelpers';
 import {
+  fetchPcServerModels,
+  getEffectiveImageBackend,
+  getEffectiveLlmRuntime,
+  getPcServerStatusSnapshot,
+  hasPcServerConfigured,
+  isPcServerImage,
+  normalizePcServerSettingsPatch,
+  resolvePcServerBase,
+  savePcServerPresets,
+  unloadPcServerEngine,
+} from '../utils/pcServerClient';
+import {
   callIpc,
   consumePendingMiniAppLaunchPayload,
   emitBus,
@@ -132,6 +144,8 @@ import {
   type RonaPermission,
   type RonaSdModelSummary,
   type RonaSdStudioSnapshot,
+  type RonaServerModelsCatalog,
+  type RonaServerStatusSnapshot,
   type RonaServiceDescriptor,
   type RonaWireAssetReq,
   type RonaWireRpcRequest,
@@ -238,6 +252,7 @@ function toRonaMemory(node: LtmMemoryNode): RonaMemoryEntry {
 
 function resolveRuntimeOverride(base: EngineSettings, runtime?: unknown): EngineSettings {
   if (typeof runtime !== 'string' || runtime === 'auto') return base;
+  if (runtime === 'server') return { ...base, activeLlmRuntime: 'api', pcServerLlmActive: true };
   const map: Record<string, ActiveLlmRuntime> = {
     llama: 'llama_native',
     litert: 'litert_native',
@@ -245,7 +260,7 @@ function resolveRuntimeOverride(base: EngineSettings, runtime?: unknown): Engine
     api: 'api',
   };
   const mapped = map[runtime];
-  return mapped ? { ...base, activeLlmRuntime: mapped } : base;
+  return mapped ? { ...base, activeLlmRuntime: mapped, pcServerLlmActive: false } : base;
 }
 
 function mapNativeGameToEntry(g: RpgMakerNativeGame, prev?: RpgMakerGameEntry): RpgMakerGameEntry {
@@ -431,10 +446,18 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
       ...(v.updatedAt ? { updatedAt: v.updatedAt } : {}),
     };
   }
+  let serverModels: RonaServerModelsCatalog | undefined;
+  let serverStatus: RonaServerStatusSnapshot | undefined;
+  if (isPcServerImage(settings) && hasPcServerConfigured(settings)) {
+    [serverModels, serverStatus] = await Promise.all([
+      fetchPcServerModels(settings).catch(() => undefined),
+      getPcServerStatusSnapshot(settings),
+    ]);
+  }
   const activeModelId = studio.selectedModelId || selected?.id || '';
   const activeWork = activeModelId ? studio.sdPerModelSettings?.[activeModelId] : undefined;
   return {
-    imageBackend: settings.imageBackend,
+    imageBackend: getEffectiveImageBackend(settings),
     selectedModelId: studio.selectedModelId || selected?.id || '',
     sdModelName: selected ? resolveSdModelDisplayName(selected, assetNameMap) : settings.sdModelName || '',
     prompt: settings.imgPositivePrompt || '',
@@ -472,6 +495,15 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
     keepClipOnCpu: selected?.keepClipOnCpu || 'default',
     keepVaeOnCpu: selected?.keepVaeOnCpu || 'default',
     activeGeneration: getHostBridgeImageGenerationSnapshot(),
+    serverBaseUrl: resolvePcServerBase(settings),
+    serverSelectedModelId: settings.pcServerSdModelId || '',
+    serverSelectedVaeId: settings.pcServerSdVaeId || '',
+    serverSelectedClipLId: settings.pcServerSdClipLId || '',
+    serverSelectedClipGId: settings.pcServerSdClipGId || '',
+    serverSelectedT5xxlId: settings.pcServerSdT5xxlId || '',
+    serverSelectedLlmEncoderId: settings.pcServerSdLlmEncoderId || '',
+    ...(serverModels ? { serverModels } : {}),
+    ...(serverStatus ? { serverStatus } : {}),
   };
 }
 
@@ -548,14 +580,14 @@ function startHostBridgeImageGeneration(input: {
   initImageDataUrl?: string;
   saveToGallery: boolean;
   effSettings: EngineSettings;
-  backend: ImageBackendMode;
+  backend: ImageBackendMode | 'server';
   modelName: string;
   onChunk?: (chunk: Record<string, unknown>) => void;
 }): Promise<{
   dataUrl: string;
   seed: number;
   model: string;
-  backend: ImageBackendMode;
+  backend: string;
   elapsedMs: number;
   galleryItemId?: string;
   timingSummary?: string;
@@ -702,7 +734,7 @@ function startHostBridgeImageGeneration(input: {
         dataUrl: result.dataUrl,
         seed: result.seed,
         model: resolvedModelName,
-        backend: result.backend,
+        backend: isPcServerImage(input.effSettings) ? 'server' : result.backend,
         elapsedMs,
         ...(galleryItemId ? { galleryItemId } : {}),
         ...(result.timingSummary ? { timingSummary: result.timingSummary } : {}),
@@ -836,7 +868,8 @@ export function createRonaHostBridge(
     return personas.find((p) => p.id === activeId)?.name || 'User';
   };
 
-  const applySettingsPatch = (patch: Partial<EngineSettings>): EngineSettings => {
+  const applySettingsPatch = (rawPatch: Partial<EngineSettings>): EngineSettings => {
+    const patch = normalizePcServerSettingsPatch(rawPatch);
     const next = { ...options.getSettings(), ...patch };
     options.onUpdateSettings?.(patch);
     return next;
@@ -1109,7 +1142,7 @@ export function createRonaHostBridge(
               text: res.text || '',
               thinking: res.thinking,
               model: res.model,
-              runtime: effSettings.activeLlmRuntime,
+              runtime: getEffectiveLlmRuntime(effSettings),
             };
             if (req.stream) {
               postToIframe({
@@ -1171,7 +1204,7 @@ export function createRonaHostBridge(
               text: res.text || '',
               thinking: res.thinking,
               model: res.model,
-              runtime: effSettings.activeLlmRuntime,
+              runtime: getEffectiveLlmRuntime(effSettings),
             });
           } finally {
             activeControllers.delete(req.requestId);
@@ -1189,15 +1222,16 @@ export function createRonaHostBridge(
             {
               id: 'sd',
               name: 'Lana (로컬 SD)',
-              active: s.imageBackend === 'sd',
+              active: s.imageBackend === 'sd' && !isPcServerImage(s),
               kind: 'local',
               models: studio.models.map((m) => ({ id: m.id, name: resolveSdModelDisplayName(m, loadVaultAssetDisplayNames()), kind: m.kind })),
             },
+            { id: 'server', name: 'Server', active: isPcServerImage(s), kind: 'remote' },
             { id: 'comfyui', name: 'ComfyUI', active: s.imageBackend === 'comfyui', kind: 'remote' },
             { id: 'forge', name: 'Forge / WebUI', active: s.imageBackend === 'forge', kind: 'remote' },
             { id: 'novelai', name: 'NovelAI', active: s.imageBackend === 'novelai', kind: 'remote' },
             { id: 'openrouter', name: 'OpenRouter Image', active: s.imageBackend === 'openrouter', kind: 'remote' },
-            { id: 'custom_api', name: 'Custom Image API', active: s.imageBackend === 'custom_api', kind: 'remote' },
+            { id: 'custom_api', name: 'Custom Image API', active: s.imageBackend === 'custom_api' && !isPcServerImage(s), kind: 'remote' },
           ];
           sendOk(backends);
           return;
@@ -1241,6 +1275,44 @@ export function createRonaHostBridge(
           ];
           if (typeof params.imageBackend === 'string' && validBackends.includes(params.imageBackend as ImageBackendMode)) {
             patch.imageBackend = params.imageBackend as ImageBackendMode;
+          }
+          const serverRequested = params.imageBackend === 'server';
+          if (serverRequested) {
+            patch.imageBackend = 'custom_api';
+            patch.pcServerImageActive = true;
+          }
+          const strOrNull = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+          const serverFieldMap: Array<[string, keyof EngineSettings]> = [
+            ['serverSelectedModelId', 'pcServerSdModelId'],
+            ['serverSelectedVaeId', 'pcServerSdVaeId'],
+            ['serverSelectedClipLId', 'pcServerSdClipLId'],
+            ['serverSelectedClipGId', 'pcServerSdClipGId'],
+            ['serverSelectedT5xxlId', 'pcServerSdT5xxlId'],
+            ['serverSelectedLlmEncoderId', 'pcServerSdLlmEncoderId'],
+          ];
+          for (const [from, to] of serverFieldMap) {
+            const v = strOrNull(params[from]);
+            if (v !== undefined) (patch as Record<string, unknown>)[to] = v;
+          }
+          const serverWillBeActive = serverRequested || (params.imageBackend === undefined && isPcServerImage(base));
+          if (serverWillBeActive) {
+            // Server 모드의 가속·메모리 토글은 PC 서버의 이미지 프리셋에 반영합니다.
+            const sdMap: Record<string, string> = {
+              vaeTiling: 'vae_tiling',
+              flashAttn: 'flash_attn',
+              offloadParamsToCpu: 'offload_to_cpu',
+              keepClipOnCpu: 'clip_on_cpu',
+              keepVaeOnCpu: 'vae_on_cpu',
+            };
+            const sdBody: Record<string, boolean | number> = {};
+            for (const [k, v] of Object.entries(sdMap)) {
+              if (params[k] === 'on') sdBody[v] = true;
+              else if (params[k] === 'off') sdBody[v] = false;
+            }
+            if (typeof params.vaeTileSize === 'number' && params.vaeTileSize >= 64) sdBody.vae_tile_size = Math.round(params.vaeTileSize);
+            if (Object.keys(sdBody).length > 0) {
+              void savePcServerPresets(base, { sd_default: sdBody as never }).catch(() => undefined);
+            }
           }
 
           const activeStudio = patch.sdStudio ? resolveSdStudioSettings(patch.sdStudio) : studio;
@@ -1307,10 +1379,10 @@ export function createRonaHostBridge(
 
         case 'images.testBackend': {
           const s = options.getSettings();
-          const target =
+          const target: ImageBackendMode | 'server' =
             typeof params.backend === 'string' && params.backend
-              ? (params.backend as ImageBackendMode)
-              : s.imageBackend;
+              ? (params.backend as ImageBackendMode | 'server')
+              : getEffectiveImageBackend(s);
           const res = await testImageBackendConnection(s, target);
           sendOk(res);
           return;
@@ -1320,7 +1392,9 @@ export function createRonaHostBridge(
           const prompt = typeof params.prompt === 'string' ? params.prompt : '';
           if (!prompt.trim()) throw new Error('이미지 프롬프트가 비어 있습니다.');
           let base = options.getSettings();
-          if (typeof params.modelId === 'string' && params.modelId.trim()) {
+          const serverRequestedGen =
+            params.backend === 'server' || (typeof params.backend !== 'string' && isPcServerImage(base));
+          if (!serverRequestedGen && typeof params.modelId === 'string' && params.modelId.trim()) {
             const studio = resolveSdStudioSettings(base.sdStudio);
             const targetModel = studio.models.find((m) => m.id === params.modelId);
             if (targetModel && studio.selectedModelId !== targetModel.id) {
@@ -1336,10 +1410,22 @@ export function createRonaHostBridge(
             'openrouter',
             'custom_api',
           ];
-          const requestedBackend =
-            typeof params.backend === 'string' && validBackends.includes(params.backend as ImageBackendMode)
+          const requestedBackend: ImageBackendMode = serverRequestedGen
+            ? 'custom_api'
+            : typeof params.backend === 'string' && validBackends.includes(params.backend as ImageBackendMode)
               ? (params.backend as ImageBackendMode)
               : base.imageBackend;
+          const serverIdParams: Partial<EngineSettings> = serverRequestedGen
+            ? {
+                pcServerImageActive: true,
+                ...(typeof params.serverModelId === 'string' && params.serverModelId ? { pcServerSdModelId: params.serverModelId } : {}),
+                ...(typeof params.serverVaeId === 'string' ? { pcServerSdVaeId: params.serverVaeId } : {}),
+                ...(typeof params.serverClipLId === 'string' ? { pcServerSdClipLId: params.serverClipLId } : {}),
+                ...(typeof params.serverClipGId === 'string' ? { pcServerSdClipGId: params.serverClipGId } : {}),
+                ...(typeof params.serverT5xxlId === 'string' ? { pcServerSdT5xxlId: params.serverT5xxlId } : {}),
+                ...(typeof params.serverLlmEncoderId === 'string' ? { pcServerSdLlmEncoderId: params.serverLlmEncoderId } : {}),
+              }
+            : { pcServerImageActive: false };
           const { patch: workPatch, promptPrefixIdOverride } = applyStudioWorkFieldsToSettings(base, {
             ...params,
             prompt,
@@ -1347,6 +1433,7 @@ export function createRonaHostBridge(
           const rawEffSettings: EngineSettings = {
             ...base,
             ...workPatch,
+            ...serverIdParams,
             imageBackend: requestedBackend,
             ...(workPatch.sdStudio
               ? { sdStudio: resolveSdStudioSettings({ ...resolveSdStudioSettings(base.sdStudio), ...workPatch.sdStudio }) }
@@ -1366,9 +1453,11 @@ export function createRonaHostBridge(
           };
 
           const selectedModelForGen = getSelectedSdModelConfig(effSettings);
-          const resolvedModelLabel = selectedModelForGen
-            ? resolveSdModelDisplayName(selectedModelForGen, loadVaultAssetDisplayNames())
-            : effSettings.sdModelName || '';
+          const resolvedModelLabel = serverRequestedGen
+            ? effSettings.pcServerSdModelLabel || ''
+            : selectedModelForGen
+              ? resolveSdModelDisplayName(selectedModelForGen, loadVaultAssetDisplayNames())
+              : effSettings.sdModelName || '';
           const negPrompt =
             typeof params.negativePrompt === 'string'
               ? params.negativePrompt
@@ -1383,7 +1472,7 @@ export function createRonaHostBridge(
               typeof params.initImageDataUrl === 'string' ? params.initImageDataUrl : undefined,
             saveToGallery: params.saveToGallery !== false,
             effSettings,
-            backend: requestedBackend,
+            backend: serverRequestedGen ? 'server' : requestedBackend,
             modelName: resolvedModelLabel,
             onChunk: (chunk) => {
               postToIframe({
@@ -1444,7 +1533,9 @@ export function createRonaHostBridge(
           const backend =
             typeof params.backend === 'string' && validBackends.includes(params.backend as ImageBackendMode)
               ? (params.backend as ImageBackendMode)
-              : s.imageBackend;
+              : params.backend === 'server'
+                ? 'custom_api'
+                : s.imageBackend;
           await saveGalleryImageToIdb(
             {
               id,
@@ -1799,8 +1890,8 @@ export function createRonaHostBridge(
             ]);
             sendOk({
               platform: 'android',
-              activeLlmRuntime: s.activeLlmRuntime,
-              activeImageBackend: s.imageBackend,
+              activeLlmRuntime: getEffectiveLlmRuntime(s),
+              activeImageBackend: getEffectiveImageBackend(s),
               llmRunning: Boolean(st?.llamaRunning),
               sdRunning: Boolean(sdSt?.running ?? st?.sdRunning),
               sdActiveBackend: sdSt?.backend || st?.sdActiveBackend,
@@ -1817,8 +1908,8 @@ export function createRonaHostBridge(
           } else {
             sendOk({
               platform: 'web',
-              activeLlmRuntime: s.activeLlmRuntime,
-              activeImageBackend: s.imageBackend,
+              activeLlmRuntime: getEffectiveLlmRuntime(s),
+              activeImageBackend: getEffectiveImageBackend(s),
             });
           }
           return;
@@ -2050,7 +2141,29 @@ export function createRonaHostBridge(
           return;
         }
 
+        case 'models.listServerModels': {
+          const s = options.getSettings();
+          sendOk(await fetchPcServerModels(s, Boolean(params.rescan)));
+          return;
+        }
+
+        case 'models.getServerStatus': {
+          sendOk(await getPcServerStatusSnapshot(options.getSettings()));
+          return;
+        }
+
+        case 'models.unloadServerEngine': {
+          await unloadPcServerEngine(options.getSettings());
+          sendOk({ ok: true });
+          return;
+        }
+
         case 'models.stopSdEngine': {
+          if (isPcServerImage(options.getSettings())) {
+            await unloadPcServerEngine(options.getSettings()).catch(() => undefined);
+            sendOk(null);
+            return;
+          }
           if (isNativeAndroidApp()) {
             await KoraOnDevice.stopSdServer().catch(() => undefined);
           }

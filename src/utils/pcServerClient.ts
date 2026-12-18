@@ -1,0 +1,512 @@
+import { getNativeWebViewFetch, normalizeUrl, sanitizeBearerToken } from '@rona/core-ai';
+import type { GenerateImageParams, GenerateImageResult } from '@rona/core-image-hub';
+import type { RonaServerModelsCatalog, RonaServerStatusSnapshot } from '../sdk/ronaSdkTypes';
+import type { ActiveLlmRuntime, EngineSettings, ImageBackendMode } from '../types/studio';
+
+// ───────────── 서버 프리셋 타입 (rona-pc-server 의 /api/presets 와 1:1) ─────────────
+
+export type PcKvCacheType =
+  | 'f32'
+  | 'f16'
+  | 'bf16'
+  | 'q8_0'
+  | 'q4_0'
+  | 'q4_1'
+  | 'q5_0'
+  | 'q5_1'
+  | 'iq4_nl'
+  | 'f8_e4m3';
+
+export interface PcServerLlmPreset {
+  fit: 'on' | 'off';
+  fit_ctx: number;
+  n_gpu_layers: 'auto' | number;
+  cpu_moe: boolean;
+  n_cpu_moe: number;
+  override_tensor: string[];
+  kv_offload: boolean;
+  load_mode: 'mmap' | 'no-mmap' | 'mlock';
+  split_mode: 'none' | 'layer' | 'row' | 'tensor';
+  main_gpu: number;
+  flash_attn: 'auto' | 'on' | 'off';
+  cache_type_k: PcKvCacheType;
+  cache_type_v: PcKvCacheType;
+  swa_full: boolean;
+  ctx_size: number;
+  batch_size: number;
+  ubatch_size: number;
+  parallel: number;
+  threads: number;
+  threads_batch: number;
+  prio: number;
+  speculative_mode: 'none' | 'draft-mtp' | 'draft-model';
+  draft_model_id: string;
+  spec_draft_n_max: number;
+  spec_draft_p_min: number;
+  jinja: boolean;
+  enable_thinking: 'auto' | 'on' | 'off';
+  temperature: number;
+  top_p: number;
+  top_k: number;
+  min_p: number;
+  repeat_penalty: number;
+  presence_penalty: number;
+  frequency_penalty: number;
+  seed: number;
+  max_tokens: number;
+  extra_args: string;
+}
+
+export interface PcServerSdPreset {
+  flash_attn: boolean;
+  offload_to_cpu: boolean;
+  clip_on_cpu: boolean;
+  vae_on_cpu: boolean;
+  vae_tiling: boolean;
+  vae_tile_size: number;
+  weight_type: string;
+  threads: number;
+  extra_args: string;
+}
+
+export interface PcServerPresetsPayload {
+  llm_default: PcServerLlmPreset;
+  sd_default: PcServerSdPreset;
+  llm: Record<string, PcServerLlmPreset>;
+  sd: Record<string, PcServerSdPreset>;
+  recommended?: { llm: PcServerLlmPreset; sd: PcServerSdPreset };
+  cpu?: { recommendedThreads: number; recommendedThreadsBatch: number; model: string };
+  warnings?: Record<string, string[]>;
+}
+
+export interface PcServerStatus {
+  ok: boolean;
+  version: string;
+  state: string;
+  stateLabel: string;
+  gpu: {
+    backend: string;
+    deviceName: string;
+    vramTotalMb: number;
+    vramFreeMb: number;
+    vramUsedMb: number;
+    driverVersion: string;
+    smArch: string;
+  };
+  cuda: { source: 'system' | 'bundled' | 'none'; path: string; version: string };
+  runtime: { llamaReady: boolean; sdReady: boolean };
+  engine: {
+    llm: { running: boolean; modelName: string; idleRemainingSec: number | null };
+    sd: { running: boolean; modelName: string };
+  };
+  models: { counts: Record<string, number> };
+}
+
+export interface PcServerProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+  models?: string[];
+  status?: PcServerStatus;
+}
+
+type PcSettings = Pick<EngineSettings, 'pcServerBaseUrl' | 'pcServerAccessToken'>;
+
+export const PC_SERVER_STAGE_LABELS = ['LLM 종료 중', '이미지 모델 로드 중', '생성 중', '메모리 정리 중'] as const;
+
+// ───────────── Server 모드 표현 (core 패키지와 타입 호환을 유지하기 위해 플래그로 표현) ─────────────
+
+export function isPcServerLlm(s: Pick<EngineSettings, 'pcServerLlmActive'>): boolean {
+  return s.pcServerLlmActive === true;
+}
+
+export function isPcServerImage(s: Pick<EngineSettings, 'pcServerImageActive'>): boolean {
+  return s.pcServerImageActive === true;
+}
+
+export function getEffectiveLlmRuntime(
+  s: Pick<EngineSettings, 'activeLlmRuntime' | 'pcServerLlmActive'>
+): ActiveLlmRuntime | 'server' {
+  return s.pcServerLlmActive === true ? 'server' : s.activeLlmRuntime;
+}
+
+export function getEffectiveImageBackend(
+  s: Pick<EngineSettings, 'imageBackend' | 'pcServerImageActive'>
+): ImageBackendMode | 'server' {
+  return s.pcServerImageActive === true ? 'server' : s.imageBackend;
+}
+
+/**
+ * runtime / backend 를 바꾸는 패치는 Server 모드를 자동으로 해제하고,
+ * Server 를 켜는 패치는 core 호환 값('api' / 'custom_api')으로 맞춥니다.
+ */
+export function normalizePcServerSettingsPatch<T extends Partial<EngineSettings>>(patch: T): T {
+  const out: Partial<EngineSettings> = { ...patch };
+  if (out.pcServerLlmActive === true) {
+    out.activeLlmRuntime = 'api';
+  } else if (out.activeLlmRuntime !== undefined && out.pcServerLlmActive === undefined) {
+    out.pcServerLlmActive = false;
+  }
+  if (out.pcServerImageActive === true) {
+    out.imageBackend = 'custom_api';
+  } else if (out.imageBackend !== undefined && out.pcServerImageActive === undefined) {
+    out.pcServerImageActive = false;
+  }
+  return out as T;
+}
+
+// ───────────── 연결 ─────────────
+
+export function resolvePcServerBase(settings: Pick<EngineSettings, 'pcServerBaseUrl'>): string {
+  const raw = (settings.pcServerBaseUrl || '').trim();
+  if (!raw) return '';
+  return normalizeUrl(raw)
+    .replace(/\/+$/, '')
+    .replace(/\/(v1|api)$/i, '');
+}
+
+export function hasPcServerConfigured(settings: Pick<EngineSettings, 'pcServerBaseUrl'>): boolean {
+  return Boolean(resolvePcServerBase(settings));
+}
+
+function createAbortError(): DOMException {
+  return new DOMException('Aborted', 'AbortError');
+}
+
+async function pcFetch(
+  settings: PcSettings,
+  path: string,
+  init: RequestInit & { timeoutMs?: number } = {}
+): Promise<Response> {
+  const base = resolvePcServerBase(settings);
+  if (!base) throw new Error('PC 서버 주소를 먼저 입력해 주세요.');
+  const nativeFetch = getNativeWebViewFetch();
+  const doFetch: typeof fetch = nativeFetch || fetch;
+  const headers = new Headers(init.headers || {});
+  const token = sanitizeBearerToken(settings.pcServerAccessToken);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (init.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), init.timeoutMs ?? 20000);
+  const outer = init.signal;
+  const onOuterAbort = () => ctrl.abort();
+  if (outer) {
+    if (outer.aborted) ctrl.abort();
+    else outer.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  try {
+    return await doFetch(`${base}${path}`, { ...init, headers, signal: ctrl.signal });
+  } catch (err) {
+    if (outer?.aborted) throw createAbortError();
+    if (ctrl.signal.aborted) throw new Error('PC 서버 응답 시간이 초과되었습니다. 주소와 방화벽을 확인해 주세요.');
+    throw new Error(`PC 서버에 연결하지 못했습니다. 주소와 네트워크를 확인해 주세요. (${err instanceof Error ? err.message : String(err)})`);
+  } finally {
+    clearTimeout(timer);
+    outer?.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+async function readError(res: Response): Promise<string> {
+  if (res.status === 401) return 'PC 서버 인증에 실패했습니다. API 토큰을 확인해 주세요.';
+  try {
+    const data = (await res.json()) as { error?: { message?: string } };
+    if (data?.error?.message) return data.error.message;
+  } catch {
+    /* 본문 없음 */
+  }
+  return `PC 서버 오류 (${res.status})`;
+}
+
+async function pcJson<T>(
+  settings: PcSettings,
+  path: string,
+  init: RequestInit & { timeoutMs?: number } = {}
+): Promise<T> {
+  const res = await pcFetch(settings, path, init);
+  if (!res.ok) throw new Error(await readError(res));
+  return (await res.json()) as T;
+}
+
+export function fetchPcServerStatus(settings: PcSettings, signal?: AbortSignal): Promise<PcServerStatus> {
+  return pcJson<PcServerStatus>(settings, '/api/status', { signal });
+}
+
+export async function fetchPcServerModels(settings: PcSettings, rescan = false): Promise<RonaServerModelsCatalog> {
+  return pcJson<RonaServerModelsCatalog>(
+    settings,
+    rescan ? '/api/models/rescan' : '/api/models',
+    rescan ? { method: 'POST', body: '{}', timeoutMs: 60000 } : {}
+  );
+}
+
+export function fetchPcServerPresets(settings: PcSettings): Promise<PcServerPresetsPayload> {
+  return pcJson<PcServerPresetsPayload>(settings, '/api/presets');
+}
+
+export function savePcServerPresets(
+  settings: PcSettings,
+  body: Partial<Pick<PcServerPresetsPayload, 'llm_default' | 'sd_default'>> & {
+    llm?: Record<string, PcServerLlmPreset | null>;
+    sd?: Record<string, PcServerSdPreset | null>;
+  }
+): Promise<PcServerPresetsPayload> {
+  const out = pcJson<PcServerPresetsPayload>(settings, '/api/presets', { method: 'PUT', body: JSON.stringify(body) });
+  void out.then((p) => rememberCtxHints(p)).catch(() => undefined);
+  return out;
+}
+
+export async function unloadPcServerEngine(settings: PcSettings): Promise<void> {
+  await pcJson<unknown>(settings, '/api/engine/unload', { method: 'POST', body: '{}', timeoutMs: 30000 });
+}
+
+export function toServerStatusSnapshot(
+  settings: PcSettings,
+  status: PcServerStatus | null,
+  error?: string
+): RonaServerStatusSnapshot {
+  const baseUrl = resolvePcServerBase(settings);
+  if (!status) {
+    return { ok: false, reachable: false, baseUrl, state: 'IDLE', stateLabel: '연결 안 됨', error };
+  }
+  return {
+    ok: true,
+    reachable: true,
+    baseUrl,
+    version: status.version,
+    state: status.state,
+    stateLabel: status.stateLabel,
+    gpu: {
+      backend: status.gpu.backend,
+      deviceName: status.gpu.deviceName,
+      vramTotalMb: status.gpu.vramTotalMb,
+      vramFreeMb: status.gpu.vramFreeMb,
+    },
+    cuda: status.cuda,
+    models: { counts: status.models.counts },
+    engine: {
+      llmRunning: status.engine.llm.running,
+      sdRunning: status.engine.sd.running,
+      llmModelName: status.engine.llm.modelName,
+    },
+  };
+}
+
+export async function getPcServerStatusSnapshot(settings: PcSettings): Promise<RonaServerStatusSnapshot> {
+  try {
+    return toServerStatusSnapshot(settings, await fetchPcServerStatus(settings));
+  } catch (err) {
+    return toServerStatusSnapshot(settings, null, err instanceof Error ? err.message : String(err));
+  }
+}
+
+export function describePcServerStatus(status: PcServerStatus): string {
+  const g = status.gpu;
+  const cudaText =
+    status.cuda.source === 'system'
+      ? `시스템 CUDA ${status.cuda.version}`
+      : status.cuda.source === 'bundled'
+        ? '번들 CUDA'
+        : g.backend === 'cuda'
+          ? 'CUDA 런타임 없음'
+          : g.backend.toUpperCase();
+  const vram = g.vramTotalMb > 0 ? `VRAM ${Math.round(g.vramFreeMb / 102.4) / 10}/${Math.round(g.vramTotalMb / 102.4) / 10}GB` : 'VRAM 정보 없음';
+  const c = status.models.counts;
+  const imageCount = (c.checkpoints || 0) + (c.diffusion_models || 0);
+  return `${g.deviceName} · ${cudaText} · ${vram} · LLM ${c.llm || 0}개 · 이미지 ${imageCount}개 · ${status.stateLabel}`;
+}
+
+export async function testPcServerConnection(settings: PcSettings): Promise<PcServerProbeResult> {
+  const t0 = performance.now();
+  try {
+    const status = await fetchPcServerStatus(settings);
+    const catalog = await fetchPcServerModels(settings).catch(() => null);
+    const names = (catalog?.models || [])
+      .filter((m) => m.category === 'checkpoints' || m.category === 'diffusion_models')
+      .map((m) => m.displayName);
+    return {
+      ok: true,
+      latencyMs: Math.round(performance.now() - t0),
+      message: describePcServerStatus(status),
+      models: names,
+      status,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Math.round(performance.now() - t0),
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+// ───────────── LLM (OpenAI 호환 경로로 위임) ─────────────
+
+const ctxHints = new Map<string, number>();
+
+function rememberCtxHints(p: PcServerPresetsPayload) {
+  ctxHints.set('__default__', p.llm_default.ctx_size);
+  for (const [id, preset] of Object.entries(p.llm)) ctxHints.set(id, preset.ctx_size);
+}
+
+export function setPcServerCtxHint(modelId: string, ctx: number) {
+  if (ctx > 0) ctxHints.set(modelId || '__default__', ctx);
+}
+
+/**
+ * Server 모드의 채팅은 서버의 OpenAI 호환 API(`/v1`)로 보냅니다.
+ * 온디바이스 엔진은 전혀 건드리지 않습니다.
+ */
+export function buildServerLlmSettings(settings: EngineSettings): EngineSettings {
+  const base = resolvePcServerBase(settings);
+  const modelId = settings.pcServerLlmModelId || '';
+  const hint = ctxHints.get(modelId) ?? ctxHints.get('__default__');
+  return {
+    ...settings,
+    activeLlmRuntime: 'api',
+    llmBaseUrl: `${base}/v1`,
+    llmAccessToken: settings.pcServerAccessToken || '',
+    llmModelName: modelId,
+    llmExtraHeadersJson: '',
+    ...(hint && hint > 0 ? { contextSize: hint } : {}),
+  };
+}
+
+// ───────────── 이미지 생성 ─────────────
+
+interface PcSdJob {
+  id: string;
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+  stage: string;
+  stageLabel: string;
+  phase: string;
+  percent: number;
+  step: number;
+  totalSteps: number;
+  elapsedMs: number;
+  error: string | null;
+  seed: number;
+  width: number;
+  height: number;
+  model: string;
+  outputFile: string | null;
+}
+
+let activeImageAbort: AbortController | null = null;
+
+export function cancelActivePcServerImageJob(): void {
+  activeImageAbort?.abort();
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function joinPrompt(prefix: string, text: string): string {
+  const parts = [String(prefix || '').trim().replace(/,\s*$/, ''), String(text || '').trim()].filter(Boolean);
+  return parts.join(', ');
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export async function generatePcServerImage(
+  settings: EngineSettings,
+  params: GenerateImageParams
+): Promise<GenerateImageResult> {
+  if (!params.prompt.trim()) throw new Error('생성할 이미지 프롬프트를 입력해 주세요.');
+  const ctrl = new AbortController();
+  activeImageAbort = ctrl;
+  const outer = params.signal;
+  const onOuterAbort = () => ctrl.abort();
+  if (outer) {
+    if (outer.aborted) ctrl.abort();
+    else outer.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const startedAt = Date.now();
+  const sd = settings.sdStudio;
+  const loras = (settings.activeLoras || [])
+    .filter((l) => l.enabled !== false && Number.isFinite(l.weight) && l.weight !== 0)
+    .map((l) => ({ id: l.filePath || '', name: l.name, weight: l.weight }));
+  const body = {
+    prompt: joinPrompt(settings.imgPromptPrefix, params.prompt),
+    negative_prompt: params.negativePrompt ?? settings.imgNegativePrompt,
+    width: settings.imgWidth,
+    height: settings.imgHeight,
+    steps: settings.imgSteps,
+    cfg_scale: settings.imgCfgScale,
+    seed: settings.imgSeed,
+    sampler: settings.imgSampler && settings.imgSampler !== 'default' ? settings.imgSampler : undefined,
+    scheduler: settings.imgScheduler && settings.imgScheduler !== 'default' ? settings.imgScheduler : undefined,
+    clip_skip: (sd?.generationOptions?.clipSkip ?? 0) > 0 ? sd?.generationOptions?.clipSkip : undefined,
+    model: settings.pcServerSdModelId || undefined,
+    vae: settings.pcServerSdVaeId || undefined,
+    clip_l: settings.pcServerSdClipLId || undefined,
+    clip_g: settings.pcServerSdClipGId || undefined,
+    t5xxl: settings.pcServerSdT5xxlId || undefined,
+    llm_encoder: settings.pcServerSdLlmEncoderId || undefined,
+    loras,
+    init_image: params.initImageDataUrl || undefined,
+    denoising_strength: params.initImageDataUrl ? settings.imgDenoisingStrength : undefined,
+  };
+  let jobId = '';
+  try {
+    const started = await pcJson<{ id: string }>(settings, '/api/sd/generate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      timeoutMs: 60000,
+      signal: ctrl.signal,
+    });
+    jobId = started.id;
+    let job: PcSdJob;
+    for (;;) {
+      if (ctrl.signal.aborted) throw createAbortError();
+      job = await pcJson<PcSdJob>(settings, `/api/sd/jobs/${encodeURIComponent(jobId)}`, { signal: ctrl.signal });
+      params.onProgress?.({
+        phase: job.phase || job.stageLabel,
+        step: job.step,
+        totalSteps: job.totalSteps,
+        percent: job.percent,
+        stage: job.stage,
+        alive: job.status === 'running',
+        accelerator: 'PC GPU 서버',
+      });
+      if (job.status === 'done') break;
+      if (job.status === 'cancelled') throw createAbortError();
+      if (job.status === 'error') throw new Error(job.error || '이미지 생성에 실패했습니다.');
+      await sleep(500);
+    }
+    const res = await pcFetch(settings, `/api/sd/jobs/${encodeURIComponent(jobId)}/image`, { timeoutMs: 120000, signal: ctrl.signal });
+    if (!res.ok) throw new Error(await readError(res));
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const dataUrl = `data:image/png;base64,${bytesToBase64(bytes)}`;
+    const elapsed = job.elapsedMs || Date.now() - startedAt;
+    return {
+      dataUrl,
+      seed: job.seed,
+      model: job.model || settings.pcServerSdModelLabel || 'PC 서버',
+      backend: 'custom_api',
+      timingSummary: `총 ${(elapsed / 1000).toFixed(1)}초 (PC 서버)`,
+      width: job.width,
+      height: job.height,
+      fileSize: bytes.length,
+      mimeType: 'image/png',
+    };
+  } catch (err) {
+    if (jobId && ctrl.signal.aborted) {
+      void pcFetch(settings, `/api/sd/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST', body: '{}', timeoutMs: 8000 }).catch(
+        () => undefined
+      );
+      throw createAbortError();
+    }
+    throw err;
+  } finally {
+    outer?.removeEventListener('abort', onOuterAbort);
+    if (activeImageAbort === ctrl) activeImageAbort = null;
+  }
+}

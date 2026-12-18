@@ -28,6 +28,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Server,
   Settings2,
   Sliders,
   Sparkles,
@@ -40,6 +41,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { hasPcServerConfigured, isPcServerLlm } from '../utils/pcServerClient';
 import type {
   CharacterCard,
   CharxAsset,
@@ -626,6 +628,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   };
 
   const activeModelChipLabel = useMemo(() => {
+    if (isPcServerLlm(settings)) {
+      return settings.pcServerLlmModelLabel || settings.pcServerLlmModelId || 'PC 서버';
+    }
     if (settings.activeLlmRuntime === 'aicore') {
       return 'Gemini Nano (AICore)';
     }
@@ -641,7 +646,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       return settings.llmModelName;
     }
     return '모델 선택';
-  }, [settings.activeLlmRuntime, settings.activeLocalModelId, settings.llmBaseUrl, settings.llmModelName, localLlms]);
+  }, [settings.activeLlmRuntime, settings.pcServerLlmActive, settings.pcServerLlmModelLabel, settings.pcServerLlmModelId, settings.activeLocalModelId, settings.llmBaseUrl, settings.llmModelName, localLlms]);
 
   const latestSettingsRef = useRef(settings);
   latestSettingsRef.current = settings;
@@ -974,8 +979,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
     const greetingIdxForHistory = historySource[0]?.greetingIndex ?? firstMsgGreetingIdx;
     const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(settings);
-    const activeCbsModelName =
-      settings.activeLlmRuntime === 'aicore'
+    const activeCbsModelName = isPcServerLlm(settings)
+      ? activeModelChipLabel
+      : settings.activeLlmRuntime === 'aicore'
         ? 'Gemini Nano (AICore)'
         : settings.activeLlmRuntime === 'llama_native' ||
             settings.activeLlmRuntime === 'litert_native'
@@ -1615,7 +1621,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const targetSnap = pendingTargetRef.current;
     const stoppedModelBadge =
       pendingModelLabelRef.current ||
-      (settings.activeLlmRuntime === 'aicore'
+      (isPcServerLlm(settings)
+        ? activeModelChipLabel
+        : settings.activeLlmRuntime === 'aicore'
         ? 'Gemini Nano (AICore)'
         : settings.activeLlmRuntime === 'llama_native' ||
             settings.activeLlmRuntime === 'litert_native'
@@ -3586,7 +3594,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 className="kora-btn-glass kora-press h-9 max-w-[148px] sm:max-w-[210px] px-3 rounded-full text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5"
                 title="모델 선택 및 1탭 전환"
               >
-                {settings.activeLlmRuntime === 'api' && settings.llmBaseUrl.trim() ? (
+                {isPcServerLlm(settings) ? (
+                  <Server className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                ) : settings.activeLlmRuntime === 'api' && settings.llmBaseUrl.trim() ? (
                   <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                 ) : (
                   <Cpu className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
@@ -4183,7 +4193,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 avatarPosition={activeChar.avatarPosition}
                 modelBadge={
                   settings.showModelBadge !== false
-                    ? settings.activeLlmRuntime === 'api'
+                    ? isPcServerLlm(settings)
+                      ? activeModelChipLabel
+                      : settings.activeLlmRuntime === 'api'
                       ? settings.llmModelName || undefined
                       : activeModelChipLabel !== '모델 선택'
                         ? activeModelChipLabel
@@ -5729,6 +5741,38 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 pb-3 space-y-4">
+              {hasPcServerConfigured(settings) && (
+                <div className="space-y-1.5">
+                  <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                    PC 서버
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateSettings({ activeLlmRuntime: 'api', pcServerLlmActive: true });
+                      setModelSheetOpen(false);
+                    }}
+                    className={`w-full min-h-[46px] p-2.5 rounded-2xl text-left border transition-colors ${
+                      isPcServerLlm(settings)
+                        ? 'border-sky-500/60 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                        : 'border-white/10 bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide">
+                        <Server className="w-3 h-3 text-sky-500 shrink-0" />
+                        Server
+                      </span>
+                      {isPcServerLlm(settings) && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </div>
+                    <p className="text-xs font-semibold truncate mt-1">
+                      {settings.pcServerLlmModelLabel ||
+                        settings.pcServerLlmModelId ||
+                        (settings.pcServerBaseUrl || '').replace(/^https?:\/\//, '').split('/')[0]}
+                    </p>
+                  </button>
+                </div>
+              )}
               {localLlms.length > 0 && Boolean(settings.llmBaseUrl.trim()) && (
                 <div className="space-y-1.5">
                   <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
@@ -5736,7 +5780,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   </p>
                   <div className="grid grid-cols-2 gap-2">
                     {(() => {
-                      const isApiActive = settings.activeLlmRuntime === 'api';
+                      const isApiActive = settings.activeLlmRuntime === 'api' && !isPcServerLlm(settings);
                       const apiHost = settings.llmBaseUrl
                         .trim()
                         .replace(/^https?:\/\//, '')
@@ -5889,6 +5933,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     ).map((m) => {
                       const selected =
                         settings.activeLlmRuntime === 'api' &&
+                        !isPcServerLlm(settings) &&
                         settings.llmModelName === m;
                       return (
                         <button
@@ -5915,7 +5960,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   </div>
                 )}
 
-              {localLlms.length === 0 && !settings.llmBaseUrl.trim() && (
+              {localLlms.length === 0 && !settings.llmBaseUrl.trim() && !hasPcServerConfigured(settings) && (
                 <div className="rounded-2xl bg-[var(--kora-surface-1)] p-5 text-center space-y-1">
                   <p className="text-sm font-medium text-slate-800 dark:text-[#E3E3E3]">
                     연결된 모델이 없습니다

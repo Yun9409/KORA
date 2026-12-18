@@ -16,6 +16,7 @@ import {
   Plus,
   RefreshCw,
   Send,
+  Server,
   Sliders,
   Sparkles,
   Square,
@@ -26,6 +27,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { hasPcServerConfigured, isPcServerLlm } from '../utils/pcServerClient';
 import type {
   CharacterCard,
   EngineSettings,
@@ -336,6 +338,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   );
 
   const activeModelChipLabel = useMemo(() => {
+    if (isPcServerLlm(settings)) {
+      return settings.pcServerLlmModelLabel || settings.pcServerLlmModelId || 'PC 서버';
+    }
     if (settings.activeLlmRuntime === 'aicore') {
       return 'Gemini Nano (AICore)';
     }
@@ -351,7 +356,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       return settings.llmModelName;
     }
     return '모델 선택';
-  }, [settings.activeLlmRuntime, settings.activeLocalModelId, settings.llmBaseUrl, settings.llmModelName, localLlms]);
+  }, [settings.activeLlmRuntime, settings.pcServerLlmActive, settings.pcServerLlmModelLabel, settings.pcServerLlmModelId, settings.activeLocalModelId, settings.llmBaseUrl, settings.llmModelName, localLlms]);
 
   useOverlayBackHandler(createPanelOpen, () => setCreatePanelOpen(false));
   useOverlayBackHandler(rosterOpen, () => setRosterOpen(false));
@@ -487,7 +492,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     settings.activeLlmRuntime === 'aicore' ||
     settings.activeLlmRuntime === 'litert_native' ||
     settings.activeLlmRuntime === 'llama_native' ||
-    Boolean(settings.llmBaseUrl.trim());
+    Boolean(settings.llmBaseUrl.trim()) ||
+    (isPcServerLlm(settings) && hasPcServerConfigured(settings));
 
   const handleCreateRoom = () => {
     const picked = newRoomMembers.filter((id) => charById.has(id));
@@ -1436,7 +1442,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
               className="kora-btn-glass kora-press h-9 max-w-[144px] sm:max-w-[200px] px-3 rounded-full text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5"
               title="모델 선택 및 1탭 전환"
             >
-              {settings.activeLlmRuntime === 'api' && settings.llmBaseUrl.trim() ? (
+              {isPcServerLlm(settings) ? (
+                <Server className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+              ) : settings.activeLlmRuntime === 'api' && settings.llmBaseUrl.trim() ? (
                 <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
               ) : (
                 <Cpu className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
@@ -2064,7 +2072,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     avatarFallbackText={speakerLabel.slice(0, 2)}
                     modelBadge={
                       settings.showModelBadge !== false
-                        ? settings.activeLlmRuntime === 'api'
+                        ? isPcServerLlm(settings)
+                          ? activeModelChipLabel
+                          : settings.activeLlmRuntime === 'api'
                           ? settings.llmModelName || undefined
                           : activeModelChipLabel !== '모델 선택'
                             ? activeModelChipLabel
@@ -2399,6 +2409,38 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 pb-3 space-y-4">
+              {hasPcServerConfigured(settings) && (
+                <div className="space-y-1.5">
+                  <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                    PC 서버
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateSettings?.({ activeLlmRuntime: 'api', pcServerLlmActive: true });
+                      setModelSheetOpen(false);
+                    }}
+                    className={`w-full min-h-[46px] p-2.5 rounded-2xl text-left border transition-colors ${
+                      isPcServerLlm(settings)
+                        ? 'border-sky-500/60 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                        : 'border-white/10 bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide">
+                        <Server className="w-3 h-3 text-sky-500 shrink-0" />
+                        Server
+                      </span>
+                      {isPcServerLlm(settings) && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </div>
+                    <p className="text-xs font-semibold truncate mt-1">
+                      {settings.pcServerLlmModelLabel ||
+                        settings.pcServerLlmModelId ||
+                        (settings.pcServerBaseUrl || '').replace(/^https?:\/\//, '').split('/')[0]}
+                    </p>
+                  </button>
+                </div>
+              )}
               {localLlms.length > 0 && Boolean(settings.llmBaseUrl.trim()) && (
                 <div className="space-y-1.5">
                   <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
@@ -2406,7 +2448,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   </p>
                   <div className="grid grid-cols-2 gap-2">
                     {(() => {
-                      const isApiActive = settings.activeLlmRuntime === 'api';
+                      const isApiActive = settings.activeLlmRuntime === 'api' && !isPcServerLlm(settings);
                       const apiHost = settings.llmBaseUrl
                         .trim()
                         .replace(/^https?:\/\//, '')
@@ -2563,6 +2605,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     ).map((m) => {
                       const selected =
                         settings.activeLlmRuntime === 'api' &&
+                        !isPcServerLlm(settings) &&
                         settings.llmModelName === m;
                       return (
                         <button

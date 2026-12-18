@@ -168,6 +168,7 @@ import {
   useI18n,
 } from './utils/i18n';
 import { applyDomI18nLanguage } from './utils/domI18n';
+import { normalizePcServerSettingsPatch } from './utils/pcServerClient';
 
 declare global {
   interface Window {
@@ -1675,7 +1676,9 @@ export default function App() {
     return () => stopAnime(anim);
   }, [activeTab, settings.smoothMotionEnabled]);
 
-  const updateSettings = useCallback((patch: Partial<EngineSettings>) => {
+  const updateSettings = useCallback((rawPatch: Partial<EngineSettings>) => {
+    // Server 모드(PC 서버)는 core 호환 값('api' / 'custom_api') + 플래그로 표현하므로 패치를 한 곳에서 정규화합니다.
+    const patch = normalizePcServerSettingsPatch(rawPatch);
     const prev = latestSettingsRef.current;
     const nextRuntime = patch.activeLlmRuntime ?? prev.activeLlmRuntime;
     const unloadEnabled =
