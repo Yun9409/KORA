@@ -3237,6 +3237,7 @@ export default function App() {
                 models={models}
                 onUpdateSettings={updateSettings}
                 onAddModel={(m) => setModels((prev) => [m, ...prev])}
+                onOpenModelHub={openModelHubWithContext}
                 onOpenSettings={() => {
                   setSettingsInitialSection('ai_engine');
                   navigateToTab('settings');

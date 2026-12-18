@@ -39,7 +39,14 @@ import {
   type AiCoreAvailabilityStatus,
   type MlKitTtsVoiceInfo,
 } from '../utils/nativeBridge';
-import { ModelHubPanel } from './ModelHubPanel';
+import {
+  CURATED_ONDEVICE_PACKAGES,
+  type ModelHubLaunchContext,
+} from '../utils/modelHubAndComfy';
+import {
+  enqueueOrStartHubDownload,
+  useHubDownloadManager,
+} from '../utils/modelHubDownloader';
 import { MlKitSlotModelPickerModal } from './AiCoreAndRoutingPanel';
 import {
   type ActiveAiCoreRuntimeInfo,
@@ -80,6 +87,7 @@ interface AiCoreHubViewProps {
   onAddModel?: (model: LocalModel) => void;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenSettings?: () => void;
+  onOpenModelHub?: (ctx?: ModelHubLaunchContext) => void;
 }
 
 const PREVIEW_FALLBACK_TTS_VOICES: MlKitTtsVoiceInfo[] = [
@@ -318,9 +326,12 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
   onAddModel,
   onUpdateSettings,
   onOpenSettings,
+  onOpenModelHub,
 }) => {
+  void onAddModel;
   const isAndroid = isNativeAndroidApp();
   const cfg: MlKitGenAiSettings = settings.mlKitGenAi ?? DEFAULT_MLKIT_GENAI_SETTINGS;
+  const hubDlSnap = useHubDownloadManager();
 
   const [aiCoreInfo, setAiCoreInfo] = useState<ActiveAiCoreRuntimeInfo | null>(null);
   const [capSnap, setCapSnap] = useState<MlKitCapabilitiesSnapshot | null>(null);
@@ -791,6 +802,79 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
   const baseModelDisplay =
     capSnap?.baseModelName || aiCoreInfo?.baseModelName || capSnap?.modelName || 'Gemini Nano';
   const tokenLimitDisplay = capSnap?.tokenLimit || aiCoreInfo?.tokenLimit || null;
+
+  const curatedFileSet = useMemo(
+    () => new Set(CURATED_ONDEVICE_PACKAGES.map((p) => p.fileName.toLowerCase())),
+    []
+  );
+
+  const installedAiCoreModels = useMemo(() => {
+    const items: Array<{
+      id: string;
+      name: string;
+      meta: string;
+      badge: string;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const m of models) {
+      if (!m.fileName) continue;
+      const lowerName = m.fileName.toLowerCase();
+      const isAiCoreFormat =
+        m.format === 'LITERT' ||
+        /\.(litertlm|task|tflite|onnx)$/i.test(lowerName) ||
+        curatedFileSet.has(lowerName);
+      if (!isAiCoreFormat) continue;
+      if (seen.has(lowerName)) continue;
+      seen.add(lowerName);
+      const sizeText =
+        m.sizeMB >= 1024
+          ? `${(m.sizeMB / 1024).toFixed(2)} GB`
+          : `${Math.max(1, Math.round(m.sizeMB))} MB`;
+      const extLabel = lowerName.endsWith('.tflite')
+        ? 'TFLite'
+        : lowerName.endsWith('.onnx')
+          ? 'ONNX'
+          : 'LiteRT';
+      items.push({
+        id: m.id,
+        name: m.name || m.fileName,
+        meta: `${extLabel} · ${sizeText}`,
+        badge: '설치됨',
+      });
+    }
+
+    const customEntries = Object.entries(cfg.customFeatureModels || {});
+    for (const [featureId, slot] of customEntries) {
+      if (!slot?.name) continue;
+      const key = slot.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const sizeText =
+        slot.sizeBytes && slot.sizeBytes > 0
+          ? slot.sizeBytes >= 1024 * 1024 * 1024
+            ? `${(slot.sizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+            : `${Math.max(1, Math.round(slot.sizeBytes / (1024 * 1024)))} MB`
+          : slot.format || '로컬';
+      items.push({
+        id: `slot-${featureId}`,
+        name: slot.name,
+        meta: sizeText,
+        badge: '슬롯 연결',
+      });
+    }
+
+    return items;
+  }, [models, curatedFileSet, cfg.customFeatureModels]);
+
+  const recommendedUninstalledPackages = useMemo(() => {
+    const installedNames = new Set(
+      models.map((m) => (m.fileName || '').toLowerCase()).filter(Boolean)
+    );
+    return CURATED_ONDEVICE_PACKAGES.filter(
+      (pkg) => !installedNames.has(pkg.fileName.toLowerCase())
+    ).slice(0, 2);
+  }, [models]);
 
   return (
     <div
@@ -1380,26 +1464,117 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
           </section>
         ))}
 
-        {/* Curated Edge Gallery 4-Model Catalog + Hugging Face Search & Download */}
+        {/* Slim AI Core Local Models & Compact Recommendations */}
         <section className="kora-surface-card rounded-3xl p-4 sm:p-5 space-y-3.5">
-          <div className="space-y-0.5">
-            <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-[#E3E3E3] flex items-center gap-1.5">
-              <HardDriveDownload className="w-4 h-4 text-sky-500" />
-              <span>온디바이스 모델 카탈로그 (4종) · Hugging Face 통합 검색</span>
-            </h3>
-            <p className="text-[11.5px] text-slate-500 dark:text-[#9AA0A6]">
-              추천 모델 다운로드, 로컬 보관함 스캔·가져오기, Hugging Face 검색을 한곳에서 관리합니다.
-            </p>
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-[#E3E3E3] flex items-center gap-1.5">
+                <HardDriveDownload className="w-4 h-4 text-sky-500 shrink-0" />
+                <span className="truncate">AI Core 온디바이스 모델</span>
+              </h3>
+              <p className="text-[11.5px] text-slate-500 dark:text-[#9AA0A6] truncate">
+                설치된 보조 모델과 필수 추천 모델만 간단히 관리합니다.
+              </p>
+            </div>
+            {onOpenModelHub && (
+              <button
+                type="button"
+                onClick={() => onOpenModelHub({ tab: 'huggingface', hfFilter: 'litert' })}
+                className="kora-btn-glass kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center"
+              >
+                모델 허브
+              </button>
+            )}
           </div>
-          <ModelHubPanel
-            settings={settings}
-            models={models}
-            onAddModel={(m) => {
-              onAddModel?.(m);
-            }}
-            onUpdateSettings={onUpdateSettings}
-            onOpenSettingsApp={onOpenSettings}
-          />
+
+          {installedAiCoreModels.length > 0 ? (
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                보유 중인 모델 ({installedAiCoreModels.length})
+              </p>
+              <div className="space-y-1.5">
+                {installedAiCoreModels.map((item) => (
+                  <div
+                    key={item.id}
+                    className="kora-glass-tile rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-[#E3E3E3] truncate">
+                        {item.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6] tabular-nums truncate mt-0.5">
+                        {item.meta}
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center px-2 py-1 rounded-full text-[10.5px] font-semibold leading-none whitespace-nowrap shrink-0 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                      {item.badge}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="kora-glass-tile rounded-2xl px-3.5 py-3 text-xs text-slate-500 dark:text-[#9AA0A6]">
+              설치된 AI Core 보조 모델이 없습니다.
+            </div>
+          )}
+
+          {recommendedUninstalledPackages.length > 0 && (
+            <div className="space-y-2 pt-1 border-t border-black/[0.06] dark:border-white/[0.08]">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                추천 모델
+              </p>
+              <div className="space-y-2">
+                {recommendedUninstalledPackages.map((pkg) => {
+                  const isDownloadingThis =
+                    hubDlSnap.activeItem?.id === pkg.id &&
+                    Boolean(hubDlSnap.nativeStatus?.active || hubDlSnap.activeItem);
+                  const isQueuedThis = hubDlSnap.queue.some((q) => q.id === pkg.id);
+                  const percent = isDownloadingThis ? (hubDlSnap.nativeStatus?.percent ?? 0) : null;
+                  return (
+                    <div
+                      key={pkg.id}
+                      className="kora-glass-tile rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-[#E3E3E3] truncate">
+                            {pkg.name}
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-sky-600 dark:text-sky-400 shrink-0">
+                            {pkg.sizeLabel}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6] truncate">
+                          {pkg.subtitle}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isDownloadingThis || isQueuedThis}
+                        onClick={() => void enqueueOrStartHubDownload(pkg)}
+                        className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                      >
+                        {isDownloadingThis ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            <span className="tabular-nums">{percent}%</span>
+                          </>
+                        ) : isQueuedThis ? (
+                          <span>대기 중</span>
+                        ) : (
+                          <>
+                            <Download className="w-3.5 h-3.5 shrink-0" />
+                            <span>받기</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Interactive Playground */}

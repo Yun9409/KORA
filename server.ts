@@ -838,7 +838,13 @@ app.post('/api/image/proxy', async (req, res) => {
     } catch {
       parsedData = rawText;
     }
-    res.json({ isBinary: false, contentType, data: parsedData });
+    const linkHeader = response.headers.get('link') || undefined;
+    res.json({
+      isBinary: false,
+      contentType,
+      data: parsedData,
+      ...(linkHeader ? { linkHeader } : {}),
+    });
   } catch (err) {
     const message =
       err instanceof Error ? err.message : '원격 이미지 API 호출 중 오류가 발생했습니다.';

@@ -14,6 +14,7 @@ import {
   KeyRound,
   Layers,
   Lock,
+  Maximize2,
   RefreshCw,
   Search,
   Sparkles,
@@ -37,8 +38,8 @@ import {
   isGatedAccessErrorMessage,
   loadMergedCivitaiBaseModels,
   sanitizeModelHubHtml,
-  searchCivitaiModels,
-  searchHuggingFaceModels,
+  searchCivitaiModelsPage,
+  searchHuggingFaceModelsPage,
   syncCivitaiBaseModelsFromEnums,
   type CivitaiBaseModelFilter,
   type CivitaiModelPageDetail,
@@ -237,7 +238,13 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     initialContext?.hfSort || savedPrefs.hfSort
   );
   const [hfSearching, setHfSearching] = useState(false);
+  const [hfLoadingMore, setHfLoadingMore] = useState(false);
   const [hfRepos, setHfRepos] = useState<HuggingFaceRepoSearchItem[]>([]);
+  const [hfNextCursor, setHfNextCursor] = useState<string | null>(null);
+  const [hfHasMore, setHfHasMore] = useState(false);
+  const hfReqSeqRef = useRef(0);
+  const hfLimitStepRef = useRef(20);
+  const hfLoadMoreRef = useRef<HTMLDivElement | null>(null);
   const [expandedRepo, setExpandedRepo] = useState<string | null>(null);
   const [hfFilesByRepo, setHfFilesByRepo] = useState<Record<string, HuggingFaceRepoFile[]>>(
     {}
@@ -282,7 +289,19 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const baseComboInputRef = useRef<HTMLInputElement | null>(null);
   const [civitaiNsfw, setCivitaiNsfw] = useState<boolean>(savedPrefs.civitaiNsfw);
   const [civitaiSearching, setCivitaiSearching] = useState(false);
+  const [civitaiLoadingMore, setCivitaiLoadingMore] = useState(false);
   const [civitaiItems, setCivitaiItems] = useState<CivitaiModelSearchItem[]>([]);
+  const [civitaiNextCursor, setCivitaiNextCursor] = useState<string | null>(null);
+  const [civitaiHasMore, setCivitaiHasMore] = useState(false);
+  const civitaiReqSeqRef = useRef(0);
+  const civitaiLoadMoreRef = useRef<HTMLDivElement | null>(null);
+  const [previewImage, setPreviewImage] = useState<{
+    url: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+  const previewDialogRef = useRef<HTMLDialogElement | null>(null);
+  const previewBackdropPressedRef = useRef(false);
   const [selectedVersionByModel, setSelectedVersionByModel] = useState<
     Record<number, number>
   >({});
@@ -305,7 +324,12 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     setPendingInt8Download(null);
   }, []);
 
+  const closePreviewImage = useCallback(() => {
+    setPreviewImage(null);
+  }, []);
+
   useOverlayBackHandler(Boolean(pendingInt8Download), closeInt8Dialog);
+  useOverlayBackHandler(Boolean(previewImage), closePreviewImage);
 
   useEffect(() => {
     const dlg = int8DialogRef.current;
@@ -318,6 +342,18 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       dlg.close();
     }
   }, [pendingInt8Download]);
+
+  useEffect(() => {
+    const dlg = previewDialogRef.current;
+    if (!dlg) return;
+    if (previewImage) {
+      if (!dlg.open) {
+        dlg.showModal();
+      }
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [previewImage]);
 
   const closeBaseCombo = useCallback(() => {
     setBaseComboOpen(false);
@@ -439,27 +475,37 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       const activeFilter = overrideFilter ?? hfFilter;
       const activeQuery = overrideQuery ?? hfQuery;
       const activeSort = overrideSort ?? hfSort;
+      const seq = ++hfReqSeqRef.current;
+      hfLimitStepRef.current = 20;
       setHfSearching(true);
+      setHfLoadingMore(false);
+      setHfNextCursor(null);
+      setHfHasMore(false);
       setLocalError(null);
       setLocalNotice(null);
       try {
         // Strictly send ONLY hfToken to HuggingFace
         const effectiveToken = (settings.hfToken || '').trim();
-        const res = await searchHuggingFaceModels(
-          activeQuery,
-          effectiveToken,
-          20,
-          activeFilter,
-          activeSort
-        );
-        setHfRepos(res);
+        const page = await searchHuggingFaceModelsPage({
+          query: activeQuery,
+          hfToken: effectiveToken,
+          limit: 20,
+          filter: activeFilter,
+          sort: activeSort,
+          cursor: null,
+        });
+        if (hfReqSeqRef.current !== seq) return;
+        setHfRepos(page.items);
+        setHfNextCursor(page.nextCursor);
+        setHfHasMore(page.hasMore && page.items.length > 0);
         setExpandedRepo(null);
-        if (res.length === 0) {
+        if (page.items.length === 0) {
           setLocalNotice(
             '일치하는 HuggingFace 모델이 없습니다. 다른 키워드(예: qwen3, gemma, flux, illustrious, litert)나 포맷 필터를 선택해 보세요.'
           );
         }
       } catch (err) {
+        if (hfReqSeqRef.current !== seq) return;
         const gated = isGatedAccessErrorMessage(err);
         setLocalError({
           message: gated
@@ -470,11 +516,72 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           isGated: gated,
         });
       } finally {
-        setHfSearching(false);
+        if (hfReqSeqRef.current === seq) {
+          setHfSearching(false);
+        }
       }
     },
     [hfFilter, hfQuery, hfSort, settings.hfToken]
   );
+
+  const loadMoreHuggingFace = useCallback(async () => {
+    if (hfSearching || hfLoadingMore || !hfHasMore) return;
+    const seq = hfReqSeqRef.current;
+    setHfLoadingMore(true);
+    try {
+      const effectiveToken = (settings.hfToken || '').trim();
+      const usingCursor = Boolean(hfNextCursor);
+      const nextLimit = usingCursor ? 20 : Math.min(100, hfLimitStepRef.current + 20);
+      const page = await searchHuggingFaceModelsPage({
+        query: hfQuery,
+        hfToken: effectiveToken,
+        limit: nextLimit,
+        filter: hfFilter,
+        sort: hfSort,
+        cursor: hfNextCursor,
+      });
+      if (hfReqSeqRef.current !== seq) return;
+      if (!usingCursor) {
+        hfLimitStepRef.current = nextLimit;
+      }
+      let addedCount = 0;
+      setHfRepos((prev) => {
+        const seen = new Set(prev.map((r) => r.repoId));
+        const uniqueNext = page.items.filter((r) => !seen.has(r.repoId));
+        addedCount = uniqueNext.length;
+        return uniqueNext.length > 0 ? [...prev, ...uniqueNext] : prev;
+      });
+      setHfNextCursor(page.nextCursor);
+      const canContinue = usingCursor
+        ? Boolean(page.nextCursor) && addedCount > 0
+        : addedCount > 0 && nextLimit < 100 && page.hasMore;
+      setHfHasMore(canContinue);
+    } catch (err) {
+      if (hfReqSeqRef.current !== seq) return;
+      const gated = isGatedAccessErrorMessage(err);
+      setLocalError({
+        message: gated
+          ? '접근 토큰이 필요한 모델입니다. 설정에서 토큰을 입력하거나 라이선스 동의를 확인해 주세요.'
+          : err instanceof Error
+            ? err.message
+            : '추가 목록을 불러오지 못했습니다.',
+        isGated: gated,
+      });
+    } finally {
+      if (hfReqSeqRef.current === seq) {
+        setHfLoadingMore(false);
+      }
+    }
+  }, [
+    hfFilter,
+    hfHasMore,
+    hfLoadingMore,
+    hfNextCursor,
+    hfQuery,
+    hfSearching,
+    hfSort,
+    settings.hfToken,
+  ]);
 
   const runCivitaiSearch = useCallback(
     async (overrides?: {
@@ -491,13 +598,17 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       const nextPeriod = overrides?.period ?? civitaiPeriod;
       const nextNsfw = overrides?.nsfw ?? civitaiNsfw;
       const nextQuery = overrides?.query ?? civitaiQuery;
+      const seq = ++civitaiReqSeqRef.current;
       setCivitaiSearching(true);
+      setCivitaiLoadingMore(false);
+      setCivitaiNextCursor(null);
+      setCivitaiHasMore(false);
       setLocalError(null);
       setLocalNotice(null);
       try {
         // Strictly send ONLY civitaiToken to Civitai
         const effectiveKey = (settings.civitaiToken || '').trim();
-        const res = await searchCivitaiModels({
+        const page = await searchCivitaiModelsPage({
           query: nextQuery,
           type: nextType,
           baseModel: nextBase,
@@ -506,15 +617,20 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           nsfw: nextNsfw,
           civitaiToken: effectiveKey,
           limit: 20,
+          cursor: null,
         });
-        setCivitaiItems(res);
+        if (civitaiReqSeqRef.current !== seq) return;
+        setCivitaiItems(page.items);
+        setCivitaiNextCursor(page.nextCursor);
+        setCivitaiHasMore(page.hasMore && Boolean(page.nextCursor));
         setCivitaiBaseModels(loadMergedCivitaiBaseModels());
-        if (res.length === 0) {
+        if (page.items.length === 0) {
           setLocalNotice(
             '조건에 일치하는 Civitai 모델이 없습니다. 타입·베이스 모델 필터를 변경해 보세요.'
           );
         }
       } catch (err) {
+        if (civitaiReqSeqRef.current !== seq) return;
         const gated = isGatedAccessErrorMessage(err);
         setLocalError({
           message: gated
@@ -525,7 +641,9 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           isGated: gated,
         });
       } finally {
-        setCivitaiSearching(false);
+        if (civitaiReqSeqRef.current === seq) {
+          setCivitaiSearching(false);
+        }
       }
     },
     [
@@ -538,6 +656,99 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       settings.civitaiToken,
     ]
   );
+
+  const loadMoreCivitai = useCallback(async () => {
+    if (civitaiSearching || civitaiLoadingMore || !civitaiHasMore || !civitaiNextCursor) return;
+    const seq = civitaiReqSeqRef.current;
+    setCivitaiLoadingMore(true);
+    try {
+      const effectiveKey = (settings.civitaiToken || '').trim();
+      const page = await searchCivitaiModelsPage({
+        query: civitaiQuery,
+        type: civitaiType,
+        baseModel: civitaiBase,
+        sort: civitaiSort,
+        period: civitaiPeriod,
+        nsfw: civitaiNsfw,
+        civitaiToken: effectiveKey,
+        limit: 20,
+        cursor: civitaiNextCursor,
+      });
+      if (civitaiReqSeqRef.current !== seq) return;
+      let addedCount = 0;
+      setCivitaiItems((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const uniqueNext = page.items.filter((m) => !seen.has(m.id));
+        addedCount = uniqueNext.length;
+        return uniqueNext.length > 0 ? [...prev, ...uniqueNext] : prev;
+      });
+      const sameCursor = page.nextCursor === civitaiNextCursor;
+      setCivitaiNextCursor(sameCursor ? null : page.nextCursor);
+      setCivitaiHasMore(Boolean(page.nextCursor) && !sameCursor && (addedCount > 0 || page.items.length > 0));
+      setCivitaiBaseModels(loadMergedCivitaiBaseModels());
+    } catch (err) {
+      if (civitaiReqSeqRef.current !== seq) return;
+      const gated = isGatedAccessErrorMessage(err);
+      setLocalError({
+        message: gated
+          ? '접근 토큰이 필요한 모델입니다. 설정에서 토큰을 입력하거나 라이선스 동의를 확인해 주세요.'
+          : err instanceof Error
+            ? err.message
+            : '추가 목록을 불러오지 못했습니다.',
+        isGated: gated,
+      });
+    } finally {
+      if (civitaiReqSeqRef.current === seq) {
+        setCivitaiLoadingMore(false);
+      }
+    }
+  }, [
+    civitaiBase,
+    civitaiHasMore,
+    civitaiLoadingMore,
+    civitaiNextCursor,
+    civitaiNsfw,
+    civitaiPeriod,
+    civitaiQuery,
+    civitaiSearching,
+    civitaiSort,
+    civitaiType,
+    settings.civitaiToken,
+  ]);
+
+  useEffect(() => {
+    if (primaryTab !== 'huggingface' || !hfHasMore || hfSearching || hfLoadingMore) return;
+    const sentinel = hfLoadMoreRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreHuggingFace();
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [primaryTab, hfHasMore, hfSearching, hfLoadingMore, loadMoreHuggingFace]);
+
+  useEffect(() => {
+    if (primaryTab !== 'civitai' || !civitaiHasMore || civitaiSearching || civitaiLoadingMore) {
+      return;
+    }
+    const sentinel = civitaiLoadMoreRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreCivitai();
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [primaryTab, civitaiHasMore, civitaiSearching, civitaiLoadingMore, loadMoreCivitai]);
 
   const selectCivitaiBaseModel = useCallback(
     (nextBase: string) => {
@@ -956,12 +1167,10 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                       취소
                     </button>
                   </div>
-                  <p className="text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                  <p className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
                     {dlSnap.nativeStatus?.percent ?? 0}%
-                    {speedMBps ? ` · ${speedMBps} MB/s` : ''} · 저장 위치:{' '}
-                    {dlSnap.activeItem.targetVault === 'sd_vault'
-                      ? `rona_vault/sd_models/${dlSnap.activeItem.sdCategory || 'checkpoints'}`
-                      : 'rona_vault/llm_models'}
+                    {speedMBps ? ` · ${speedMBps} MB/s` : ''} ·{' '}
+                    {dlSnap.activeItem.targetVault === 'sd_vault' ? '이미지 모델' : '언어 모델'}
                   </p>
                 </div>
               )}
@@ -1002,9 +1211,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                 다운로드 중: {dlSnap.nativeStatus?.fileName || dlSnap.activeItem?.fileName}
               </p>
               <p className="text-[10.5px] text-slate-500 dark:text-slate-300 truncate">
-                {dlSnap.activeItem?.targetVault === 'sd_vault'
-                  ? `비공개 SD 보관함 (rona_vault/sd_models/${dlSnap.activeItem.sdCategory || 'checkpoints'}) 자동 등록`
-                  : '비공개 LLM 보관함 (rona_vault/llm_models/) 자동 등록'}
+                완료 시 모델 목록에 자동 등록
                 {dlSnap.queue.length > 0 ? ` · 대기 ${dlSnap.queue.length}개` : ''}
               </p>
             </div>
@@ -1228,29 +1435,18 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               </div>
             </div>
 
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              비공개 보관함 자동 격리 저장: LLM·LiteRT·mmproj →{' '}
-              <span className="font-mono text-slate-700 dark:text-slate-300">
-                rona_vault/llm_models/
-              </span>{' '}
-              · SD/DiT·LoRA·VAE·인코더 →{' '}
-              <span className="font-mono text-slate-700 dark:text-slate-300">
-                rona_vault/sd_models/
-              </span>
-            </p>
-
             {draftModeActive && (
               <div className="rounded-xl bg-[#3B9EFF]/10 border border-[#3B9EFF]/35 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 space-y-0.5">
                   <p className="text-xs font-bold text-[#1A7FE8] dark:text-[#7CC4FF]">
-                    RONA 드래프트 모델(-md) 선택 모드
+                    RONA 드래프트 모델 선택 모드
                   </p>
                   <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
-                    GGUF 다운로드 시 비공개 보관함(rona_vault/llm_models/)에 격리 저장 후 활성 메인 모델
+                    GGUF 다운로드 시 활성 메인 모델
                     {initialContext?.draftForMainModel
                       ? ` (${initialContext.draftForMainModel})`
                       : ''}
-                    을 덮어쓰지 않고 드래프트 슬롯(-md)에 자동 연결합니다.
+                    을 유지한 채 드래프트 슬롯에 자동 연결합니다.
                   </p>
                 </div>
                 <button
@@ -1558,11 +1754,6 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                   >
                                     {f.roleBadge}
                                   </span>
-                                  <span className="text-[10px] opacity-80">
-                                    {f.targetVault === 'sd_vault'
-                                      ? `rona_vault/sd_models/${f.sdCategory || 'checkpoints'}`
-                                      : 'rona_vault/llm_models'}
-                                  </span>
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
@@ -1660,6 +1851,26 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                 </div>
               );
             })}
+
+            {hfRepos.length > 0 && (
+              <div ref={hfLoadMoreRef} className="pt-2 flex justify-center">
+                {hfHasMore ? (
+                  <button
+                    type="button"
+                    disabled={hfLoadingMore}
+                    onClick={() => void loadMoreHuggingFace()}
+                    className="kora-btn-glass kora-press min-h-[40px] px-5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${hfLoadingMore ? 'animate-spin' : ''}`} />
+                    <span>{hfLoadingMore ? '불러오는 중...' : '더 불러오기'}</span>
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500 py-1">
+                    목록 끝입니다
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1768,7 +1979,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                     placeholder={
                       baseComboOpen && civitaiBase !== 'all'
                         ? civitaiBase
-                        : 'All Base Models'
+                        : '전체 베이스 모델'
                     }
                     onFocus={() => {
                       setBaseSearchText('');
@@ -1938,7 +2149,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                         : 'text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
                     }`}
                   >
-                    <span>All Base Models (전체)</span>
+                    <span>전체 베이스 모델</span>
                     {civitaiBase === 'all' && <Check className="w-3.5 h-3.5 shrink-0" />}
                   </button>
                 )}
@@ -2019,71 +2230,92 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                     className="kora-surface rounded-2xl overflow-hidden flex flex-col justify-between border border-slate-200/70 dark:border-white/[0.08]"
                   >
                     <div>
-                      {/* Clickable Thumbnail Header (toggles official model page details accordion) */}
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        aria-expanded={isDetailOpen}
-                        onClick={() => void handleToggleCivitaiDetails(item)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            void handleToggleCivitaiDetails(item);
-                          }
-                        }}
-                        className="relative h-44 bg-gradient-to-br from-slate-800 via-indigo-950 to-slate-900 overflow-hidden cursor-pointer group"
-                        title="탭하여 모델 페이지 공식 상세정보 펼치기/접기"
-                      >
+                      {/* Uncropped Thumbnail Header (object-contain + subtle ambient backdrop; tap for full original preview) */}
+                      <div className="relative h-56 sm:h-60 bg-slate-950/90 overflow-hidden group">
                         {poster ? (
-                          <img
-                            src={poster}
-                            alt={item.name}
-                            loading="lazy"
-                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                          />
+                          <>
+                            <img
+                              src={poster}
+                              alt=""
+                              aria-hidden="true"
+                              loading="lazy"
+                              className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-30 pointer-events-none select-none"
+                            />
+                            <div className="absolute inset-0 bg-slate-950/35 pointer-events-none" />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewImage({
+                                  url: poster,
+                                  title: item.name,
+                                  subtitle: activeVer?.name || item.baseModel || undefined,
+                                })
+                              }
+                              className="relative z-10 w-full h-full flex items-center justify-center cursor-zoom-in focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+                              aria-label={`${item.name} 원본 이미지 미리보기`}
+                              title="탭하여 원본 전체 보기"
+                            >
+                              <img
+                                src={poster}
+                                alt={item.name}
+                                loading="lazy"
+                                className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                              />
+                            </button>
+                          </>
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-white/40">
                             <ImageIcon className="w-9 h-9" />
                           </div>
                         )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
 
-                        <div className="absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span className="px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm border border-white/15 text-[10px] font-bold text-white">
+                        <div className="absolute top-2.5 left-2.5 right-2.5 z-20 flex items-start justify-between gap-2 pointer-events-none">
+                          <div className="flex flex-wrap items-center gap-1 min-w-0">
+                            <span className="px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm border border-white/15 text-[10px] font-bold text-white">
                               {item.type}
                             </span>
                             {(activeVer?.baseModel || item.baseModel) && (
-                              <span className="px-2 py-0.5 rounded-md bg-[#3B9EFF]/85 text-[10px] font-bold text-white">
+                              <span className="px-2 py-0.5 rounded-md bg-[#3B9EFF]/90 text-[10px] font-bold text-white truncate max-w-[150px]">
                                 {activeVer?.baseModel || item.baseModel}
                               </span>
                             )}
                           </div>
-                          <span
-                            className={`px-2 py-0.5 rounded-md backdrop-blur-sm border text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors ${
-                              isDetailOpen
-                                ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                                : 'bg-black/60 border-white/20 text-white/95'
-                            }`}
-                          >
-                            상세정보
-                            {isDetailOpen ? (
-                              <ChevronUp className="w-3 h-3" />
-                            ) : (
-                              <ChevronDown className="w-3 h-3" />
-                            )}
-                          </span>
+                          {poster && (
+                            <span className="w-7 h-7 rounded-lg bg-black/60 backdrop-blur-sm border border-white/15 text-white/90 inline-flex items-center justify-center shrink-0">
+                              <Maximize2 className="w-3.5 h-3.5" />
+                            </span>
+                          )}
                         </div>
+                      </div>
 
-                        <div className="absolute inset-x-0 bottom-0 p-3 space-y-0.5">
-                          <h3 className="text-sm font-bold text-white leading-snug line-clamp-1">
+                      {/* Card Title & Details Toggle Bar */}
+                      <div className="px-3 pt-3 pb-2 flex items-start justify-between gap-2 border-t border-slate-200/70 dark:border-white/[0.08]">
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug truncate">
                             {item.name}
                           </h3>
-                          <p className="text-[11px] text-white/75 truncate">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                             @{item.creator} · 다운로드 {item.downloads.toLocaleString()} · 좋아요{' '}
                             {item.likes.toLocaleString()}
                           </p>
                         </div>
+                        <button
+                          type="button"
+                          aria-expanded={isDetailOpen}
+                          onClick={() => void handleToggleCivitaiDetails(item)}
+                          className={`min-h-[34px] px-2.5 rounded-xl border text-[11px] font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                            isDetailOpen
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          <span>상세정보</span>
+                          {isDetailOpen ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
                       </div>
 
                       {/* Official Model Page Details Accordion */}
@@ -2324,6 +2556,26 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               })}
             </div>
           )}
+
+          {civitaiItems.length > 0 && (
+            <div ref={civitaiLoadMoreRef} className="pt-2 flex justify-center">
+              {civitaiHasMore ? (
+                <button
+                  type="button"
+                  disabled={civitaiLoadingMore}
+                  onClick={() => void loadMoreCivitai()}
+                  className="kora-btn-glass kora-press min-h-[40px] px-5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${civitaiLoadingMore ? 'animate-spin' : ''}`} />
+                  <span>{civitaiLoadingMore ? '불러오는 중...' : '더 불러오기'}</span>
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 py-1">
+                  목록 끝입니다
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -2398,6 +2650,51 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           </div>
         </div>
       )}
+
+      <dialog
+        ref={previewDialogRef}
+        aria-label={previewImage ? `${previewImage.title} 원본 미리보기` : '원본 이미지 미리보기'}
+        onClose={closePreviewImage}
+        onPointerDown={(e) => {
+          previewBackdropPressedRef.current = e.target === e.currentTarget;
+        }}
+        onPointerUp={(e) => {
+          if (previewBackdropPressedRef.current && e.target === e.currentTarget) {
+            closePreviewImage();
+          }
+          previewBackdropPressedRef.current = false;
+        }}
+        className="m-auto max-w-[95vw] max-h-[92dvh] w-fit rounded-2xl border border-white/15 bg-[#0B0E16]/95 p-0 text-white shadow-2xl overflow-hidden backdrop:bg-black/80 backdrop:backdrop-blur-sm"
+      >
+        {previewImage && (
+          <div className="flex flex-col max-h-[92dvh]">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 shrink-0">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-white truncate">{previewImage.title}</p>
+                {previewImage.subtitle && (
+                  <p className="text-[11px] text-slate-300 truncate">{previewImage.subtitle}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                autoFocus
+                onClick={closePreviewImage}
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center shrink-0"
+                aria-label="닫기"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 flex items-center justify-center p-3 bg-black/50">
+              <img
+                src={previewImage.url}
+                alt={previewImage.title}
+                className="max-w-[90vw] max-h-[78dvh] w-auto h-auto object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        )}
+      </dialog>
 
       <dialog
         ref={int8DialogRef}

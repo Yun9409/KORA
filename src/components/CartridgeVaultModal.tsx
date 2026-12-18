@@ -687,7 +687,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                             </div>
 
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                              {catalog?.downloadUrl && (!installed || hasUpdate) && (
+                              {(catalog?.downloadUrl || catalog?.repo) && (!installed || hasUpdate) && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -879,7 +879,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                               </p>
                             </div>
                             <div className="shrink-0">
-                              {hasUpdate && catalog?.downloadUrl ? (
+                              {hasUpdate && (catalog?.downloadUrl || catalog?.repo) ? (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -1396,7 +1396,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   "minBridgeVersion": "1.2.0"
 }`}</pre>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      설치된 모든 모듈은 <code className="font-mono">rona_vault/modules/&#123;id&#125;/&#123;version&#125;/</code>(<code className="font-mono">.nomedia</code> 보호)에 버전별로 보관되며 원클릭 롤백을 지원합니다.
+                      설치된 모듈은 버전별로 안전하게 보관되며 이전 버전으로 바로 되돌릴 수 있습니다.
                     </p>
                   </div>
                 </div>

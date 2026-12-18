@@ -982,7 +982,35 @@ export async function installRonaModuleFromOta(
   onStep?: (msg: string) => void
 ): Promise<RonaInstalledModuleRecord> {
   const report = onStep || (() => undefined);
-  if (!isTrustedModuleOtaUrl(entry.downloadUrl)) {
+  let resolvedDownloadUrl = (entry.downloadUrl || '').trim();
+  if (!isTrustedModuleOtaUrl(resolvedDownloadUrl)) {
+    const repoSlug = normalizeRepoSlug(entry.repo);
+    const targetVer = cleanSemver(entry.latestVersion || '');
+    if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repoSlug)) {
+      const candidateEndpoints = targetVer
+        ? [
+            `https://api.github.com/repos/${repoSlug}/releases/tags/v${targetVer}`,
+            `https://api.github.com/repos/${repoSlug}/releases/latest`,
+          ]
+        : [`https://api.github.com/repos/${repoSlug}/releases/latest`];
+      for (const apiUrl of candidateEndpoints) {
+        const rel = await fetchJsonWithTimeout<{
+          tag_name?: string;
+          assets?: Array<{ name?: string; browser_download_url?: string }>;
+        }>(apiUrl, 6000);
+        const matched = pickMatchingReleaseZipAsset(
+          rel?.assets,
+          rel?.tag_name || targetVer,
+          entry.id
+        );
+        if (matched?.browser_download_url) {
+          resolvedDownloadUrl = matched.browser_download_url;
+          break;
+        }
+      }
+    }
+  }
+  if (!isTrustedModuleOtaUrl(resolvedDownloadUrl)) {
     throw new Error('신뢰된 GitHub HTTPS 모듈 다운로드 URL이 아닙니다.');
   }
   if (!isBridgeVersionCompatible(entry.minBridgeVersion)) {
@@ -995,7 +1023,7 @@ export async function installRonaModuleFromOta(
 
   if (isNativeAndroidApp()) {
     const res = await KoraOnDevice.installRonaModuleZip({
-      zipUrl: entry.downloadUrl,
+      zipUrl: resolvedDownloadUrl,
       moduleId: entry.id,
       expectedVersion: cleanSemver(entry.latestVersion),
       keepVersions: MAX_RETAINED_MODULE_VERSIONS,
@@ -1048,7 +1076,7 @@ export async function installRonaModuleFromOta(
   // Web / Desktop runtime: try direct HTTPS fetch first, then local dev server trusted proxy if CORS-redirected
   let zipBytes: Uint8Array | null = null;
   try {
-    const resp = await fetch(entry.downloadUrl);
+    const resp = await fetch(resolvedDownloadUrl);
     if (resp.ok) {
       zipBytes = new Uint8Array(await resp.arrayBuffer());
     }
@@ -1056,7 +1084,9 @@ export async function installRonaModuleFromOta(
     // GitHub release 302 redirect may block browser CORS in web preview
   }
   if (!zipBytes) {
-    const proxyResp = await fetch(`/api/ota-module-zip?url=${encodeURIComponent(entry.downloadUrl)}`);
+    const proxyResp = await fetch(
+      `/api/ota-module-zip?url=${encodeURIComponent(resolvedDownloadUrl)}`
+    );
     if (!proxyResp.ok) {
       throw new Error(`OTA ZIP 다운로드 실패 (HTTP ${proxyResp.status})`);
     }
@@ -1300,10 +1330,65 @@ function normalizeRepoSlug(rawRepo: string): string {
     .replace(/^\/+|\/+$/g, '');
 }
 
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractSemverFromAssetName(name: string): string | null {
+  const m = name.match(/(?:^|[^0-9])v?(\d+\.\d+\.\d+(?:[-+][0-9a-zA-Z.-]+)?)(?=\.zip$)/i);
+  return m?.[1] ? cleanSemver(m[1]) : null;
+}
+
+export function pickMatchingReleaseZipAsset(
+  assets: Array<{ name?: string; browser_download_url?: string }> | undefined,
+  targetTagOrVersion?: string | null,
+  moduleId?: string | null
+): { name: string; browser_download_url: string } | null {
+  const validZips = (assets || []).filter(
+    (a): a is { name: string; browser_download_url: string } =>
+      typeof a?.name === 'string' &&
+      a.name.toLowerCase().endsWith('.zip') &&
+      typeof a.browser_download_url === 'string' &&
+      isTrustedModuleOtaUrl(a.browser_download_url)
+  );
+  if (validZips.length === 0) return null;
+  if (validZips.length === 1) return validZips[0];
+
+  const cleanVer = targetTagOrVersion ? cleanSemver(targetTagOrVersion) : '';
+  const cleanTag = (targetTagOrVersion || '').trim().toLowerCase();
+  const cleanId = moduleId ? slugifyModuleId(moduleId).toLowerCase() : '';
+
+  if (cleanVer) {
+    const exactIdCandidates = cleanId
+      ? [`${cleanId}-v${cleanVer}.zip`, `${cleanId}-${cleanVer}.zip`]
+      : [];
+    const exactIdMatch = validZips.find((a) =>
+      exactIdCandidates.includes(a.name.toLowerCase())
+    );
+    if (exactIdMatch) return exactIdMatch;
+
+    const verRegex = new RegExp(`(?:^|[-_v])${escapeRegExp(cleanVer)}(?=\\.zip$)`, 'i');
+    const verMatch = validZips.find(
+      (a) => verRegex.test(a.name) || (cleanTag && a.name.toLowerCase().includes(cleanTag))
+    );
+    if (verMatch) return verMatch;
+  }
+
+  const sortedBySemver = [...validZips].sort((a, b) => {
+    const va = extractSemverFromAssetName(a.name);
+    const vb = extractSemverFromAssetName(b.name);
+    if (va && vb) return compareSemver(vb, va);
+    if (va) return -1;
+    if (vb) return 1;
+    return b.name.localeCompare(a.name);
+  });
+  return sortedBySemver[0];
+}
+
 /**
- * Fetches `ota-modules.json` from `Yun9409/RONA-SDK` and cross-checks each module's
- * individual GitHub repository latest Release `.zip` so newly published Releases
- * appear immediately even before or alongside catalog sync.
+ * Fetches `ota-modules.json` from `Yun9409/RONA-SDK` and uses its `downloadUrl` as primary.
+ * Falls back to each module's GitHub Releases API when `downloadUrl` is missing or when a
+ * strictly newer release tag is published, always preferring the zip matching the target tag/version.
  */
 export async function refreshOtaModuleCatalog(
   catalogUrl = DEFAULT_OTA_MODULES_CATALOG_URL
@@ -1339,6 +1424,7 @@ export async function refreshOtaModuleCatalog(
         const repoSlug = normalizeRepoSlug(entry.repo);
         let latestVersion = cleanSemver(entry.latestVersion || '1.0.0');
         let downloadUrl = (entry.downloadUrl || '').trim();
+        const hasCatalogDownloadUrl = isTrustedModuleOtaUrl(downloadUrl);
         let updatedAt = entry.updatedAt || catalogUpdatedAt;
 
         if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repoSlug)) {
@@ -1350,17 +1436,17 @@ export async function refreshOtaModuleCatalog(
 
           if (rel?.tag_name) {
             const relVer = cleanSemver(rel.tag_name);
-            const zipAsset = (rel.assets || []).find(
-              (a) =>
-                typeof a.name === 'string' &&
-                a.name.toLowerCase().endsWith('.zip') &&
-                typeof a.browser_download_url === 'string' &&
-                isTrustedModuleOtaUrl(a.browser_download_url)
-            );
-            if (zipAsset?.browser_download_url && compareSemver(relVer, latestVersion) >= 0) {
-              latestVersion = relVer;
-              downloadUrl = zipAsset.browser_download_url;
-              if (rel.published_at) updatedAt = rel.published_at;
+            const cmp = compareSemver(relVer, latestVersion);
+            const shouldUseReleaseAsset = cmp > 0 || !hasCatalogDownloadUrl;
+            if (shouldUseReleaseAsset) {
+              const zipAsset = pickMatchingReleaseZipAsset(rel.assets, rel.tag_name, entry.id);
+              if (zipAsset?.browser_download_url) {
+                if (cmp >= 0) {
+                  latestVersion = relVer;
+                  if (rel.published_at) updatedAt = rel.published_at;
+                }
+                downloadUrl = zipAsset.browser_download_url;
+              }
             }
           }
         }

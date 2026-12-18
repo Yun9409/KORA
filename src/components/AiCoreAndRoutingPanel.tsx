@@ -157,7 +157,7 @@ export const MlKitSlotModelPickerModal: React.FC<MlKitSlotModelPickerModalProps>
     setModalError(null);
     if (!isAndroid) {
       setScannedFiles([]);
-      setModalError('로컬 LLM 보관함(rona_vault/llm_models/) 스캔은 Android APK에서 지원됩니다. 웹에서는 [기기 파일 선택]을 사용해 주세요.');
+      setModalError('앱 보관함 스캔은 Android 앱에서 지원됩니다. 웹에서는 [기기 파일 선택]을 사용해 주세요.');
       return;
     }
     setScanning(true);
@@ -175,7 +175,7 @@ export const MlKitSlotModelPickerModal: React.FC<MlKitSlotModelPickerModalProps>
         });
       setScannedFiles(filtered);
       if (filtered.length === 0) {
-        setModalError('비공개 보관함(rona_vault/llm_models/) 및 기존 폴더에서 등록 가능한 모델 파일을 찾지 못했습니다.');
+        setModalError('모델 보관함에서 등록 가능한 모델 파일을 찾지 못했습니다.');
       }
     } catch (err) {
       setModalError(err instanceof Error ? err.message : '로컬 보관함 스캔에 실패했습니다.');
