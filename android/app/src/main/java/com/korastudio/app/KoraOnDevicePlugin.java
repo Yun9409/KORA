@@ -84,6 +84,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
@@ -138,6 +139,8 @@ public class KoraOnDevicePlugin extends Plugin {
     private final Map<String, NativeFileSaveSession> nativeFileSaveSessions = new ConcurrentHashMap<>();
     private final KoraAiCoreBridge aiCoreBridge = new KoraAiCoreBridge();
     private volatile KoraMlKitGenAiBridge mlKitBridge = null;
+    private final AtomicInteger embeddingGemmaActiveOps = new AtomicInteger(0);
+    private final AtomicInteger llamaActiveInferenceOps = new AtomicInteger(0);
 
     private synchronized KoraMlKitGenAiBridge getMlKitBridge() {
         if (mlKitBridge == null) {
@@ -243,6 +246,106 @@ public class KoraOnDevicePlugin extends Plugin {
         return pool;
     }
 
+    private boolean isSdBusyInternal() {
+        Process p = sdProcess;
+        return p != null
+            && p.isAlive()
+            && !"idle".equals(sdCurrentStage)
+            && !"ready".equals(sdCurrentStage)
+            && !"error".equals(sdCurrentStage);
+    }
+
+    private boolean isEmbeddingGemmaBusy() {
+        return embeddingGemmaActiveOps.get() > 0;
+    }
+
+    private boolean isLlamaServerSlotsBusy() {
+        Process p = llamaProcess;
+        if (p == null || !p.isAlive()) return false;
+        int port = llamaPort > 0 ? llamaPort : 8080;
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("http://127.0.0.1:" + port + "/slots");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(400);
+            conn.setReadTimeout(700);
+            conn.setUseCaches(false);
+            String token = getOrCreateLocalLlmApiToken();
+            if (token != null && !token.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                return false;
+            }
+            String body;
+            try (InputStream is = conn.getInputStream()) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    baos.write(buf, 0, n);
+                }
+                body = new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
+            }
+            if (body.isEmpty()) return false;
+            JSONArray slots = null;
+            if (body.startsWith("[")) {
+                slots = new JSONArray(body);
+            } else if (body.startsWith("{")) {
+                JSONObject obj = new JSONObject(body);
+                slots = obj.optJSONArray("slots");
+                if (slots == null && (obj.optBoolean("is_processing", false) || obj.optInt("state", 0) != 0)) {
+                    return true;
+                }
+            }
+            if (slots != null) {
+                for (int i = 0; i < slots.length(); i++) {
+                    JSONObject slot = slots.optJSONObject(i);
+                    if (slot == null) continue;
+                    if (slot.optBoolean("is_processing", false) || slot.optInt("state", 0) != 0) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } catch (SocketTimeoutException timeout) {
+            // A live llama-server timing out on /slots is typically saturated mid-prefill/decode.
+            Process stillAlive = llamaProcess;
+            return stillAlive != null && stillAlive.isAlive();
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private boolean isLlamaInferenceActive() {
+        Process p = llamaProcess;
+        if (p == null || !p.isAlive()) {
+            return false;
+        }
+        if (llamaActiveInferenceOps.get() > 0 || mediaSubtitleSwapActive) {
+            return true;
+        }
+        return isLlamaServerSlotsBusy();
+    }
+
+    @PluginMethod
+    public void setKeepAliveWorkloadState(PluginCall call) {
+        final boolean llmActive = safeBool(call, "llmActive", false);
+        final boolean imageActive = safeBool(call, "imageActive", false);
+        llamaActiveInferenceOps.set(llmActive ? 1 : 0);
+        Context ctx = getContext();
+        KoraKeepAliveService.setTaskActive(ctx, "llama_inference", llmActive);
+        KoraKeepAliveService.setTaskActive(ctx, "js_image_generation", imageActive);
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("active", KoraKeepAliveService.hasActiveTasks());
+        call.resolve(ret);
+    }
+
     public static void onSystemTrimMemory(int level) {
         WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
         KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
@@ -252,11 +355,7 @@ public class KoraOnDevicePlugin extends Plugin {
             if (plugin.sdProcess != null && plugin.sdProcess.isAlive()) {
                 IO_EXECUTOR.execute(() -> {
                     synchronized (plugin.engineSwitchLock) {
-                        final boolean stillBusy = plugin.sdProcess != null
-                            && plugin.sdProcess.isAlive()
-                            && !"idle".equals(plugin.sdCurrentStage)
-                            && !"ready".equals(plugin.sdCurrentStage)
-                            && !"error".equals(plugin.sdCurrentStage);
+                        final boolean stillBusy = plugin.isSdBusyInternal();
                         if (!stillBusy && plugin.stopSdInternal()) {
                             System.gc();
                         }
@@ -266,21 +365,25 @@ public class KoraOnDevicePlugin extends Plugin {
             return;
         }
         // When Android signals background moderate/complete memory pressure, proactively unload
-        // idle local LLM engines, but never kill an actively generating sd-server and only
-        // evict idle sd-server on TRIM_MEMORY_COMPLETE.
+        // ONLY idle local engines while protecting active LiteRT-LM, llama.cpp, EmbeddingGemma 2,
+        // and busy sd-server workloads.
         if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
-            final boolean sdBusy = plugin.sdProcess != null
-                && plugin.sdProcess.isAlive()
-                && !"idle".equals(plugin.sdCurrentStage)
-                && !"ready".equals(plugin.sdCurrentStage)
-                && !"error".equals(plugin.sdCurrentStage);
-            final boolean excludeSd = sdBusy || level < ComponentCallbacks2.TRIM_MEMORY_COMPLETE;
             IO_EXECUTOR.execute(() -> {
-                if (!plugin.liteRtRuntime.hasActiveConversation()) {
-                    plugin.ensureAllLocalEnginesUnloadedInternal(
-                        "onTrimMemory(" + level + ")", false, excludeSd, null, false
-                    );
-                }
+                final boolean llamaBusy = plugin.isLlamaInferenceActive();
+                final boolean liteRtBusy = plugin.liteRtRuntime.hasActiveConversation();
+                final boolean embeddingBusy = plugin.isEmbeddingGemmaBusy();
+                final boolean sdBusy = plugin.isSdBusyInternal();
+                final boolean excludeSd = sdBusy || level < ComponentCallbacks2.TRIM_MEMORY_COMPLETE;
+                plugin.ensureAllLocalEnginesUnloadedInternal(
+                    "onTrimMemory(" + level + ")",
+                    false,
+                    excludeSd,
+                    llamaBusy,
+                    liteRtBusy,
+                    embeddingBusy,
+                    null,
+                    false
+                );
             });
         }
     }
@@ -424,6 +527,10 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
         sdCurrentStage = next;
+        final boolean sdStageBusy = !"idle".equals(next)
+            && !"ready".equals(next)
+            && !"error".equals(next);
+        KoraKeepAliveService.setTaskActive(getContext(), "sd_generation", sdStageBusy);
     }
 
     private File getSdLastRunLogFile() {
@@ -5167,10 +5274,32 @@ public class KoraOnDevicePlugin extends Plugin {
         Context ctxOverride,
         boolean forceMemoryReclaim
     ) {
+        return ensureAllLocalEnginesUnloadedInternal(
+            reason,
+            excludeAiCore,
+            excludeSd,
+            false,
+            false,
+            false,
+            ctxOverride,
+            forceMemoryReclaim
+        );
+    }
+
+    private List<String> ensureAllLocalEnginesUnloadedInternal(
+        String reason,
+        boolean excludeAiCore,
+        boolean excludeSd,
+        boolean excludeLlama,
+        boolean excludeLiteRt,
+        boolean excludeEmbedding,
+        Context ctxOverride,
+        boolean forceMemoryReclaim
+    ) {
         List<String> unloaded = new ArrayList<>();
         synchronized (engineSwitchLock) {
             String prevLlamaName = llamaLoadedModel;
-            if (stopLlamaInternal()) {
+            if (!excludeLlama && stopLlamaInternal()) {
                 unloaded.add(prevLlamaName.isEmpty() ? "llama.cpp" : prevLlamaName);
             }
             String prevSdName = sdLoadedModel;
@@ -5178,10 +5307,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 unloaded.add(prevSdName.isEmpty() ? "stable-diffusion.cpp" : prevSdName);
             }
             String prevLiteRtName = liteRtRuntime.getLoadedModel();
-            if (unloadLiteRtInternal()) {
+            if (!excludeLiteRt && unloadLiteRtInternal()) {
                 unloaded.add(prevLiteRtName.isEmpty() ? "LiteRT-LM" : prevLiteRtName);
             }
-            if (embeddingGemmaEngine.unload()) {
+            if (!excludeEmbedding && !isEmbeddingGemmaBusy() && embeddingGemmaEngine.unload()) {
                 unloaded.add("EmbeddingGemma 2");
             }
             if (!excludeAiCore && aiCoreBridge.unload()) {
@@ -5226,9 +5355,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 while (System.currentTimeMillis() < deadline) {
                     Process p = llamaProcess;
                     Process sdp = sdProcess;
-                    boolean llamaGone = (p == null || !p.isAlive());
+                    boolean llamaGone = excludeLlama || (p == null || !p.isAlive());
                     boolean sdGone = excludeSd || (sdp == null || !sdp.isAlive());
-                    boolean liteRtGone = !liteRtRuntime.isLoaded();
+                    boolean liteRtGone = excludeLiteRt || !liteRtRuntime.isLoaded();
                     boolean aiCoreGone = excludeAiCore || !aiCoreBridge.isLoaded();
                     if (llamaGone && sdGone && liteRtGone && aiCoreGone) {
                         try {
@@ -8795,6 +8924,7 @@ public class KoraOnDevicePlugin extends Plugin {
         call.resolve(immediate);
 
         IO_EXECUTOR.execute(() -> {
+            KoraKeepAliveService.acquireTask(getContext(), "model_download");
             HttpURLConnection conn = null;
             try {
                 String currentUrl = trimmedInitialUrl;
@@ -8936,6 +9066,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (conn != null) conn.disconnect();
                 dlSpeedBytesPerSec = 0L;
                 dlActive = false;
+                KoraKeepAliveService.releaseTask("model_download");
             }
         });
     }
@@ -9062,6 +9193,7 @@ public class KoraOnDevicePlugin extends Plugin {
             return;
         }
         IO_EXECUTOR.execute(() -> {
+            KoraKeepAliveService.acquireTask(getContext(), "litert_inference");
             try {
                 KoraLiteRtEngine.ChatResult res = liteRtRuntime.chat(systemInstruction, messagesArr, temperature, topP, topK, seed, repeatPenalty, presencePenalty, frequencyPenalty, repeatPenaltyRange, requestId);
                 JSObject ret = new JSObject();
@@ -9072,6 +9204,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Throwable e) {
                 call.reject("LiteRT-LM 추론 오류: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            } finally {
+                KoraKeepAliveService.releaseTask("litert_inference");
             }
         });
     }
@@ -9191,6 +9325,8 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         IO_EXECUTOR.execute(() -> {
+            embeddingGemmaActiveOps.incrementAndGet();
+            KoraKeepAliveService.acquireTask(getContext(), "embedding_gemma");
             try {
                 File modelFile = resolveEmbeddingModelFile(modelPath);
                 if (modelFile == null) {
@@ -9222,6 +9358,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Throwable e) {
                 call.reject("임베딩 생성 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            } finally {
+                embeddingGemmaActiveOps.decrementAndGet();
+                KoraKeepAliveService.releaseTask("embedding_gemma");
             }
         });
     }
@@ -9250,6 +9389,8 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         IO_EXECUTOR.execute(() -> {
+            embeddingGemmaActiveOps.incrementAndGet();
+            KoraKeepAliveService.acquireTask(getContext(), "embedding_gemma");
             try {
                 File modelFile = resolveEmbeddingModelFile(modelPath);
                 if (modelFile == null) {
@@ -9298,6 +9439,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Throwable e) {
                 call.reject("이미지 검색 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            } finally {
+                embeddingGemmaActiveOps.decrementAndGet();
+                KoraKeepAliveService.releaseTask("embedding_gemma");
             }
         });
     }
@@ -9329,6 +9473,8 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         IO_EXECUTOR.execute(() -> {
+            embeddingGemmaActiveOps.incrementAndGet();
+            KoraKeepAliveService.acquireTask(getContext(), "embedding_gemma");
             try {
                 Context ctx = getContext();
                 File target = KoraMediaVaultManager.resolveTrackFile(ctx, itemId, trackIndex, "");
@@ -9376,6 +9522,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Throwable e) {
                 call.reject("장면 찾기 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            } finally {
+                embeddingGemmaActiveOps.decrementAndGet();
+                KoraKeepAliveService.releaseTask("embedding_gemma");
             }
         });
     }
@@ -10428,6 +10577,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         IO_EXECUTOR.execute(() -> {
+            KoraKeepAliveService.acquireTask(getContext(), "ota_web_download");
             File zipTemp = null;
             File stagingDir = new File(getContext().getFilesDir(), "kora_web_ota_staging");
             File targetDir = new File(getContext().getFilesDir(), "kora_web_ota");
@@ -10572,6 +10722,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 updateActive = false;
                 updateStage = "idle";
                 updateInProgress.set(false);
+                KoraKeepAliveService.releaseTask("ota_web_download");
             }
         });
     }
@@ -10638,6 +10789,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         IO_EXECUTOR.execute(() -> {
+            KoraKeepAliveService.acquireTask(getContext(), "ota_apk_download");
             updateActive = true;
             updateStage = "downloading";
             updateComponent = componentLabel.isEmpty() ? "통합 네이티브 APK" : componentLabel;
@@ -10732,6 +10884,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 updateActive = false;
                 updateStage = "idle";
                 updateInProgress.set(false);
+                KoraKeepAliveService.releaseTask("ota_apk_download");
             }
         });
     }
@@ -10822,6 +10975,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
         try {
         IO_EXECUTOR.execute(() -> {
+            KoraKeepAliveService.acquireTask(getContext(), "ota_risu_download");
             File zipTemp = null;
             File stagingDir = new File(getContext().getFilesDir(), "risu_ota_staging");
             File targetDir = new File(getContext().getFilesDir(), "risu_ota");
@@ -10947,6 +11101,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (zipTemp != null && zipTemp.exists()) {
                     zipTemp.delete();
                 }
+                KoraKeepAliveService.releaseTask("ota_risu_download");
             }
         });
         } catch (Throwable t) {
@@ -11322,6 +11477,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         IO_EXECUTOR.execute(() -> {
+            KoraKeepAliveService.acquireTask(getContext(), "ota_module_download");
             File zipTemp = null;
             File stagingDir = new File(getContext().getCacheDir(), "rona_mod_stage_" + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 6));
             try {
@@ -11412,6 +11568,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     zipTemp.delete();
                 }
                 deleteDirRecursive(stagingDir);
+                KoraKeepAliveService.releaseTask("ota_module_download");
             }
         });
     }
@@ -16472,6 +16629,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     && llamaLoadedContextSize <= 1024) {
                     mediaSubtitleSwapActive = true;
                     mediaSubtitleSwapModelName = targetGguf.getName();
+                    KoraKeepAliveService.setTaskActive(ctx, "media_subtitle", true);
                     return null;
                 }
 
@@ -16594,10 +16752,12 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 mediaSubtitleSwapActive = true;
                 mediaSubtitleSwapModelName = targetGguf.getName();
+                KoraKeepAliveService.setTaskActive(ctx, "media_subtitle", true);
                 return null;
             } catch (Throwable e) {
                 mediaSubtitleSwapActive = false;
                 mediaSubtitleSwapModelName = "";
+                KoraKeepAliveService.setTaskActive(ctx, "media_subtitle", false);
                 return e.getMessage() != null ? e.getMessage() : "Subtitle LLM swap error";
             }
         }
@@ -16609,6 +16769,7 @@ public class KoraOnDevicePlugin extends Plugin {
             stopLlamaInternal();
             mediaSubtitleSwapActive = false;
             mediaSubtitleSwapModelName = "";
+            KoraKeepAliveService.setTaskActive(getContext(), "media_subtitle", false);
             System.gc();
 
             if (restoreMainLlm && savedMainLlmModelPath != null && !savedMainLlmModelPath.isEmpty()) {
@@ -17070,6 +17231,7 @@ public class KoraOnDevicePlugin extends Plugin {
     public void downloadMediaAsrModel(PluginCall call) {
         activeMediaAsrDownloadCancel.set(false);
         IO_EXECUTOR.execute(() -> {
+            KoraKeepAliveService.acquireTask(getContext(), "asr_download");
             try {
                 KoraMediaSubtitleEngine.downloadSenseVoiceSmallModel(
                     getContext(),
@@ -17087,6 +17249,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(new JSObject(st.toString()));
             } catch (Exception e) {
                 call.reject("SenseVoice-small 모델 다운로드 실패: " + e.getMessage());
+            } finally {
+                KoraKeepAliveService.releaseTask("asr_download");
             }
         });
     }
@@ -17136,6 +17300,10 @@ public class KoraOnDevicePlugin extends Plugin {
         Activity act = getActivity();
         boolean preserveAcrossConfigChange = (act != null && !act.isFinishing());
         if (!preserveAcrossConfigChange) {
+            KoraKeepAliveService.setTaskActive(appCtx, "sd_generation", false);
+            KoraKeepAliveService.setTaskActive(appCtx, "media_subtitle", false);
+            KoraKeepAliveService.setTaskActive(appCtx, "llama_inference", false);
+            KoraKeepAliveService.setTaskActive(appCtx, "js_image_generation", false);
             final Process proc = llamaProcess;
             Thread cleanupThread = new Thread(() -> {
                 if (proc != null) {

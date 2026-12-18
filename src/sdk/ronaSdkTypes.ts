@@ -330,6 +330,32 @@ export interface RonaSdStudioSnapshot {
   offloadParamsToCpu?: string;
   keepClipOnCpu?: string;
   keepVaeOnCpu?: string;
+  activeGeneration?: RonaBridgeImageGenerationSnapshot | null;
+}
+
+export interface RonaBridgeImageGenerationSnapshot {
+  jobId: string;
+  packId: string;
+  requestId: string;
+  active: boolean;
+  cancelling: boolean;
+  label: string;
+  prompt: string;
+  backend: string;
+  modelName: string;
+  startedAt: number;
+  finishedAt: number | null;
+  progress: Record<string, unknown> | null;
+  result: {
+    dataUrl: string;
+    seed: number;
+    model: string;
+    backend: string;
+    elapsedMs: number;
+    galleryItemId?: string;
+    timingSummary?: string;
+  } | null;
+  error: string | null;
 }
 
 export interface RonaTagSuggestion {

@@ -581,11 +581,11 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     window.addEventListener('message', controller.handleMessage);
     return () => {
       window.removeEventListener('message', controller.handleMessage);
+      // Detach iframe lifecycle only; detached host-global jobs (e.g. Lana image generation) keep running.
       controller.dispose();
       if (bridgeRef.current === controller) {
         bridgeRef.current = null;
       }
-      setBridgeActivity({ active: false, label: '' });
     };
   }, [pack.id, pack.kind, reloadNonce, cleanupGameStage]);
 
@@ -1029,6 +1029,7 @@ const SingleBackgroundModuleFrame: React.FC<{
     window.addEventListener('message', controller.handleMessage);
     return () => {
       window.removeEventListener('message', controller.handleMessage);
+      // Detach background bridge without aborting host-global detached image jobs.
       controller.dispose();
     };
   }, [record.packId, record.activeVersion, onUpsertLtmMemories, onDeleteLtmMemories]);

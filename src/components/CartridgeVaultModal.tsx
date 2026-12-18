@@ -42,11 +42,21 @@ import {
   importCartridgeFile,
 } from '../utils/cartridgeStore';
 import {
+  clearGlobalOtaDownloadTerminalState,
   fetchLatestTagDataRelease,
+  getAllGlobalOtaDownloadSnapshots,
+  getGlobalOtaDownloadSnapshot,
   getInstalledTagDataPackage,
+  GLOBAL_GAMENATIVE_APK_KEY,
+  GLOBAL_TAG_DATA_KEY,
   hasTagDataPackageUpdate,
   installOrUpdateTagDataPackage,
+  reconcileGlobalApkDownloadFromNative,
+  startGlobalApkDownload,
+  startGlobalModuleOtaInstall,
+  subscribeGlobalOtaDownloads,
   uninstallTagDataPackage,
+  type GlobalOtaDownloadSnapshot,
   type RonaTagDataPackageMeta,
   type RonaTagDataRemoteRelease,
 } from '../utils/componentUpdater';
@@ -139,14 +149,20 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   );
   const [otaCheckedAt, setOtaCheckedAt] = useState<string>('');
   const [otaLoading, setOtaLoading] = useState(false);
-  const [busyModuleId, setBusyModuleId] = useState<string | null>(null);
+  const [busyModuleId, setBusyModuleId] = useState<string | null>(() => {
+    const all = getAllGlobalOtaDownloadSnapshots();
+    const activeMod = Object.values(all).find((s) => s.kind === 'module_ota' && s.active);
+    return activeMod ? activeMod.key.replace(/^module:/, '') : null;
+  });
 
   // Tag Data Package (`rona-data-tags-kr`) State
   const [installedTagData, setInstalledTagData] = useState<RonaTagDataPackageMeta | null>(() =>
     getInstalledTagDataPackage()
   );
   const [remoteTagData, setRemoteTagData] = useState<RonaTagDataRemoteRelease | null>(null);
-  const [tagDataBusy, setTagDataBusy] = useState(false);
+  const [tagDataBusy, setTagDataBusy] = useState<boolean>(
+    () => Boolean(getGlobalOtaDownloadSnapshot(GLOBAL_TAG_DATA_KEY)?.active)
+  );
 
   useEffect(() => {
     return subscribeRonaModules(setInstalledModules);
@@ -216,10 +232,11 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
       const meta = await installOrUpdateTagDataPackage(remoteTagData || undefined);
       setInstalledTagData(meta);
       setNotice(`한국어 태그 사전(v${meta.version} · ${meta.count.toLocaleString()}개)을 적용했습니다.`);
+      clearGlobalOtaDownloadTerminalState(GLOBAL_TAG_DATA_KEY);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '한국어 태그 사전 설치에 실패했습니다.');
     } finally {
-      setTagDataBusy(false);
+      setTagDataBusy(Boolean(getGlobalOtaDownloadSnapshot(GLOBAL_TAG_DATA_KEY)?.active));
     }
   };
 
@@ -256,15 +273,23 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
     setErrorMsg(null);
     setNotice(null);
     try {
-      const rec = await installRonaModuleFromOta(entry);
+      const rec = await startGlobalModuleOtaInstall(
+        entry.id,
+        entry.name,
+        () => installRonaModuleFromOta(entry),
+        (installedRec) => `"${installedRec.name}" (v${installedRec.activeVersion}) 설치가 완료되었습니다.`
+      );
       if (rec.mode === 'workspace-tile') {
         onAddCartridge(buildCartridgeFromRonaModule(rec));
       }
       setNotice(`"${rec.name}" (v${rec.activeVersion}) 설치가 완료되었습니다.`);
+      clearGlobalOtaDownloadTerminalState(`module:${entry.id}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '모듈 설치에 실패했습니다.');
     } finally {
-      setBusyModuleId(null);
+      const all = getAllGlobalOtaDownloadSnapshots();
+      const activeMod = Object.values(all).find((s) => s.kind === 'module_ota' && s.active);
+      setBusyModuleId(activeMod ? activeMod.key.replace(/^module:/, '') : null);
     }
   };
 
@@ -316,8 +341,22 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   const isAndroid = isNativeAndroidApp();
   const [pcRuntime, setPcRuntime] = useState<PcRuntimeStatus | null>(null);
   const [pcRuntimeLoading, setPcRuntimeLoading] = useState(false);
-  const [pcDownloading, setPcDownloading] = useState(false);
-  const [pcProgress, setPcProgress] = useState<ComponentUpdateProgress | null>(null);
+  const [pcDownloading, setPcDownloading] = useState<boolean>(
+    () => Boolean(getGlobalOtaDownloadSnapshot(GLOBAL_GAMENATIVE_APK_KEY)?.active)
+  );
+  const [pcProgress, setPcProgress] = useState<ComponentUpdateProgress | null>(() => {
+    const snap = getGlobalOtaDownloadSnapshot(GLOBAL_GAMENATIVE_APK_KEY);
+    if (!snap || !snap.active) return null;
+    return {
+      active: snap.active,
+      stage: snap.status === 'installing' ? 'installing' : 'downloading',
+      component: snap.label,
+      percent: snap.percent,
+      downloadedBytes: snap.downloadedBytes,
+      totalBytes: snap.totalBytes,
+      message: snap.message,
+    };
+  });
 
   const refreshPcRuntime = useCallback(async () => {
     if (!isAndroid) return;
@@ -332,21 +371,89 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
     }
   }, [isAndroid]);
 
-  useEffect(() => {
-    if (open && isAndroid) {
-      void refreshPcRuntime();
-    }
-  }, [open, isAndroid, refreshPcRuntime]);
+  // Reconcile host-global OTA/APK download state across modal close/reopen & tab switches
+  const applyGlobalDownloadSnapshots = useCallback(
+    (snapshots: Record<string, GlobalOtaDownloadSnapshot>) => {
+      const apkSnap = snapshots[GLOBAL_GAMENATIVE_APK_KEY];
+      if (apkSnap) {
+        setPcDownloading(apkSnap.active);
+        if (apkSnap.active) {
+          setPcProgress({
+            active: true,
+            stage: apkSnap.status === 'installing' ? 'installing' : 'downloading',
+            component: apkSnap.label,
+            percent: apkSnap.percent,
+            downloadedBytes: apkSnap.downloadedBytes,
+            totalBytes: apkSnap.totalBytes,
+            message: apkSnap.message,
+          });
+        } else {
+          setPcProgress(null);
+          if (apkSnap.status === 'completed' && apkSnap.notice) {
+            setNotice(apkSnap.notice);
+            clearGlobalOtaDownloadTerminalState(GLOBAL_GAMENATIVE_APK_KEY);
+            void refreshPcRuntime();
+          } else if (apkSnap.status === 'error' && apkSnap.error) {
+            setErrorMsg(apkSnap.error);
+            clearGlobalOtaDownloadTerminalState(GLOBAL_GAMENATIVE_APK_KEY);
+          }
+        }
+      } else {
+        setPcDownloading(false);
+        setPcProgress(null);
+      }
+
+      const tagSnap = snapshots[GLOBAL_TAG_DATA_KEY];
+      if (tagSnap) {
+        setTagDataBusy(tagSnap.active);
+        if (!tagSnap.active) {
+          if (tagSnap.status === 'completed') {
+            if (tagSnap.tagDataMeta) setInstalledTagData(tagSnap.tagDataMeta);
+            if (tagSnap.notice) setNotice(tagSnap.notice);
+            clearGlobalOtaDownloadTerminalState(GLOBAL_TAG_DATA_KEY);
+          } else if (tagSnap.status === 'error' && tagSnap.error) {
+            setErrorMsg(tagSnap.error);
+            clearGlobalOtaDownloadTerminalState(GLOBAL_TAG_DATA_KEY);
+          }
+        }
+      } else {
+        setTagDataBusy(false);
+      }
+
+      const modSnaps = Object.values(snapshots).filter((s) => s.kind === 'module_ota');
+      const activeMod = modSnaps.find((s) => s.active);
+      if (activeMod) {
+        setBusyModuleId(activeMod.key.replace(/^module:/, ''));
+      } else {
+        for (const finishedMod of modSnaps) {
+          if (finishedMod.status === 'completed' && finishedMod.notice) {
+            setNotice(finishedMod.notice);
+            clearGlobalOtaDownloadTerminalState(finishedMod.key);
+          } else if (finishedMod.status === 'error' && finishedMod.error) {
+            setErrorMsg(finishedMod.error);
+            clearGlobalOtaDownloadTerminalState(finishedMod.key);
+          }
+        }
+      }
+    },
+    [refreshPcRuntime]
+  );
 
   useEffect(() => {
-    if (!pcDownloading || !isAndroid) return;
-    const timer = window.setInterval(() => {
-      KoraOnDevice.getComponentUpdateProgress()
-        .then((p) => setPcProgress(p))
-        .catch(() => {});
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [pcDownloading, isAndroid]);
+    if (!open) return;
+    applyGlobalDownloadSnapshots(getAllGlobalOtaDownloadSnapshots());
+    if (isAndroid) {
+      void refreshPcRuntime();
+      void reconcileGlobalApkDownloadFromNative(
+        GLOBAL_GAMENATIVE_APK_KEY,
+        'GameNative (PC 게임 런타임)',
+        (pcRuntime?.approxSizeMb || 120) * 1024 * 1024
+      ).then(() => {
+        applyGlobalDownloadSnapshots(getAllGlobalOtaDownloadSnapshots());
+      });
+    }
+    return subscribeGlobalOtaDownloads(applyGlobalDownloadSnapshots);
+  }, [open, isAndroid, refreshPcRuntime, applyGlobalDownloadSnapshots]);
 
   const handleInstallPcRuntime = async () => {
     if (!isAndroid) return;
@@ -362,34 +469,27 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
     }
     setErrorMsg(null);
     setNotice(null);
-    setPcDownloading(true);
-    setPcProgress({
-      active: true,
-      stage: 'downloading',
-      component: 'GameNative (PC 게임 런타임)',
-      percent: 0,
-      downloadedBytes: 0,
-      totalBytes: (pcRuntime?.approxSizeMb || 120) * 1024 * 1024,
-      message: 'GameNative APK 다운로드 준비 중...',
-    });
     try {
       const apkFileName =
         downloadUrl.split('/').pop()?.split('?')[0]?.trim() || 'gamenative-latest.apk';
-      const res = await KoraOnDevice.downloadAndInstallApkUpdate({
+      const res = await startGlobalApkDownload({
+        key: GLOBAL_GAMENATIVE_APK_KEY,
         apkUrl: downloadUrl,
         fileName: apkFileName.endsWith('.apk') ? apkFileName : 'gamenative-latest.apk',
         componentName: pcRuntime?.recommendedVersion || 'GameNative',
+        approxTotalBytes: (pcRuntime?.approxSizeMb || 120) * 1024 * 1024,
+        successNotice:
+          'GameNative 설치 화면이 열렸습니다. 설치 완료 후 [상태 새로고침]을 눌러 주세요.',
       });
       if (res.needsInstallPermission) {
         setNotice('알 수 없는 앱 설치 권한을 허용한 뒤 다시 눌러 주세요.');
       } else {
         setNotice('GameNative 설치 화면이 열렸습니다. 설치 완료 후 [상태 새로고침]을 눌러 주세요.');
       }
+      clearGlobalOtaDownloadTerminalState(GLOBAL_GAMENATIVE_APK_KEY);
       window.setTimeout(() => void refreshPcRuntime(), 2500);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'GameNative APK 다운로드에 실패했습니다.');
-    } finally {
-      setPcDownloading(false);
     }
   };
 

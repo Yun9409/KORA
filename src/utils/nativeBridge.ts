@@ -986,6 +986,10 @@ export interface KoraOnDevicePlugin {
   clearAppCache(): Promise<{ ok: boolean; freedBytes: number; freedMB: number }>;
   getInstalledAppVersion(): Promise<InstalledAppVersionInfo>;
   getComponentUpdateProgress(): Promise<ComponentUpdateProgress>;
+  setKeepAliveWorkloadState?(options: {
+    llmActive?: boolean;
+    imageActive?: boolean;
+  }): Promise<{ ok: boolean; active: boolean }>;
   installWebOtaFromUrl(options: {
     manifestUrl: string;
     currentSha?: string;

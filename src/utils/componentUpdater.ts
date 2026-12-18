@@ -1,6 +1,7 @@
 import {
   isNativeAndroidApp,
   KoraOnDevice,
+  type ComponentUpdateProgress,
   type InstalledAppVersionInfo,
 } from './nativeBridge';
 import {
@@ -29,6 +30,358 @@ export interface RonaTagDataRemoteRelease {
   downloadUrl: string;
   fileName: string;
   publishedAt?: string;
+}
+
+// ==================== Host-Global Unmount-Safe OTA / APK Download Manager ====================
+
+export type GlobalOtaDownloadKind = 'apk' | 'tag_data' | 'module_ota';
+export type GlobalOtaDownloadStatus = 'idle' | 'downloading' | 'installing' | 'completed' | 'error';
+
+export interface GlobalOtaDownloadSnapshot {
+  key: string;
+  kind: GlobalOtaDownloadKind;
+  label: string;
+  status: GlobalOtaDownloadStatus;
+  active: boolean;
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+  error: string | null;
+  notice: string | null;
+  needsInstallPermission?: boolean;
+  updatedAt: number;
+  tagDataMeta?: RonaTagDataPackageMeta | null;
+}
+
+export const GLOBAL_GAMENATIVE_APK_KEY = 'apk:gamenative';
+export const GLOBAL_APP_APK_KEY = 'apk:app';
+export const GLOBAL_TAG_DATA_KEY = 'tag_data';
+
+const globalOtaSnapshots = new Map<string, GlobalOtaDownloadSnapshot>();
+const globalOtaInFlight = new Map<string, Promise<unknown>>();
+const globalOtaListeners = new Set<
+  (snapshots: Record<string, GlobalOtaDownloadSnapshot>) => void
+>();
+let nativeApkPollTimer: number | null = null;
+let activeNativeApkKey: string | null = null;
+
+function buildGlobalOtaRecord(): Record<string, GlobalOtaDownloadSnapshot> {
+  const out: Record<string, GlobalOtaDownloadSnapshot> = {};
+  for (const [k, v] of globalOtaSnapshots.entries()) {
+    out[k] = { ...v };
+  }
+  return out;
+}
+
+function emitGlobalOtaSnapshots(): void {
+  const record = buildGlobalOtaRecord();
+  for (const listener of globalOtaListeners) {
+    try {
+      listener(record);
+    } catch {
+      // Ignore individual subscriber errors
+    }
+  }
+}
+
+function upsertGlobalOtaSnapshot(
+  key: string,
+  snapshot: GlobalOtaDownloadSnapshot
+): GlobalOtaDownloadSnapshot {
+  globalOtaSnapshots.set(key, snapshot);
+  emitGlobalOtaSnapshots();
+  return snapshot;
+}
+
+export function getGlobalOtaDownloadSnapshot(key: string): GlobalOtaDownloadSnapshot | null {
+  const found = globalOtaSnapshots.get(key);
+  return found ? { ...found } : null;
+}
+
+export function getAllGlobalOtaDownloadSnapshots(): Record<string, GlobalOtaDownloadSnapshot> {
+  return buildGlobalOtaRecord();
+}
+
+export function subscribeGlobalOtaDownloads(
+  listener: (snapshots: Record<string, GlobalOtaDownloadSnapshot>) => void
+): () => void {
+  globalOtaListeners.add(listener);
+  return () => {
+    globalOtaListeners.delete(listener);
+  };
+}
+
+export function clearGlobalOtaDownloadTerminalState(key: string): void {
+  const cur = globalOtaSnapshots.get(key);
+  if (!cur || cur.active) return;
+  globalOtaSnapshots.delete(key);
+  emitGlobalOtaSnapshots();
+}
+
+function stopNativeApkPollIfNeeded(key?: string): void {
+  if (key && activeNativeApkKey && activeNativeApkKey !== key) return;
+  if (nativeApkPollTimer !== null) {
+    window.clearInterval(nativeApkPollTimer);
+    nativeApkPollTimer = null;
+  }
+  activeNativeApkKey = null;
+}
+
+function ensureNativeApkPollRunning(key: string, fallbackLabel: string, fallbackTotalBytes = 0): void {
+  if (!isNativeAndroidApp()) return;
+  activeNativeApkKey = key;
+  if (nativeApkPollTimer !== null) return;
+  nativeApkPollTimer = window.setInterval(() => {
+    const targetKey = activeNativeApkKey;
+    if (!targetKey) {
+      stopNativeApkPollIfNeeded();
+      return;
+    }
+    void KoraOnDevice.getComponentUpdateProgress()
+      .then((p: ComponentUpdateProgress) => {
+        const cur = globalOtaSnapshots.get(targetKey);
+        if (!cur || !cur.active) {
+          stopNativeApkPollIfNeeded(targetKey);
+          return;
+        }
+        if (p.active) {
+          upsertGlobalOtaSnapshot(targetKey, {
+            ...cur,
+            status: p.stage === 'installing' ? 'installing' : 'downloading',
+            label: p.component || cur.label || fallbackLabel,
+            percent: typeof p.percent === 'number' && p.percent >= 0 ? p.percent : cur.percent,
+            downloadedBytes:
+              typeof p.downloadedBytes === 'number' ? p.downloadedBytes : cur.downloadedBytes,
+            totalBytes:
+              typeof p.totalBytes === 'number' && p.totalBytes > 0
+                ? p.totalBytes
+                : cur.totalBytes || fallbackTotalBytes,
+            message: p.message || cur.message,
+            updatedAt: Date.now(),
+          });
+        } else if (!globalOtaInFlight.has(targetKey)) {
+          // Reconciled passive poll finished on native side
+          upsertGlobalOtaSnapshot(targetKey, {
+            ...cur,
+            status: 'completed',
+            active: false,
+            percent: 100,
+            message: '다운로드가 완료되었습니다.',
+            notice: `${cur.label || fallbackLabel} 다운로드가 완료되었습니다.`,
+            updatedAt: Date.now(),
+          });
+          stopNativeApkPollIfNeeded(targetKey);
+        }
+      })
+      .catch(() => undefined);
+  }, 500);
+}
+
+export async function reconcileGlobalApkDownloadFromNative(
+  key: string,
+  fallbackLabel: string,
+  fallbackTotalBytes = 0
+): Promise<GlobalOtaDownloadSnapshot | null> {
+  const existing = globalOtaSnapshots.get(key);
+  if (!isNativeAndroidApp()) {
+    return existing ? { ...existing } : null;
+  }
+  try {
+    const p = await KoraOnDevice.getComponentUpdateProgress();
+    if (p.active) {
+      const matchesComponent =
+        !p.component ||
+        p.component.toLowerCase().includes(fallbackLabel.toLowerCase().split(' ')[0]) ||
+        Boolean(existing?.active);
+      if (matchesComponent) {
+        const snap = upsertGlobalOtaSnapshot(key, {
+          key,
+          kind: 'apk',
+          label: p.component || existing?.label || fallbackLabel,
+          status: p.stage === 'installing' ? 'installing' : 'downloading',
+          active: true,
+          percent: typeof p.percent === 'number' && p.percent >= 0 ? p.percent : existing?.percent || 0,
+          downloadedBytes:
+            typeof p.downloadedBytes === 'number' ? p.downloadedBytes : existing?.downloadedBytes || 0,
+          totalBytes:
+            typeof p.totalBytes === 'number' && p.totalBytes > 0
+              ? p.totalBytes
+              : existing?.totalBytes || fallbackTotalBytes,
+          message: p.message || existing?.message || `${fallbackLabel} 다운로드 중...`,
+          error: null,
+          notice: null,
+          updatedAt: Date.now(),
+        });
+        ensureNativeApkPollRunning(key, fallbackLabel, fallbackTotalBytes);
+        return { ...snap };
+      }
+    }
+  } catch {
+    // Ignore native query failures
+  }
+  return existing ? { ...existing } : null;
+}
+
+export function startGlobalApkDownload(options: {
+  key: string;
+  apkUrl: string;
+  fileName: string;
+  componentName: string;
+  approxTotalBytes?: number;
+  sha256?: string;
+  successNotice?: string;
+}): Promise<{ ok: boolean; needsInstallPermission?: boolean; apkPath?: string }> {
+  const existingPromise = globalOtaInFlight.get(options.key);
+  if (existingPromise) {
+    return existingPromise as Promise<{
+      ok: boolean;
+      needsInstallPermission?: boolean;
+      apkPath?: string;
+    }>;
+  }
+
+  const label = options.componentName || 'APK 업데이트';
+  const approxBytes = Math.max(0, options.approxTotalBytes || 0);
+  upsertGlobalOtaSnapshot(options.key, {
+    key: options.key,
+    kind: 'apk',
+    label,
+    status: 'downloading',
+    active: true,
+    percent: 0,
+    downloadedBytes: 0,
+    totalBytes: approxBytes,
+    message: `${label} APK 다운로드 준비 중...`,
+    error: null,
+    notice: null,
+    updatedAt: Date.now(),
+  });
+  ensureNativeApkPollRunning(options.key, label, approxBytes);
+
+  const runPromise = (async () => {
+    try {
+      const res = await KoraOnDevice.downloadAndInstallApkUpdate({
+        apkUrl: options.apkUrl,
+        fileName: options.fileName,
+        componentName: options.componentName,
+        ...(options.sha256 ? { sha256: options.sha256 } : {}),
+      });
+      const prev = globalOtaSnapshots.get(options.key);
+      const notice = res.needsInstallPermission
+        ? '알 수 없는 앱 설치 권한을 허용한 뒤 다시 눌러 주세요.'
+        : options.successNotice || `${label} 설치 화면이 열렸습니다.`;
+      upsertGlobalOtaSnapshot(options.key, {
+        key: options.key,
+        kind: 'apk',
+        label,
+        status: 'completed',
+        active: false,
+        percent: 100,
+        downloadedBytes: prev?.totalBytes || prev?.downloadedBytes || approxBytes,
+        totalBytes: prev?.totalBytes || approxBytes,
+        message: notice,
+        error: null,
+        notice,
+        needsInstallPermission: Boolean(res.needsInstallPermission),
+        updatedAt: Date.now(),
+      });
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `${label} APK 다운로드에 실패했습니다.`;
+      const prev = globalOtaSnapshots.get(options.key);
+      upsertGlobalOtaSnapshot(options.key, {
+        key: options.key,
+        kind: 'apk',
+        label,
+        status: 'error',
+        active: false,
+        percent: prev?.percent || 0,
+        downloadedBytes: prev?.downloadedBytes || 0,
+        totalBytes: prev?.totalBytes || approxBytes,
+        message: msg,
+        error: msg,
+        notice: null,
+        updatedAt: Date.now(),
+      });
+      throw err;
+    } finally {
+      globalOtaInFlight.delete(options.key);
+      stopNativeApkPollIfNeeded(options.key);
+    }
+  })();
+
+  globalOtaInFlight.set(options.key, runPromise);
+  return runPromise;
+}
+
+export function startGlobalModuleOtaInstall<T>(
+  moduleId: string,
+  label: string,
+  runner: () => Promise<T>,
+  onSuccessNotice: (result: T) => string
+): Promise<T> {
+  const key = `module:${moduleId}`;
+  const existing = globalOtaInFlight.get(key);
+  if (existing) {
+    return existing as Promise<T>;
+  }
+  upsertGlobalOtaSnapshot(key, {
+    key,
+    kind: 'module_ota',
+    label,
+    status: 'downloading',
+    active: true,
+    percent: -1,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    message: `${label} 설치 중...`,
+    error: null,
+    notice: null,
+    updatedAt: Date.now(),
+  });
+  const runPromise = (async () => {
+    try {
+      const result = await runner();
+      const notice = onSuccessNotice(result);
+      upsertGlobalOtaSnapshot(key, {
+        key,
+        kind: 'module_ota',
+        label,
+        status: 'completed',
+        active: false,
+        percent: 100,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: notice,
+        error: null,
+        notice,
+        updatedAt: Date.now(),
+      });
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `${label} 설치에 실패했습니다.`;
+      upsertGlobalOtaSnapshot(key, {
+        key,
+        kind: 'module_ota',
+        label,
+        status: 'error',
+        active: false,
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: msg,
+        error: msg,
+        notice: null,
+        updatedAt: Date.now(),
+      });
+      throw err;
+    } finally {
+      globalOtaInFlight.delete(key);
+    }
+  })();
+  globalOtaInFlight.set(key, runPromise);
+  return runPromise;
 }
 
 export function getInstalledTagDataPackage(): RonaTagDataPackageMeta | null {
@@ -81,36 +434,147 @@ export async function fetchLatestTagDataRelease(): Promise<RonaTagDataRemoteRele
 export async function installOrUpdateTagDataPackage(
   release?: RonaTagDataRemoteRelease
 ): Promise<RonaTagDataPackageMeta> {
-  const target = release || (await fetchLatestTagDataRelease());
-  if (!isAllowedOtaHttpsUrl(target.downloadUrl)) {
-    throw new Error('허용되지 않은 태그 사전 주소입니다.');
+  const existing = globalOtaInFlight.get(GLOBAL_TAG_DATA_KEY);
+  if (existing) {
+    return existing as Promise<RonaTagDataPackageMeta>;
   }
-  const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), 30000);
-  try {
-    const res = await fetch(target.downloadUrl, { signal: ctrl.signal });
-    if (!res.ok) {
-      throw new Error(`태그 사전 다운로드 실패 (${res.status})`);
-    }
-    const text = await res.text();
-    if (!text || text.trim().length < 200) {
-      throw new Error('태그 사전 파일이 비어 있습니다.');
-    }
-    const saved = saveCustomKoreanTagCsv(text, `danbooru_ko_v${target.version}.csv`);
-    const meta: RonaTagDataPackageMeta = {
-      id: 'rona-data-tags-kr',
-      name: '한국어 태그 사전',
-      installed: true,
-      version: cleanSemver(target.version),
-      count: saved.entries.length,
-      fileName: target.fileName,
-      updatedAt: new Date().toISOString(),
+
+  const runPromise = (async () => {
+    upsertGlobalOtaSnapshot(GLOBAL_TAG_DATA_KEY, {
+      key: GLOBAL_TAG_DATA_KEY,
+      kind: 'tag_data',
+      label: '한국어 태그 사전',
+      status: 'downloading',
+      active: true,
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      message: '한국어 태그 사전 정보 확인 중...',
+      error: null,
+      notice: null,
+      updatedAt: Date.now(),
+    });
+
+    const ctrl = new AbortController();
+    let stallTimer: number | null = null;
+    const resetStallTimer = () => {
+      if (stallTimer !== null) window.clearTimeout(stallTimer);
+      // Reset inactivity timer on each chunk so large CSVs on slow networks never abort mid-stream
+      stallTimer = window.setTimeout(() => ctrl.abort(), 90000);
     };
-    window.localStorage.setItem(TAGS_KR_META_STORAGE_KEY, JSON.stringify(meta));
-    return meta;
-  } finally {
-    window.clearTimeout(timer);
-  }
+    resetStallTimer();
+    try {
+      const target = release || (await fetchLatestTagDataRelease());
+      if (!isAllowedOtaHttpsUrl(target.downloadUrl)) {
+        throw new Error('허용되지 않은 태그 사전 주소입니다.');
+      }
+      const res = await fetch(target.downloadUrl, { signal: ctrl.signal });
+      if (!res.ok) {
+        throw new Error(`태그 사전 다운로드 실패 (${res.status})`);
+      }
+      const totalBytes = Number(res.headers.get('content-length') || '0') || 0;
+      let text = '';
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        const parts: string[] = [];
+        let downloadedBytes = 0;
+        let lastEmitAt = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          resetStallTimer();
+          if (value) {
+            downloadedBytes += value.byteLength;
+            parts.push(decoder.decode(value, { stream: true }));
+            const now = Date.now();
+            if (now - lastEmitAt >= 200) {
+              lastEmitAt = now;
+              const pct =
+                totalBytes > 0
+                  ? Math.min(99, Math.round((downloadedBytes * 100) / totalBytes))
+                  : -1;
+              upsertGlobalOtaSnapshot(GLOBAL_TAG_DATA_KEY, {
+                key: GLOBAL_TAG_DATA_KEY,
+                kind: 'tag_data',
+                label: '한국어 태그 사전',
+                status: 'downloading',
+                active: true,
+                percent: pct,
+                downloadedBytes,
+                totalBytes,
+                message:
+                  pct >= 0
+                    ? `한국어 태그 사전 다운로드 중... (${pct}%)`
+                    : '한국어 태그 사전 다운로드 중...',
+                error: null,
+                notice: null,
+                updatedAt: now,
+              });
+            }
+          }
+        }
+        parts.push(decoder.decode());
+        text = parts.join('');
+      } else {
+        text = await res.text();
+      }
+      if (!text || text.trim().length < 200) {
+        throw new Error('태그 사전 파일이 비어 있습니다.');
+      }
+      const saved = saveCustomKoreanTagCsv(text, `danbooru_ko_v${target.version}.csv`);
+      const meta: RonaTagDataPackageMeta = {
+        id: 'rona-data-tags-kr',
+        name: '한국어 태그 사전',
+        installed: true,
+        version: cleanSemver(target.version),
+        count: saved.entries.length,
+        fileName: target.fileName,
+        updatedAt: new Date().toISOString(),
+      };
+      window.localStorage.setItem(TAGS_KR_META_STORAGE_KEY, JSON.stringify(meta));
+      const doneNotice = `한국어 태그 사전(v${meta.version} · ${meta.count.toLocaleString()}개)을 적용했습니다.`;
+      upsertGlobalOtaSnapshot(GLOBAL_TAG_DATA_KEY, {
+        key: GLOBAL_TAG_DATA_KEY,
+        kind: 'tag_data',
+        label: '한국어 태그 사전',
+        status: 'completed',
+        active: false,
+        percent: 100,
+        downloadedBytes: totalBytes || text.length,
+        totalBytes: totalBytes || text.length,
+        message: doneNotice,
+        error: null,
+        notice: doneNotice,
+        tagDataMeta: meta,
+        updatedAt: Date.now(),
+      });
+      return meta;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '한국어 태그 사전 설치에 실패했습니다.';
+      upsertGlobalOtaSnapshot(GLOBAL_TAG_DATA_KEY, {
+        key: GLOBAL_TAG_DATA_KEY,
+        kind: 'tag_data',
+        label: '한국어 태그 사전',
+        status: 'error',
+        active: false,
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: msg,
+        error: msg,
+        notice: null,
+        updatedAt: Date.now(),
+      });
+      throw err;
+    } finally {
+      if (stallTimer !== null) window.clearTimeout(stallTimer);
+      globalOtaInFlight.delete(GLOBAL_TAG_DATA_KEY);
+    }
+  })();
+
+  globalOtaInFlight.set(GLOBAL_TAG_DATA_KEY, runPromise);
+  return runPromise;
 }
 
 export function uninstallTagDataPackage(): void {
@@ -245,26 +709,37 @@ export interface ComponentUpdateSummary {
   needsInstallPermission?: boolean;
 }
 
+const inFlightMetaRequests = new Map<string, Promise<unknown>>();
+
 async function fetchJsonSafe<T>(url: string, timeoutMs = 10000): Promise<T | null> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json, text/plain, */*' },
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const raw = (await res.text()).replace(/^\uFEFF/, '').trim();
-    if (!raw || (raw[0] !== '{' && raw[0] !== '[')) {
-      return null;
-    }
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  } finally {
-    window.clearTimeout(timer);
+  const existing = inFlightMetaRequests.get(url);
+  if (existing) {
+    return existing as Promise<T | null>;
   }
+  const promise = (async (): Promise<T | null> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json, text/plain, */*' },
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const raw = (await res.text()).replace(/^\uFEFF/, '').trim();
+      if (!raw || (raw[0] !== '{' && raw[0] !== '[')) {
+        return null;
+      }
+      return JSON.parse(raw) as T;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+      inFlightMetaRequests.delete(url);
+    }
+  })();
+  inFlightMetaRequests.set(url, promise);
+  return promise;
 }
 
 async function fetchUpstreamHead(
@@ -285,23 +760,33 @@ async function fetchUpstreamHead(
 }
 
 async function inspectInstalledRpgBridgeVersion(): Promise<string> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 4000);
-  try {
-    const res = await fetch(`/kora-rpgmaker-bridge.js?t=${Date.now()}`, {
-      method: 'GET',
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    if (!res.ok) return '';
-    const text = await res.text();
-    const match = text.match(/BRIDGE_BUILD_TAG\s*=\s*['"]([^'"]+)['"]/);
-    return match?.[1] || '';
-  } catch {
-    return '';
-  } finally {
-    window.clearTimeout(timer);
+  const key = '__rpg_bridge_version__';
+  const existing = inFlightMetaRequests.get(key);
+  if (existing) {
+    return existing as Promise<string>;
   }
+  const promise = (async (): Promise<string> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4000);
+    try {
+      const res = await fetch(`/kora-rpgmaker-bridge.js?t=${Date.now()}`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!res.ok) return '';
+      const text = await res.text();
+      const match = text.match(/BRIDGE_BUILD_TAG\s*=\s*['"]([^'"]+)['"]/);
+      return match?.[1] || '';
+    } catch {
+      return '';
+    } finally {
+      window.clearTimeout(timer);
+      inFlightMetaRequests.delete(key);
+    }
+  })();
+  inFlightMetaRequests.set(key, promise);
+  return promise;
 }
 
 export async function inspectInstalledComponents(): Promise<{
@@ -392,9 +877,11 @@ export async function runOneClickComponentUpdate(options: {
   if (isNative && autoInstallApk && apkUpdateAvailable && apkUrl) {
     report(`새 APK (v${remoteVersionName}) 설치 준비 중...`);
     try {
-      const apkRes = await KoraOnDevice.downloadAndInstallApkUpdate({
+      const apkRes = await startGlobalApkDownload({
+        key: GLOBAL_APP_APK_KEY,
         apkUrl,
         fileName: `RonaAI-${remoteVersionName || 'latest'}.apk`,
+        componentName: 'Rona AI 앱',
       });
       if (apkRes.needsInstallPermission) {
         needsInstallPermission = true;

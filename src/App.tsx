@@ -140,9 +140,11 @@ import { isNativeAndroidApp, KoraOnDevice } from './utils/nativeBridge';
 import { downloadBlobCrossPlatform } from './utils/nativeFileDownload';
 import { syncUnifiedGalleryFromNative } from './utils/imageGalleryIdb';
 import {
+  getLocalEngineActivitySnapshot,
   handleRemoteApiSwitchMemoryCleanup,
   isMmprojModelFile,
   prepareLocalEndpointForExternalClient,
+  subscribeLocalEngineActivity,
 } from './utils/onDeviceLifecycle';
 import {
   buildSettingsPatchForSdModelSwitch,
@@ -1737,16 +1739,63 @@ export default function App() {
 
   // Global Lana (SD Studio) background completion toast binding
   useEffect(() => {
-    return bindSdStudioGenerationCallbacks({
+    const showSdToastIfAway = (ev: SdStudioCompletionEvent) => {
+      if (activeTabRef.current === 'sd_studio') return;
+      setSdCompletedToast(ev);
+      scheduleSdToastDismiss();
+    };
+    const unbind = bindSdStudioGenerationCallbacks({
       getSettings: () => latestSettingsRef.current,
       onUpdateSettings: updateSettings,
-      onCompletedToast: (ev) => {
-        if (activeTabRef.current === 'sd_studio') return;
-        setSdCompletedToast(ev);
-        scheduleSdToastDismiss();
-      },
+      onCompletedToast: showSdToastIfAway,
     });
+    const onBridgeSdCompleted = (event: Event) => {
+      const detail = (event as CustomEvent<SdStudioCompletionEvent>).detail;
+      if (detail && detail.dataUrl) {
+        showSdToastIfAway(detail);
+      }
+    };
+    window.addEventListener('kora:sd-completed-toast', onBridgeSdCompleted);
+    return () => {
+      unbind();
+      window.removeEventListener('kora:sd-completed-toast', onBridgeSdCompleted);
+    };
   }, [updateSettings, scheduleSdToastDismiss]);
+
+  // Bridge local LLM / image generation activity counts into native KoraKeepAliveService locks
+  useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    let lastLlm = false;
+    let lastImg = false;
+    const syncNativeWorkload = (llmActive: boolean, imageActive: boolean) => {
+      if (llmActive === lastLlm && imageActive === lastImg) return;
+      lastLlm = llmActive;
+      lastImg = imageActive;
+      void KoraOnDevice.setKeepAliveWorkloadState?.({ llmActive, imageActive }).catch(
+        () => undefined
+      );
+    };
+    const initial = getLocalEngineActivitySnapshot();
+    syncNativeWorkload(
+      initial.activeLlmRequests > 0 || initial.backgroundLlmCount > 0,
+      initial.activeImageRequests > 0
+    );
+    const unsub = subscribeLocalEngineActivity((snap) => {
+      syncNativeWorkload(
+        snap.activeLlmRequests > 0 || snap.backgroundLlmCount > 0,
+        snap.activeImageRequests > 0
+      );
+    });
+    return () => {
+      unsub();
+      if (lastLlm || lastImg) {
+        void KoraOnDevice.setKeepAliveWorkloadState?.({
+          llmActive: false,
+          imageActive: false,
+        }).catch(() => undefined);
+      }
+    };
+  }, []);
 
   const handleUseRegisteredHubModel = useCallback(
     (ev: HubRegistrationEvent) => {

@@ -124,6 +124,7 @@ import {
 import {
   RONA_BRIDGE_VERSION,
   RONA_SDK_VERSION,
+  type RonaBridgeImageGenerationSnapshot,
   type RonaGalleryItem,
   type RonaGameEntry,
   type RonaMemoryEntry,
@@ -470,7 +471,281 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
     offloadParamsToCpu: selected?.offloadParamsToCpu || 'default',
     keepClipOnCpu: selected?.keepClipOnCpu || 'default',
     keepVaeOnCpu: selected?.keepVaeOnCpu || 'default',
+    activeGeneration: getHostBridgeImageGenerationSnapshot(),
   };
+}
+
+// ==================== Host-Global Detached Bridge Image Generation Manager ====================
+// Keeps `images.generate` running across iframe/tab unmounts so SD polling, gallery saving,
+// and completion toasts finish reliably; only explicit user cancel aborts the active job.
+
+let hostBridgeImageJob: RonaBridgeImageGenerationSnapshot | null = null;
+let hostBridgeImageController: AbortController | null = null;
+const hostBridgeImageListeners = new Set<
+  (snapshot: RonaBridgeImageGenerationSnapshot | null) => void
+>();
+
+export function getHostBridgeImageGenerationSnapshot(): RonaBridgeImageGenerationSnapshot | null {
+  return hostBridgeImageJob ? { ...hostBridgeImageJob } : null;
+}
+
+export function subscribeHostBridgeImageGeneration(
+  listener: (snapshot: RonaBridgeImageGenerationSnapshot | null) => void
+): () => void {
+  hostBridgeImageListeners.add(listener);
+  return () => {
+    hostBridgeImageListeners.delete(listener);
+  };
+}
+
+function emitHostBridgeImageState(next: RonaBridgeImageGenerationSnapshot | null): void {
+  hostBridgeImageJob = next;
+  const copy = next ? { ...next } : null;
+  for (const listener of hostBridgeImageListeners) {
+    try {
+      listener(copy);
+    } catch {
+      // Ignore individual bridge listener errors
+    }
+  }
+}
+
+export function cancelHostBridgeImageGeneration(packId?: string): boolean {
+  if (!hostBridgeImageJob?.active) {
+    return false;
+  }
+  if (packId && hostBridgeImageJob.packId !== packId) {
+    return false;
+  }
+  emitHostBridgeImageState({
+    ...hostBridgeImageJob,
+    cancelling: true,
+    label: '이미지 생성 중단 중…',
+  });
+  hostBridgeImageController?.abort();
+  return true;
+}
+
+function formatHostBridgeImageActivityLabel(
+  job: RonaBridgeImageGenerationSnapshot
+): string {
+  if (job.cancelling) return '이미지 생성 중단 중…';
+  const pct =
+    job.progress && typeof job.progress.percent === 'number' && job.progress.percent >= 0
+      ? Math.round(job.progress.percent)
+      : null;
+  if (pct !== null && pct > 0 && pct < 100) {
+    return `Lana 이미지 생성 중… (${pct}%)`;
+  }
+  return job.label || 'Lana 이미지 생성 중…';
+}
+
+function startHostBridgeImageGeneration(input: {
+  packId: string;
+  requestId: string;
+  prompt: string;
+  negativePrompt: string;
+  initImageDataUrl?: string;
+  saveToGallery: boolean;
+  effSettings: EngineSettings;
+  backend: ImageBackendMode;
+  modelName: string;
+  onChunk?: (chunk: Record<string, unknown>) => void;
+}): Promise<{
+  dataUrl: string;
+  seed: number;
+  model: string;
+  backend: ImageBackendMode;
+  elapsedMs: number;
+  galleryItemId?: string;
+  timingSummary?: string;
+}> {
+  if (hostBridgeImageJob?.active && hostBridgeImageController) {
+    return Promise.reject(new Error('이미 이미지 생성이 진행 중입니다.'));
+  }
+
+  const controller = new AbortController();
+  hostBridgeImageController = controller;
+  const startedAt = Date.now();
+  const jobId = `rona-img-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
+  let lastSentPreviewDataUrl: string | undefined;
+  let lastPreviewDataUrl: string | undefined;
+
+  emitHostBridgeImageState({
+    jobId,
+    packId: input.packId,
+    requestId: input.requestId,
+    active: true,
+    cancelling: false,
+    label: 'Lana 이미지 생성 중…',
+    prompt: input.prompt,
+    backend: input.backend,
+    modelName: input.modelName,
+    startedAt,
+    finishedAt: null,
+    progress: { phase: 'SD 엔진 준비 중…', percent: 0, elapsedMs: 0 },
+    result: null,
+    error: null,
+  });
+
+  return (async () => {
+    try {
+      const result = await runWithImageBackendLifecycle(
+        input.effSettings,
+        () =>
+          generateStudioImage(input.effSettings, {
+            prompt: input.prompt,
+            negativePrompt: input.negativePrompt,
+            initImageDataUrl: input.initImageDataUrl,
+            comfyApplyGenerationParams: true,
+            signal: controller.signal,
+            onProgress: (p) => {
+              const sendPreview =
+                Boolean(p.previewDataUrl) && p.previewDataUrl !== lastSentPreviewDataUrl;
+              if (sendPreview) {
+                lastSentPreviewDataUrl = p.previewDataUrl;
+                lastPreviewDataUrl = p.previewDataUrl;
+              }
+              const chunk: Record<string, unknown> = {
+                phase: p.phase || 'Generating...',
+                step: p.step,
+                totalSteps: p.totalSteps,
+                percent: p.percent,
+                ...(sendPreview ? { previewDataUrl: p.previewDataUrl } : {}),
+                elapsedMs: Date.now() - startedAt,
+                alive: p.alive,
+                exitCode: p.exitCode,
+                stage: p.stage,
+                stageElapsedMs: p.stageElapsedMs,
+                lastLogAgeMs: p.lastLogAgeMs,
+                httpStatus: p.httpStatus,
+                accelerator: p.accelerator,
+                fallbackReason: p.fallbackReason,
+                timingSummary: p.timingSummary,
+              };
+              if (hostBridgeImageJob?.jobId === jobId) {
+                emitHostBridgeImageState({
+                  ...hostBridgeImageJob,
+                  progress: {
+                    ...chunk,
+                    ...(lastPreviewDataUrl ? { previewDataUrl: lastPreviewDataUrl } : {}),
+                  },
+                });
+              }
+              try {
+                input.onChunk?.(chunk);
+              } catch {
+                // Ignore detached iframe stream callback
+              }
+            },
+          }),
+        { signal: controller.signal, activityLabel: 'Lana 이미지 생성 중…' }
+      );
+
+      if (controller.signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      const finishedAt = Date.now();
+      const elapsedMs = finishedAt - startedAt;
+      const createdAt = new Date().toISOString();
+      const resolvedModelName = input.modelName || result.model || 'Lana SD';
+      let galleryItemId: string | undefined;
+
+      if (input.saveToGallery && result.dataUrl) {
+        const dims =
+          result.width && result.height
+            ? { width: result.width, height: result.height }
+            : await probeImageDimensions(result.dataUrl);
+        galleryItemId = `rona-gal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        await saveGalleryImageToIdb(
+          {
+            id: galleryItemId,
+            dataUrl: result.dataUrl,
+            ...(result.nativePath ? { nativePath: result.nativePath } : {}),
+            ...(result.thumbnailDataUrl ? { thumbnailDataUrl: result.thumbnailDataUrl } : {}),
+            ...(result.fileSize ? { fileSize: result.fileSize } : {}),
+            ...(result.mimeType ? { mimeType: result.mimeType } : {}),
+            mediaType: 'image',
+            prompt: input.prompt,
+            negativePrompt: input.negativePrompt,
+            width: dims.width,
+            height: dims.height,
+            steps: input.effSettings.imgSteps,
+            cfgScale: input.effSettings.imgCfgScale,
+            sampler: input.effSettings.imgSampler,
+            seed: result.seed,
+            model: resolvedModelName,
+            backend: result.backend,
+            source: 'webui',
+            createdAt,
+          },
+          { force: true }
+        );
+        window.dispatchEvent(new CustomEvent('kora:gallery-updated', { detail: { addedCount: 1 } }));
+        window.dispatchEvent(
+          new CustomEvent('kora:sd-completed-toast', {
+            detail: {
+              id: galleryItemId,
+              dataUrl: result.dataUrl,
+              seed: result.seed,
+              modelName: resolvedModelName,
+              timingSummary: result.timingSummary || '',
+              totalElapsedSec: Math.max(0, elapsedMs / 1000),
+              createdAt,
+            },
+          })
+        );
+      }
+
+      const responsePayload = {
+        dataUrl: result.dataUrl,
+        seed: result.seed,
+        model: resolvedModelName,
+        backend: result.backend,
+        elapsedMs,
+        ...(galleryItemId ? { galleryItemId } : {}),
+        ...(result.timingSummary ? { timingSummary: result.timingSummary } : {}),
+      };
+
+      if (hostBridgeImageJob?.jobId === jobId) {
+        emitHostBridgeImageState({
+          ...hostBridgeImageJob,
+          active: false,
+          cancelling: false,
+          finishedAt,
+          result: responsePayload,
+          error: null,
+        });
+      }
+
+      return responsePayload;
+    } catch (err) {
+      const finishedAt = Date.now();
+      const isAbort =
+        controller.signal.aborted ||
+        (err instanceof Error && err.name === 'AbortError');
+      const errMsg = isAbort
+        ? '이미지 생성을 중단했습니다.'
+        : err instanceof Error
+          ? err.message
+          : '이미지 생성 중 오류가 발생했습니다.';
+      if (hostBridgeImageJob?.jobId === jobId) {
+        emitHostBridgeImageState({
+          ...hostBridgeImageJob,
+          active: false,
+          cancelling: false,
+          finishedAt,
+          error: errMsg,
+        });
+      }
+      throw err;
+    } finally {
+      if (hostBridgeImageController === controller) {
+        hostBridgeImageController = null;
+      }
+    }
+  })();
 }
 
 export function createRonaHostBridge(
@@ -496,6 +771,13 @@ export function createRonaHostBridge(
 
   const updateActivity = () => {
     if (!options.onActivityChange) return;
+    if (hostBridgeImageJob?.active && hostBridgeImageJob.packId === options.packId) {
+      options.onActivityChange({
+        active: true,
+        label: formatHostBridgeImageActivityLabel(hostBridgeImageJob),
+      });
+      return;
+    }
     const entries = Array.from(activeControllers.values());
     if (entries.length === 0) {
       options.onActivityChange({ active: false, label: '' });
@@ -503,6 +785,22 @@ export function createRonaHostBridge(
       options.onActivityChange({ active: true, label: entries[0].label });
     }
   };
+
+  const unsubscribeImageGen = subscribeHostBridgeImageGeneration((snapshot) => {
+    if (disposed) return;
+    if (snapshot && snapshot.packId === options.packId) {
+      postToIframe({
+        __ronaEvent: true,
+        kind: 'bus',
+        topic: 'images.generationState',
+        senderId: 'host',
+        payload: snapshot,
+      });
+    }
+    updateActivity();
+  });
+  // Reconcile immediately on mount if a detached image job is already active for this module.
+  updateActivity();
 
   const unregisterIpc = registerIpcEndpoint(options.packId, (req) => {
     postToIframe({
@@ -907,6 +1205,7 @@ export function createRonaHostBridge(
 
         case 'images.cancel': {
           cancelSdStudioGeneration();
+          cancelHostBridgeImageGeneration();
           for (const [id, entry] of activeControllers.entries()) {
             if (id.startsWith('img-')) {
               entry.controller.abort();
@@ -915,6 +1214,11 @@ export function createRonaHostBridge(
           }
           updateActivity();
           sendOk(null);
+          return;
+        }
+
+        case 'images.getGenerationState': {
+          sendOk(getHostBridgeImageGenerationSnapshot());
           return;
         }
 
@@ -1061,104 +1365,36 @@ export function createRonaHostBridge(
             ...(syncedGenPatch.sdStudio ? { sdStudio: syncedGenPatch.sdStudio } : {}),
           };
 
-          const controller = new AbortController();
-          const startedAt = Date.now();
-          let lastSentPreviewDataUrl: string | undefined;
-          activeControllers.set(req.requestId, { controller, label: 'Lana 이미지 생성 중…' });
-          updateActivity();
+          const selectedModelForGen = getSelectedSdModelConfig(effSettings);
+          const resolvedModelLabel = selectedModelForGen
+            ? resolveSdModelDisplayName(selectedModelForGen, loadVaultAssetDisplayNames())
+            : effSettings.sdModelName || '';
+          const negPrompt =
+            typeof params.negativePrompt === 'string'
+              ? params.negativePrompt
+              : effSettings.imgNegativePrompt;
 
-          try {
-            const result = await runWithImageBackendLifecycle(
-              effSettings,
-              () =>
-                generateStudioImage(effSettings, {
-                  prompt,
-                  negativePrompt:
-                    typeof params.negativePrompt === 'string'
-                      ? params.negativePrompt
-                      : effSettings.imgNegativePrompt,
-                  initImageDataUrl:
-                    typeof params.initImageDataUrl === 'string' ? params.initImageDataUrl : undefined,
-                  comfyApplyGenerationParams: true,
-                  signal: controller.signal,
-                  onProgress: (p) => {
-                    const sendPreview =
-                      Boolean(p.previewDataUrl) && p.previewDataUrl !== lastSentPreviewDataUrl;
-                    if (sendPreview) lastSentPreviewDataUrl = p.previewDataUrl;
-                    postToIframe({
-                      __ronaStreamChunk: true,
-                      requestId: req.requestId,
-                      chunk: {
-                        phase: p.phase || 'Generating...',
-                        step: p.step,
-                        totalSteps: p.totalSteps,
-                        percent: p.percent,
-                        ...(sendPreview ? { previewDataUrl: p.previewDataUrl } : {}),
-                        elapsedMs: Date.now() - startedAt,
-                        alive: p.alive,
-                        exitCode: p.exitCode,
-                        stage: p.stage,
-                        stageElapsedMs: p.stageElapsedMs,
-                        lastLogAgeMs: p.lastLogAgeMs,
-                        httpStatus: p.httpStatus,
-                        accelerator: p.accelerator,
-                        fallbackReason: p.fallbackReason,
-                        timingSummary: p.timingSummary,
-                      },
-                    });
-                  },
-                }),
-              { signal: controller.signal, activityLabel: 'Lana 이미지 생성 중…' }
-            );
+          const responsePayload = await startHostBridgeImageGeneration({
+            packId: options.packId,
+            requestId: req.requestId,
+            prompt,
+            negativePrompt: negPrompt,
+            initImageDataUrl:
+              typeof params.initImageDataUrl === 'string' ? params.initImageDataUrl : undefined,
+            saveToGallery: params.saveToGallery !== false,
+            effSettings,
+            backend: requestedBackend,
+            modelName: resolvedModelLabel,
+            onChunk: (chunk) => {
+              postToIframe({
+                __ronaStreamChunk: true,
+                requestId: req.requestId,
+                chunk,
+              });
+            },
+          });
 
-            const elapsedMs = Date.now() - startedAt;
-            let galleryItemId: string | undefined;
-            if (params.saveToGallery !== false && result.dataUrl) {
-              const dims =
-                result.width && result.height
-                  ? { width: result.width, height: result.height }
-                  : await probeImageDimensions(result.dataUrl);
-              galleryItemId = `rona-gal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-              await saveGalleryImageToIdb(
-                {
-                  id: galleryItemId,
-                  dataUrl: result.dataUrl,
-                  ...(result.nativePath ? { nativePath: result.nativePath } : {}),
-                  ...(result.thumbnailDataUrl ? { thumbnailDataUrl: result.thumbnailDataUrl } : {}),
-                  ...(result.fileSize ? { fileSize: result.fileSize } : {}),
-                  ...(result.mimeType ? { mimeType: result.mimeType } : {}),
-                  mediaType: 'image',
-                  prompt,
-                  negativePrompt: effSettings.imgNegativePrompt,
-                  width: dims.width,
-                  height: dims.height,
-                  steps: effSettings.imgSteps,
-                  cfgScale: effSettings.imgCfgScale,
-                  sampler: effSettings.imgSampler,
-                  seed: result.seed,
-                  model: result.model,
-                  backend: result.backend,
-                  source: 'webui',
-                  createdAt: new Date().toISOString(),
-                },
-                { force: true }
-              );
-              window.dispatchEvent(new CustomEvent('kora:gallery-updated', { detail: { addedCount: 1 } }));
-            }
-
-            sendOk({
-              dataUrl: result.dataUrl,
-              seed: result.seed,
-              model: result.model,
-              backend: result.backend,
-              elapsedMs,
-              ...(galleryItemId ? { galleryItemId } : {}),
-              ...(result.timingSummary ? { timingSummary: result.timingSummary } : {}),
-            });
-          } finally {
-            activeControllers.delete(req.requestId);
-            updateActivity();
-          }
+          sendOk(responsePayload);
           return;
         }
 
@@ -3025,9 +3261,12 @@ export function createRonaHostBridge(
         if (reqId && activeControllers.has(reqId)) {
           activeControllers.get(reqId)?.controller.abort();
           activeControllers.delete(reqId);
+        } else if (reqId && hostBridgeImageJob?.active && hostBridgeImageJob.requestId === reqId) {
+          cancelHostBridgeImageGeneration(options.packId);
         } else if (!reqId) {
           for (const entry of activeControllers.values()) entry.controller.abort();
           activeControllers.clear();
+          cancelHostBridgeImageGeneration(options.packId);
         }
         updateActivity();
         return;
@@ -3073,6 +3312,8 @@ export function createRonaHostBridge(
       });
     },
     abortAll: () => {
+      cancelSdStudioGeneration();
+      cancelHostBridgeImageGeneration(options.packId);
       for (const entry of activeControllers.values()) {
         entry.controller.abort();
       }
@@ -3080,7 +3321,9 @@ export function createRonaHostBridge(
       updateActivity();
     },
     dispose: () => {
+      // Detach iframe bridge without aborting host-global detached image generations.
       disposed = true;
+      unsubscribeImageGen();
       for (const entry of activeControllers.values()) {
         entry.controller.abort();
       }
@@ -3088,7 +3331,6 @@ export function createRonaHostBridge(
       unregisterIpc();
       unsubscribeWildcardBus();
       unregisterExtensionEndpoints(options.packId);
-      updateActivity();
     },
   };
 }
