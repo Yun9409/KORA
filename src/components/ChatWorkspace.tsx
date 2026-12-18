@@ -41,7 +41,14 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { hasPcServerConfigured, isPcServerLlm } from '../utils/pcServerClient';
+import {
+  buildServerLlmSettings,
+  getPcServerCtxHint,
+  hasPcServerConfigured,
+  isPcServerLlm,
+  PC_SERVER_CTX_UPDATED_EVENT,
+  syncPcServerCtxHints,
+} from '../utils/pcServerClient';
 import type {
   CharacterCard,
   CharxAsset,
@@ -452,11 +459,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const unsubLlama = subscribeLlamaRuntimeInfo(() => {
       setLiteRtRuntimeVersion((v) => v + 1);
     });
+    const onPcServerCtxUpdated = () => {
+      setLiteRtRuntimeVersion((v) => v + 1);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(PC_SERVER_CTX_UPDATED_EVENT, onPcServerCtxUpdated);
+    }
     return () => {
       unsubLiteRt();
       unsubLlama();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(PC_SERVER_CTX_UPDATED_EVENT, onPcServerCtxUpdated);
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (!isPcServerLlm(settings) || !hasPcServerConfigured(settings)) return;
+    void syncPcServerCtxHints(settings, { llmModelId: settings.pcServerLlmModelId }).catch(
+      () => undefined
+    );
+  }, [
+    settings.pcServerLlmActive,
+    settings.pcServerBaseUrl,
+    settings.pcServerAccessToken,
+    settings.pcServerLlmModelId,
+  ]);
 
   const [isSending, setIsSending] = useState(false);
   const [streamPhase, setStreamPhase] = useState<'preparing' | 'thinking' | 'writing'>('preparing');
@@ -866,21 +894,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const effectiveMaxHistoryTurns = settings.contextMaxHistoryMessages ?? 20;
 
+  const resolveEffectiveSoloSettings = () =>
+    isPcServerLlm(settings) ? buildServerLlmSettings(settings) : settings;
+
   const runSoloUnifiedRag = (
     historySource: ChatMessage[],
     queryText: string,
     silentPreview: boolean
   ): UnifiedRagResult | null => {
     if (!activeChar) return null;
-    syncUnifiedRagIndex(characters, worldviews, ltmMemories);
+    const effectiveSettings = resolveEffectiveSoloSettings();
+    syncUnifiedRagIndex(characters, worldviews, ltmMemories, {
+      settings: effectiveSettings,
+    });
     const activeTurns = historySource.filter(
       (m, idx) => !m.disabled && !(activeSession?.firstMessageDisabled && idx === 0)
     );
-    const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(settings);
+    const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(effectiveSettings);
     const isTightLocalCtx =
-      (settings.activeLlmRuntime === 'litert_native' ||
-        settings.activeLlmRuntime === 'llama_native' ||
-        settings.activeLlmRuntime === 'aicore') &&
+      (effectiveSettings.activeLlmRuntime === 'litert_native' ||
+        effectiveSettings.activeLlmRuntime === 'llama_native' ||
+        effectiveSettings.activeLlmRuntime === 'aicore') &&
       effectiveRuntimeCtx <= 4096;
     const baseLoreSettings = activeChar.loreSettings || linkedWorldview?.loreSettings;
     const effectiveLoreSettings =
@@ -908,7 +942,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       sentHistoryWindow: isTightLocalCtx
         ? Math.min(effectiveMaxHistoryTurns, 8)
         : effectiveMaxHistoryTurns,
-      settings,
+      settings: effectiveSettings,
       loreSettings: effectiveLoreSettings,
       includeLore: charxEnabled,
       includeLtm: Boolean(ltmSettings?.enabled),
@@ -934,6 +968,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       ltmSettings,
       effectiveMaxHistoryTurns,
       settings.activeLlmRuntime,
+      settings.pcServerLlmActive,
+      settings.pcServerBaseUrl,
+      settings.pcServerLlmModelId,
       settings.contextSize,
       settings.liteRtContextSize,
       liteRtRuntimeVersion,
@@ -978,7 +1015,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       '';
 
     const greetingIdxForHistory = historySource[0]?.greetingIndex ?? firstMsgGreetingIdx;
-    const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(settings);
+    const effectiveSettings = resolveEffectiveSoloSettings();
+    const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(effectiveSettings);
     const activeCbsModelName = isPcServerLlm(settings)
       ? activeModelChipLabel
       : settings.activeLlmRuntime === 'aicore'
@@ -1139,7 +1177,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         : '',
       activeToggles ? `[활성화된 RisuP 설정]\n${activeToggles}` : '',
       blocksIncludeGlobalNote ? '' : evalPromptCbs(effectiveGlobalNote),
-      evalPromptCbs(activeChar.postHistoryInstructions || ''),
+      activeChar.postHistoryInstructions?.trim()
+        ? `[대화 후 지시문]\n${evalPromptCbs(activeChar.postHistoryInstructions)}`
+        : '',
       activeSession?.memorySummary?.trim()
         ? `[장기기억 · 이전 대화 요약]\n${evalPromptCbs(activeSession.memorySummary)}`
         : '',
@@ -1327,7 +1367,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       effectiveMaxHistoryTurns > 0 && activeCount > effectiveMaxHistoryTurns
         ? activeCount - effectiveMaxHistoryTurns
         : 0;
-    const fit = fitMessagesToContextBudget(compiledSystemPrompt, preparedMsgs, settings);
+    const fit = fitMessagesToContextBudget(
+      compiledSystemPrompt,
+      preparedMsgs,
+      resolveEffectiveSoloSettings()
+    );
     return { ...fit, windowedOutCount };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -1743,6 +1787,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           content:
             '[이어서 작성] 직전 응답이 끝난 지점부터 문맥과 문체를 자연스럽게 이어서 계속 작성하세요. 이미 작성한 문장을 반복하지 마세요.',
         });
+      }
+
+      if (
+        isPcServerLlm(settings) &&
+        hasPcServerConfigured(settings) &&
+        !getPcServerCtxHint(settings)
+      ) {
+        await syncPcServerCtxHints(settings, {
+          llmModelId: settings.pcServerLlmModelId,
+          signal: controller.signal,
+        }).catch(() => undefined);
       }
 
       const lastQueryForRun =

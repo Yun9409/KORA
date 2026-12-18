@@ -180,6 +180,8 @@ type PcSettings = Pick<EngineSettings, 'pcServerBaseUrl' | 'pcServerAccessToken'
 export const PC_SERVER_STAGE_LABELS = ['LLM 종료 중', '이미지 모델 로드 중', '생성 중', '메모리 정리 중'] as const;
 
 export const PC_SERVER_WARNING_EVENT = 'kora:pc-server-warning';
+export const PC_SERVER_CTX_UPDATED_EVENT = 'kora:pc-server-ctx-updated';
+const PC_SERVER_CTX_HINTS_STORAGE_KEY = 'kora_pc_server_ctx_hints_v1';
 
 export interface PcServerWarningEventDetail {
   id: string;
@@ -321,15 +323,21 @@ export function fetchPcServerStatus(settings: PcSettings, signal?: AbortSignal):
 }
 
 export async function fetchPcServerModels(settings: PcSettings, rescan = false): Promise<RonaServerModelsCatalog> {
-  return pcJson<RonaServerModelsCatalog>(
+  const catalog = await pcJson<RonaServerModelsCatalog>(
     settings,
     rescan ? '/api/models/rescan' : '/api/models',
     rescan ? { method: 'POST', body: '{}', timeoutMs: 60000 } : {}
   );
+  if (rescan || !getPcServerCtxHint(settings)) {
+    void syncPcServerCtxHints(settings, { force: rescan }).catch(() => undefined);
+  }
+  return catalog;
 }
 
-export function fetchPcServerPresets(settings: PcSettings): Promise<PcServerPresetsPayload> {
-  return pcJson<PcServerPresetsPayload>(settings, '/api/presets');
+export async function fetchPcServerPresets(settings: PcSettings): Promise<PcServerPresetsPayload> {
+  const presets = await pcJson<PcServerPresetsPayload>(settings, '/api/presets');
+  rememberCtxHints(presets, resolvePcServerBase(settings));
+  return presets;
 }
 
 export function savePcServerPresets(
@@ -339,14 +347,22 @@ export function savePcServerPresets(
     sd?: Record<string, PcServerSdPreset | null>;
   }
 ): Promise<PcServerPresetsPayload> {
+  const base = resolvePcServerBase(settings);
   const out = pcJson<PcServerPresetsPayload>(settings, '/api/presets', { method: 'PUT', body: JSON.stringify(body) });
-  void out.then((p) => rememberCtxHints(p)).catch(() => undefined);
+  void out.then((p) => rememberCtxHints(p, base)).catch(() => undefined);
   return out;
 }
 
-function rememberEngineCtxHints(p: Pick<PcServerEngineSettingsResponse, 'llm_default' | 'llm_models'>) {
-  ctxHints.set('__default__', p.llm_default.ctx_size);
-  for (const [id, preset] of Object.entries(p.llm_models || {})) ctxHints.set(id, preset.ctx_size);
+function rememberEngineCtxHints(
+  p: Pick<PcServerEngineSettingsResponse, 'llm_default' | 'llm_models'>,
+  baseUrl?: string
+) {
+  const entries: Record<string, number> = {};
+  if (p.llm_default?.ctx_size > 0) entries.__default__ = p.llm_default.ctx_size;
+  for (const [id, preset] of Object.entries(p.llm_models || {})) {
+    if (preset?.ctx_size > 0) entries[id] = preset.ctx_size;
+  }
+  storeCtxHintsBatch(entries, baseUrl);
 }
 
 /** PC 서버의 SD·LLM 엔진 설정 전체를 조회합니다. 구버전 서버에서는 기존 프리셋·설정 경로로 자동 폴백합니다. */
@@ -386,12 +402,12 @@ export async function fetchPcServerEngineSettings(
       recommended: pre.recommended,
       cpu: pre.cpu,
     };
-    rememberEngineCtxHints(fallback);
+    rememberEngineCtxHints(fallback, resolvePcServerBase(settings));
     return fallback;
   }
   if (!res.ok) throw new Error(await readError(res));
   const data = (await res.json()) as PcServerEngineSettingsResponse;
-  rememberEngineCtxHints(data);
+  rememberEngineCtxHints(data, resolvePcServerBase(settings));
   return data;
 }
 
@@ -404,7 +420,7 @@ export async function updatePcServerEngineSettings(
     method: 'PATCH',
     body: JSON.stringify(patch),
   });
-  rememberEngineCtxHints(data);
+  rememberEngineCtxHints(data, resolvePcServerBase(settings));
   return data;
 }
 
@@ -472,7 +488,10 @@ export async function testPcServerConnection(settings: PcSettings): Promise<PcSe
   const t0 = performance.now();
   try {
     const status = await fetchPcServerStatus(settings);
-    const catalog = await fetchPcServerModels(settings).catch(() => null);
+    const [catalog] = await Promise.all([
+      fetchPcServerModels(settings).catch(() => null),
+      syncPcServerCtxHints(settings, { force: true }).catch(() => undefined),
+    ]);
     const names = (catalog?.models || [])
       .filter((m) => m.category === 'checkpoints' || m.category === 'diffusion_models')
       .map((m) => m.displayName);
@@ -495,14 +514,192 @@ export async function testPcServerConnection(settings: PcSettings): Promise<PcSe
 // ───────────── LLM (OpenAI 호환 경로로 위임) ─────────────
 
 const ctxHints = new Map<string, number>();
+const ctxHintsByBase = new Map<string, Map<string, number>>();
+const ctxSyncInFlight = new Map<string, Promise<number | undefined>>();
+const ctxSyncedBaseAt = new Map<string, number>();
+let ctxHintsHydrated = false;
 
-function rememberCtxHints(p: PcServerPresetsPayload) {
-  ctxHints.set('__default__', p.llm_default.ctx_size);
-  for (const [id, preset] of Object.entries(p.llm)) ctxHints.set(id, preset.ctx_size);
+function readPersistedCtxHints(): Record<string, Record<string, number>> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(PC_SERVER_CTX_HINTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, Record<string, number>> = {};
+    for (const [baseKey, mapVal] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!mapVal || typeof mapVal !== 'object' || Array.isArray(mapVal)) continue;
+      const cleanMap: Record<string, number> = {};
+      for (const [modelKey, ctxVal] of Object.entries(mapVal as Record<string, unknown>)) {
+        if (typeof ctxVal === 'number' && Number.isFinite(ctxVal) && ctxVal > 0) {
+          cleanMap[modelKey] = Math.round(ctxVal);
+        }
+      }
+      if (Object.keys(cleanMap).length > 0) out[baseKey] = cleanMap;
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
-export function setPcServerCtxHint(modelId: string, ctx: number) {
-  if (ctx > 0) ctxHints.set(modelId || '__default__', ctx);
+function hydrateCtxHintsFromStorage(): void {
+  if (ctxHintsHydrated) return;
+  ctxHintsHydrated = true;
+  const persisted = readPersistedCtxHints();
+  for (const [baseKey, entries] of Object.entries(persisted)) {
+    if (baseKey === '__global__') {
+      for (const [modelKey, ctxVal] of Object.entries(entries)) {
+        if (!ctxHints.has(modelKey)) ctxHints.set(modelKey, ctxVal);
+      }
+      continue;
+    }
+    let map = ctxHintsByBase.get(baseKey);
+    if (!map) {
+      map = new Map<string, number>();
+      ctxHintsByBase.set(baseKey, map);
+    }
+    for (const [modelKey, ctxVal] of Object.entries(entries)) {
+      if (!map.has(modelKey)) map.set(modelKey, ctxVal);
+    }
+  }
+}
+
+function persistCtxHintsToStorage(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const snapshot: Record<string, Record<string, number>> = {};
+    if (ctxHints.size > 0) {
+      snapshot.__global__ = Object.fromEntries(ctxHints.entries());
+    }
+    for (const [baseKey, map] of ctxHintsByBase.entries()) {
+      if (map.size > 0) {
+        snapshot[baseKey] = Object.fromEntries(map.entries());
+      }
+    }
+    localStorage.setItem(PC_SERVER_CTX_HINTS_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    /* 저장 공간 제한 무시 */
+  }
+}
+
+function emitCtxHintsUpdated(baseUrl?: string): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent(PC_SERVER_CTX_UPDATED_EVENT, { detail: { baseUrl: baseUrl || '' } })
+  );
+}
+
+function storeCtxHintsBatch(entries: Record<string, number>, baseUrl?: string): void {
+  hydrateCtxHintsFromStorage();
+  const cleanBase = (baseUrl || '').trim();
+  let changed = false;
+  if (cleanBase) {
+    let map = ctxHintsByBase.get(cleanBase);
+    if (!map) {
+      map = new Map<string, number>();
+      ctxHintsByBase.set(cleanBase, map);
+    }
+    for (const [key, val] of Object.entries(entries)) {
+      const rounded = Math.round(val);
+      if (rounded > 0 && map.get(key) !== rounded) {
+        map.set(key, rounded);
+        changed = true;
+      }
+    }
+  }
+  for (const [key, val] of Object.entries(entries)) {
+    const rounded = Math.round(val);
+    if (rounded > 0 && ctxHints.get(key) !== rounded) {
+      ctxHints.set(key, rounded);
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistCtxHintsToStorage();
+    emitCtxHintsUpdated(cleanBase);
+  }
+}
+
+function rememberCtxHints(p: PcServerPresetsPayload, baseUrl?: string) {
+  const entries: Record<string, number> = {};
+  if (p.llm_default?.ctx_size > 0) entries.__default__ = p.llm_default.ctx_size;
+  for (const [id, preset] of Object.entries(p.llm || {})) {
+    if (preset?.ctx_size > 0) entries[id] = preset.ctx_size;
+  }
+  storeCtxHintsBatch(entries, baseUrl);
+}
+
+export function setPcServerCtxHint(modelId: string, ctx: number, baseUrl?: string) {
+  if (!Number.isFinite(ctx) || ctx <= 0) return;
+  storeCtxHintsBatch({ [modelId || '__default__']: ctx }, baseUrl);
+}
+
+export function getPcServerCtxHint(
+  settings: Pick<EngineSettings, 'pcServerBaseUrl'> & Partial<Pick<EngineSettings, 'pcServerLlmModelId'>>
+): number | undefined {
+  hydrateCtxHintsFromStorage();
+  const base = resolvePcServerBase(settings);
+  const modelId = settings.pcServerLlmModelId || '';
+  if (base) {
+    const baseMap = ctxHintsByBase.get(base);
+    if (baseMap) {
+      const hit = (modelId ? baseMap.get(modelId) : undefined) ?? baseMap.get('__default__');
+      if (hit && hit > 0) return hit;
+    }
+  }
+  const fallback = (modelId ? ctxHints.get(modelId) : undefined) ?? ctxHints.get('__default__');
+  return fallback && fallback > 0 ? fallback : undefined;
+}
+
+/** PC 서버의 실제 LLM `ctx_size`를 조회해 메모리·localStorage에 동기화합니다. */
+export async function syncPcServerCtxHints(
+  settings: PcSettings & Partial<Pick<EngineSettings, 'pcServerLlmModelId'>>,
+  opts: { force?: boolean; llmModelId?: string; signal?: AbortSignal } = {}
+): Promise<number | undefined> {
+  const base = resolvePcServerBase(settings);
+  if (!base) return undefined;
+  hydrateCtxHintsFromStorage();
+  const now = Date.now();
+  const lastAt = ctxSyncedBaseAt.get(base) || 0;
+  const cached = getPcServerCtxHint(settings);
+  if (!opts.force && cached && now - lastAt < 30000) {
+    return cached;
+  }
+  const existing = ctxSyncInFlight.get(base);
+  if (existing) return existing;
+
+  const task = fetchPcServerEngineSettings(settings, {
+    llmModelId: opts.llmModelId ?? settings.pcServerLlmModelId,
+    signal: opts.signal,
+  })
+    .then(() => {
+      ctxSyncedBaseAt.set(base, Date.now());
+      return getPcServerCtxHint(settings);
+    })
+    .finally(() => {
+      if (ctxSyncInFlight.get(base) === task) {
+        ctxSyncInFlight.delete(base);
+      }
+    });
+  ctxSyncInFlight.set(base, task);
+  return task;
+}
+
+/** 테스트 전용: 메모리 캐시만 비워 앱 재시작 상태를 재현하거나(localStorage 유지), 필요 시 저장소까지 비웁니다. */
+export function resetPcServerCtxHintCacheForTest(clearStorage = false): void {
+  ctxHints.clear();
+  ctxHintsByBase.clear();
+  ctxSyncInFlight.clear();
+  ctxSyncedBaseAt.clear();
+  ctxHintsHydrated = false;
+  if (clearStorage && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(PC_SERVER_CTX_HINTS_STORAGE_KEY);
+    } catch {
+      /* 무시 */
+    }
+  }
 }
 
 const LLAMA_INT32_MAX = 2147483647;
@@ -519,7 +716,7 @@ function sanitizeNonNegativeIntForServer(value: unknown): number | undefined {
 export function buildServerLlmSettings(settings: EngineSettings): EngineSettings {
   const base = resolvePcServerBase(settings);
   const modelId = settings.pcServerLlmModelId || '';
-  const hint = ctxHints.get(modelId) ?? ctxHints.get('__default__');
+  const hint = getPcServerCtxHint(settings);
   // 최신 llama-server는 repeat_last_n / dry_penalty_last_n 등에 음수(-1 등)를 거부(400)하므로
   // 음수 센티넬은 undefined로 비워 JSON 요청 본문에서 제외합니다.
   const safeRepeatRange = sanitizeNonNegativeIntForServer(settings.repeatPenaltyRange);
