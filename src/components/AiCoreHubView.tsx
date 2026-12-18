@@ -1198,7 +1198,7 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <label className="space-y-1 block">
                             <div className="flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                              <span>말하기 속도 (Rate)</span>
+                              <span>말하기 속도</span>
                               <span className="font-mono tabular-nums text-sky-600 dark:text-sky-300">
                                 {ttsRate.toFixed(1)}x
                               </span>
@@ -1219,7 +1219,7 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
 
                           <label className="space-y-1 block">
                             <div className="flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                              <span>음높이 (Pitch)</span>
+                              <span>음높이</span>
                               <span className="font-mono tabular-nums text-sky-600 dark:text-sky-300">
                                 {ttsPitch.toFixed(1)}x
                               </span>
@@ -1388,7 +1388,7 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
               <span>온디바이스 모델 카탈로그 (4종) · Hugging Face 통합 검색</span>
             </h3>
             <p className="text-[11.5px] text-slate-500 dark:text-[#9AA0A6]">
-              Edge Gallery 추천 4종 다운로드, 비공개 보관함(rona_vault/llm_models/) 스캔·로컬 가져오기, huggingface.co 실시간 검색을 한곳에서 관리합니다.
+              추천 모델 다운로드, 로컬 보관함 스캔·가져오기, Hugging Face 검색을 한곳에서 관리합니다.
             </p>
           </div>
           <ModelHubPanel
@@ -1408,7 +1408,7 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
             <div>
               <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-[#E3E3E3] flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-sky-500" />
-                <span>온디바이스 빠른 테스트 (Playground)</span>
+                <span>온디바이스 빠른 테스트</span>
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6] mt-0.5">
                 설치된 AI Core 기능을 채팅창 밖에서 바로 점검해 보세요.
@@ -1421,7 +1421,7 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
               [
                 { id: 'prompt', label: 'Prompt', icon: Bot },
                 { id: 'text', label: '교정 · 변환 · 요약', icon: Wand2 },
-                { id: 'audio', label: '음성 (STT · TTS)', icon: Volume2 },
+                { id: 'audio', label: '음성', icon: Volume2 },
                 { id: 'embedding', label: '임베딩 유사도', icon: Languages },
               ] as const
             ).map((tab) => {

@@ -1841,7 +1841,7 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
               </button>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              선택한 파일은 모두 앱 전용 비공개 보관함(rona_vault/)으로 안전하게 복사 격리된 뒤 등록됩니다.
+              선택한 파일은 앱 전용 보관함에 복사되어 등록됩니다.
             </p>
             <div className="grid grid-cols-1 gap-2">
               {(
@@ -1863,8 +1863,8 @@ export const ModelHubManageTab: React.FC<ModelHubManageTabProps> = ({
                   },
                   {
                     id: 'lora',
-                    title: 'LoRA (다중 선택 가능)',
-                    desc: '.safetensors · 트리거·베이스 모델 자동 추출 → rona_vault/sd_models/loras/',
+                    title: 'LoRA',
+                    desc: '.safetensors 다중 선택 · 트리거·베이스 모델 추출',
                   },
                   {
                     id: 'vae',

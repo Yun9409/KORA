@@ -91,13 +91,18 @@ import {
   normalizeModelMatchKey,
   resolveSdStudioSettings,
   saveLoraMetadata,
+  SD_ASPECT_RATIO_PRESETS,
+  SD_DIM_STEP,
   SD_HIRES_UPSCALERS,
   SD_PULID_MODES,
-  SD_RESOLUTION_PRESETS,
   SD_SAMPLER_PILLS,
   SD_SCHEDULER_PILLS,
   SD_STEP_CACHE_MODES,
+  applySdAspectRatioPreset,
+  computeLinkedSdDimensions,
+  detectSdAspectRatioPreset,
   stripModelFileExtension,
+  type SdAspectRatioPresetId,
   loadVaultAssetDisplayNames,
   resolveLoraDisplayName,
   resolveLoraVariantTag,
@@ -470,9 +475,9 @@ const SdLogPanel: React.FC<{ progress: ImageGenerationProgress | null; generatin
         open={open}
         onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}
       >
-        <summary className="cursor-pointer select-none font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
-          <span>엔진 · SD 로그 진단{generating ? ' (생성 중)' : ''}</span>
-          <span className="truncate text-[10px] opacity-80">{statusLine}</span>
+        <summary className="cursor-pointer select-none font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2 min-w-0">
+          <span className="shrink-0">엔진 · SD 로그 진단{generating ? ' · 생성 중' : ''}</span>
+          <span className="min-w-0 truncate text-[10px] opacity-80">{statusLine}</span>
         </summary>
         <div className="mt-2 space-y-2">
           <div className="flex flex-wrap gap-1.5">
@@ -951,10 +956,78 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     commitSettings({ imgPositivePrompt: next });
   };
 
+  const [aspectRatio, setAspectRatio] = useState<SdAspectRatioPresetId>(() =>
+    detectSdAspectRatioPreset(safeWidth, safeHeight)
+  );
+  const lastModelIdForRatioRef = useRef<string | undefined>(selectedModel?.id);
+  useEffect(() => {
+    if (lastModelIdForRatioRef.current !== selectedModel?.id) {
+      lastModelIdForRatioRef.current = selectedModel?.id;
+      setAspectRatio(detectSdAspectRatioPreset(safeWidth, safeHeight));
+    }
+  }, [selectedModel?.id, safeWidth, safeHeight]);
+
+  const handleSelectAspectRatio = useCallback(
+    (nextRatio: SdAspectRatioPresetId) => {
+      setAspectRatio(nextRatio);
+      if (nextRatio === 'free') return;
+      const curW = widthCommitRef.current ? widthCommitRef.current() : safeWidth;
+      const curH = heightCommitRef.current ? heightCommitRef.current() : safeHeight;
+      const { width: nextW, height: nextH } = applySdAspectRatioPreset(
+        nextRatio,
+        curW,
+        curH,
+        512,
+        2048,
+        SD_DIM_STEP
+      );
+      commitSettings({ imgWidth: nextW, imgHeight: nextH });
+    },
+    [commitSettings, safeHeight, safeWidth]
+  );
+
+  const commitLinkedWidth = useCallback(
+    (nextW: number) => {
+      const { width: w, height: h } = computeLinkedSdDimensions(
+        'width',
+        nextW,
+        aspectRatio,
+        safeWidth,
+        safeHeight,
+        512,
+        2048,
+        SD_DIM_STEP
+      );
+      commitSettings({ imgWidth: w, imgHeight: h });
+    },
+    [aspectRatio, commitSettings, safeHeight, safeWidth]
+  );
+
+  const commitLinkedHeight = useCallback(
+    (nextH: number) => {
+      const { width: w, height: h } = computeLinkedSdDimensions(
+        'height',
+        nextH,
+        aspectRatio,
+        safeWidth,
+        safeHeight,
+        512,
+        2048,
+        SD_DIM_STEP
+      );
+      commitSettings({ imgWidth: w, imgHeight: h });
+    },
+    [aspectRatio, commitSettings, safeHeight, safeWidth]
+  );
+
   const adjustDimension = (field: 'imgWidth' | 'imgHeight', delta: number) => {
     const cur = field === 'imgWidth' ? safeWidth : safeHeight;
-    const next = Math.min(2048, Math.max(512, Math.round((cur + delta) / 8) * 8));
-    commitSettings({ [field]: next });
+    const target = Math.min(2048, Math.max(512, Math.round((cur + delta) / SD_DIM_STEP) * SD_DIM_STEP));
+    if (field === 'imgWidth') {
+      commitLinkedWidth(target);
+    } else {
+      commitLinkedHeight(target);
+    }
   };
 
   const handleFileToDataUrl = async (
@@ -1152,11 +1225,41 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     const committedW = widthCommitRef.current?.();
     const committedH = heightCommitRef.current?.();
     const dimPatch: Partial<EngineSettings> = {};
-    if (typeof committedW === 'number' && Number.isFinite(committedW)) {
-      dimPatch.imgWidth = committedW;
-    }
-    if (typeof committedH === 'number' && Number.isFinite(committedH)) {
-      dimPatch.imgHeight = committedH;
+    if (aspectRatio !== 'free') {
+      if (typeof committedW === 'number' && Number.isFinite(committedW) && committedW !== safeWidth) {
+        const linked = computeLinkedSdDimensions(
+          'width',
+          committedW,
+          aspectRatio,
+          safeWidth,
+          safeHeight,
+          512,
+          2048,
+          SD_DIM_STEP
+        );
+        dimPatch.imgWidth = linked.width;
+        dimPatch.imgHeight = linked.height;
+      } else if (typeof committedH === 'number' && Number.isFinite(committedH) && committedH !== safeHeight) {
+        const linked = computeLinkedSdDimensions(
+          'height',
+          committedH,
+          aspectRatio,
+          safeWidth,
+          safeHeight,
+          512,
+          2048,
+          SD_DIM_STEP
+        );
+        dimPatch.imgWidth = linked.width;
+        dimPatch.imgHeight = linked.height;
+      }
+    } else {
+      if (typeof committedW === 'number' && Number.isFinite(committedW)) {
+        dimPatch.imgWidth = committedW;
+      }
+      if (typeof committedH === 'number' && Number.isFinite(committedH)) {
+        dimPatch.imgHeight = committedH;
+      }
     }
     flushLoraWeightDraft();
     commitSettings(dimPatch);
@@ -1818,7 +1921,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      Positive 프롬프트
+                      긍정 프롬프트
                     </label>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <ImagePromptRefineControl
@@ -1869,7 +1972,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 {/* Negative Prompt */}
                 <div className="space-y-1.5">
                   <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    Negative 프롬프트
+                    부정 프롬프트
                   </label>
                   <textarea
                     rows={2}
@@ -1899,9 +2002,9 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
                 {/* Source Image (img2img) */}
                 <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-3 space-y-2 border border-slate-200/60 dark:border-white/[0.06]">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      소스 이미지 (img2img)
+                      참조 이미지
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <label className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer">
@@ -2741,7 +2844,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
               <section className="kora-surface rounded-2xl p-3.5 sm:p-4 space-y-1.5">
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  프롬프트 접두사 (Prompt Prefix)
+                  프롬프트 접두사
                 </label>
                 <textarea
                   rows={2}
@@ -2761,19 +2864,17 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               <section className="kora-surface rounded-2xl p-3.5 sm:p-4 space-y-3.5">
                 <div className="space-y-2.5">
                   <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    해상도 (512px ~ 2048px)
+                    해상도 비율
                   </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {SD_RESOLUTION_PRESETS.map((p) => {
-                      const active = safeWidth === p.w && safeHeight === p.h;
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {SD_ASPECT_RATIO_PRESETS.map((p) => {
+                      const active = aspectRatio === p.id;
                       return (
                         <button
-                          key={p.label}
+                          key={p.id}
                           type="button"
-                          onClick={() =>
-                            commitSettings({ imgWidth: p.w, imgHeight: p.h })
-                          }
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold transition-colors ${
+                          onClick={() => handleSelectAspectRatio(p.id)}
+                          className={`h-8 w-full rounded-xl text-[11px] font-mono font-semibold flex items-center justify-center transition-colors ${
                             active
                               ? 'kora-btn-primary'
                               : 'kora-btn-glass text-slate-600 dark:text-slate-300'
@@ -2788,7 +2889,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   {/* Width Slider + -/+ buttons + direct number input */}
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-500 dark:text-slate-400">너비 (Width)</span>
+                      <span className="text-slate-500 dark:text-slate-400">가로</span>
                       <span className="font-mono font-bold text-slate-900 dark:text-white">
                         {safeWidth} px
                       </span>
@@ -2798,7 +2899,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         type="button"
                         onClick={() => adjustDimension('imgWidth', -64)}
                         className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
-                        aria-label="너비 감소"
+                        aria-label="가로 감소"
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
@@ -2806,19 +2907,17 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         type="range"
                         min={512}
                         max={2048}
-                        step={8}
+                        step={SD_DIM_STEP}
                         value={Math.min(2048, Math.max(512, safeWidth))}
                         style={buildLanaSliderProgressStyle(safeWidth, 512, 2048)}
-                        onChange={(e) =>
-                          commitSettings({ imgWidth: Number(e.target.value) })
-                        }
-                        className="lana-range-slider flex-1"
+                        onChange={(e) => commitLinkedWidth(Number(e.target.value))}
+                        className="lana-range-slider flex-1 min-w-0"
                       />
                       <button
                         type="button"
                         onClick={() => adjustDimension('imgWidth', 64)}
                         className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
-                        aria-label="너비 증가"
+                        aria-label="가로 증가"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -2826,12 +2925,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         value={safeWidth}
                         min={512}
                         max={2048}
-                        roundMultiple={8}
+                        roundMultiple={SD_DIM_STEP}
                         fallbackOnEmpty={512}
                         commitOnBlurOnly
                         commitRef={widthCommitRef}
-                        onChange={(v) => commitSettings({ imgWidth: v })}
-                        ariaLabel="너비 직접 입력"
+                        onChange={commitLinkedWidth}
+                        ariaLabel="가로 직접 입력"
                         className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
                       />
                     </div>
@@ -2840,7 +2939,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   {/* Height Slider + -/+ buttons + direct number input */}
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-500 dark:text-slate-400">높이 (Height)</span>
+                      <span className="text-slate-500 dark:text-slate-400">세로</span>
                       <span className="font-mono font-bold text-slate-900 dark:text-white">
                         {safeHeight} px
                       </span>
@@ -2850,7 +2949,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         type="button"
                         onClick={() => adjustDimension('imgHeight', -64)}
                         className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
-                        aria-label="높이 감소"
+                        aria-label="세로 감소"
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
@@ -2858,19 +2957,17 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         type="range"
                         min={512}
                         max={2048}
-                        step={8}
+                        step={SD_DIM_STEP}
                         value={Math.min(2048, Math.max(512, safeHeight))}
                         style={buildLanaSliderProgressStyle(safeHeight, 512, 2048)}
-                        onChange={(e) =>
-                          commitSettings({ imgHeight: Number(e.target.value) })
-                        }
-                        className="lana-range-slider flex-1"
+                        onChange={(e) => commitLinkedHeight(Number(e.target.value))}
+                        className="lana-range-slider flex-1 min-w-0"
                       />
                       <button
                         type="button"
                         onClick={() => adjustDimension('imgHeight', 64)}
                         className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
-                        aria-label="높이 증가"
+                        aria-label="세로 증가"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -2878,12 +2975,12 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         value={safeHeight}
                         min={512}
                         max={2048}
-                        roundMultiple={8}
+                        roundMultiple={SD_DIM_STEP}
                         fallbackOnEmpty={512}
                         commitOnBlurOnly
                         commitRef={heightCommitRef}
-                        onChange={(v) => commitSettings({ imgHeight: v })}
-                        ariaLabel="높이 직접 입력"
+                        onChange={commitLinkedHeight}
+                        ariaLabel="세로 직접 입력"
                         className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
                       />
                     </div>
@@ -2894,7 +2991,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      Steps
+                      스텝
                     </label>
                     <NumericInput
                       value={safeSteps}
@@ -2902,7 +2999,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       max={150}
                       fallbackOnEmpty={20}
                       onChange={(imgSteps) => commitSettings({ imgSteps })}
-                      ariaLabel="Steps"
+                      ariaLabel="스텝"
                       className={inputCls}
                     />
                   </div>
@@ -2923,22 +3020,23 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      Seed (-1 = 랜덤)
+                      시드
                     </label>
                     <div className="flex items-center gap-1">
                       <NumericInput
                         value={safeSeed}
                         allowMinusOne
                         fallbackOnEmpty={-1}
+                        placeholder="-1 랜덤"
                         onChange={(imgSeed) => commitSettings({ imgSeed })}
-                        ariaLabel="Seed"
-                        className={`${inputCls} flex-1`}
+                        ariaLabel="시드"
+                        className={`${inputCls} flex-1 min-w-0`}
                       />
                       <button
                         type="button"
                         onClick={() => commitSettings({ imgSeed: -1 })}
-                        className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center text-[var(--kora-accent)]"
-                        title="랜덤 시드 (-1)"
+                        className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center shrink-0 text-[var(--kora-accent)]"
+                        title="랜덤 시드"
                       >
                         <Dices className="w-4 h-4" />
                       </button>
@@ -3070,7 +3168,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               <div className="px-4 pb-4 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                    샘플러 (Sampler)
+                    샘플러
                   </label>
                   <div className="flex flex-wrap gap-1.5">
                     {SD_SAMPLER_PILLS.map((sp) => {
@@ -3095,7 +3193,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                    스케줄러 (Scheduler)
+                    스케줄러
                   </label>
                   <div className="flex flex-wrap gap-1.5">
                     {SD_SCHEDULER_PILLS.map((sc) => {
@@ -3221,7 +3319,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      너비 (Width)
+                      가로
                     </label>
                     <OptionalNumericInput
                       value={studio.hiresFix.width}
@@ -3232,13 +3330,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         })
                       }
                       placeholder="기본값"
-                      ariaLabel="Hires Width"
+                      ariaLabel="Hires 가로"
                       className={inputCls}
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      높이 (Height)
+                      세로
                     </label>
                     <OptionalNumericInput
                       value={studio.hiresFix.height}
@@ -3249,13 +3347,13 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                         })
                       }
                       placeholder="기본값"
-                      ariaLabel="Hires Height"
+                      ariaLabel="Hires 세로"
                       className={inputCls}
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      단계 (Steps)
+                      스텝
                     </label>
                     <OptionalNumericInput
                       value={studio.hiresFix.steps}
@@ -3354,7 +3452,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     type="text"
                     value={advancedSearch}
                     onChange={(e) => setAdvancedSearch(e.target.value)}
-                    placeholder="설정 검색 (Search generation settings)"
+                    placeholder="설정 검색"
                     className="kora-input w-full h-9 pl-8 pr-3 rounded-xl text-xs text-slate-900 dark:text-white"
                   />
                 </div>

@@ -458,7 +458,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    캐릭터 이름 (Name)
+                    캐릭터 이름
                   </label>
                   <input
                     type="text"
@@ -487,7 +487,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  캐릭터 설명 (Description)
+                  캐릭터 설명
                 </label>
                 <textarea
                   rows={6}
@@ -501,7 +501,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  성격 (Personality)
+                  성격
                 </label>
                 <textarea
                   rows={2}
@@ -515,7 +515,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  시나리오 (Scenario)
+                  시나리오
                 </label>
                 <textarea
                   rows={3}
@@ -646,7 +646,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
             <div className="space-y-3 pt-2">
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  캐릭터 시스템 프롬프트 (System Prompt)
+                  캐릭터 시스템 프롬프트
                 </label>
                 <textarea
                   rows={4}
@@ -660,7 +660,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  대화 후 지시문 (Post-History Instructions)
+                  대화 후 지시문
                 </label>
                 <textarea
                   rows={3}
@@ -693,7 +693,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
               <div className="kora-glass-tile p-3 rounded-xl space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    심층 프롬프트 (Character Depth Prompt)
+                    심층 프롬프트
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span className="text-[11px] text-slate-500">깊이:</span>
@@ -736,7 +736,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  예시 대화 (Example Dialogue / mes_example)
+                  예시 대화
                 </label>
                 <textarea
                   rows={4}
@@ -751,7 +751,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  추가 설명 텍스트 (Additional Description)
+                  추가 설명
                 </label>
                 <textarea
                   rows={2}

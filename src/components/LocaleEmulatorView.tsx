@@ -332,7 +332,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                 </div>
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                    로케일 코드 (BCP 47)
+                    로케일 코드
                   </label>
                   <input
                     type="text"
@@ -344,7 +344,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                 </div>
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                    시간대 (IANA TimeZone)
+                    시간대
                   </label>
                   <input
                     type="text"
@@ -372,18 +372,19 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                 </div>
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                    UTC 오프셋 (분, 한국/일본 = -540)
+                    UTC 오프셋
                   </label>
                   <input
                     type="number"
                     value={newTzOffset}
                     onChange={(e) => setNewTzOffset(Number(e.target.value))}
+                    placeholder="분 단위 (한국/일본 -540)"
                     className="kora-input w-full min-h-[42px] rounded-xl px-3 text-sm text-slate-900 dark:text-white tabular-nums"
                   />
                 </div>
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                    CJK 폰트 폴백
+                    CJK 글꼴
                   </label>
                   <select
                     value={newFont}
@@ -392,10 +393,10 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                     }
                     className="kora-input w-full min-h-[42px] rounded-xl px-3 text-sm text-slate-900 dark:text-white"
                   >
-                    <option value="jp">일본어 (Noto Sans CJK JP)</option>
-                    <option value="sc">중국어 간체 (Noto Sans CJK SC)</option>
-                    <option value="tc">중국어 번체 (Noto Sans CJK TC)</option>
-                    <option value="kr">한국어 (Noto Sans CJK KR)</option>
+                    <option value="jp">일본어</option>
+                    <option value="sc">중국어 간체</option>
+                    <option value="tc">중국어 번체</option>
+                    <option value="kr">한국어</option>
                     <option value="en">영문 기본</option>
                   </select>
                 </div>
@@ -490,7 +491,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                         }
                         className="w-4 h-4 accent-orange-500"
                       />
-                      <span>언어 환경 위장 (navigator / Intl)</span>
+                      <span>언어 환경 위장</span>
                     </label>
                     <label className="flex items-center gap-2 cursor-pointer min-h-[36px] text-slate-700 dark:text-slate-300">
                       <input
@@ -501,7 +502,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                         }
                         className="w-4 h-4 accent-orange-500"
                       />
-                      <span>시간대(TZ) 위장</span>
+                      <span>시간대 위장</span>
                     </label>
                     <label className="flex items-center gap-2 cursor-pointer min-h-[36px] text-slate-700 dark:text-slate-300">
                       <input
@@ -512,7 +513,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                         }
                         className="w-4 h-4 accent-orange-500"
                       />
-                      <span>비-UTF8 게임 텍스트 자동 변환</span>
+                      <span>게임 텍스트 인코딩 변환</span>
                     </label>
                   </div>
                 </div>
@@ -632,7 +633,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
             <div className="kora-glass-tile rounded-2xl p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white break-all">
                     대상 폴더: {repairPreview.folderPath}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">

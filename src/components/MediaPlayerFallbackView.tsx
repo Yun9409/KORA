@@ -85,7 +85,7 @@ export const MediaPlayerFallbackView: React.FC<MediaPlayerFallbackViewProps> = (
 
   const handleImportZip = async () => {
     if (!isNative) {
-      setNotice('비공개 ZIP 미디어 보관함 가져오기는 Android 앱에서 동작합니다.');
+      setNotice('ZIP 미디어 가져오기는 Android 앱에서 동작합니다.');
       return;
     }
     setLoading(true);
@@ -145,68 +145,79 @@ export const MediaPlayerFallbackView: React.FC<MediaPlayerFallbackViewProps> = (
 
   return (
     <div className="mx-auto flex h-full w-full max-w-5xl flex-col gap-4 overflow-y-auto px-4 py-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200/80 bg-white/90 p-4 dark:border-zinc-800 dark:bg-zinc-900/90">
-        <div className="min-w-0">
+      <div className="flex flex-col gap-3 rounded-2xl border border-zinc-200/80 bg-white/90 p-4 dark:border-zinc-800 dark:bg-zinc-900/90">
+        <div className="min-w-0 space-y-1.5">
           <div className="flex items-center gap-2">
-            <Film className="h-5 w-5 text-rose-500" />
-            <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
-              미디어 보관함 (내장 기본 화면)
+            <Film className="h-5 w-5 shrink-0 text-rose-500" />
+            <h2 className="truncate text-base font-bold text-zinc-900 dark:text-zinc-100">
+              미디어 보관함
             </h2>
           </div>
-          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-            비공개 경로: <code className="rounded bg-zinc-100 px-1.5 py-0.5 dark:bg-zinc-800">{vaultPath}</code>{' '}
-            (.nomedia 적용 · MediaStore 비노출)
-          </p>
+          <div className="flex min-w-0 items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+            <span className="shrink-0">보관 경로</span>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(vaultPath);
+                setNotice('보관 경로를 복사했습니다.');
+              }}
+              title={`${vaultPath} (탭하여 복사)`}
+              className="min-w-0 flex-1 truncate rounded-lg bg-zinc-100 px-2 py-1 text-left font-mono text-[11px] text-zinc-700 hover:bg-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-300"
+            >
+              {vaultPath}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
           {onOpenVaultModal && (
             <button
               type="button"
               onClick={onOpenVaultModal}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-300"
+              className="col-span-2 inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 text-xs font-semibold text-rose-600 sm:col-span-1 dark:text-rose-300"
             >
-              <PackagePlus className="h-3.5 w-3.5" />
-              rona-mod-media 모듈 관리
+              <PackagePlus className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">미디어 모듈 관리</span>
             </button>
           )}
           <select
             value={charset}
             onChange={(e) => setCharset(e.target.value)}
             aria-label="ZIP 파일명 인코딩"
-            className="rounded-xl border border-zinc-200 bg-zinc-50 px-2.5 py-2 text-xs text-zinc-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+            className="h-10 w-full min-w-0 rounded-xl border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-semibold text-zinc-800 sm:w-auto dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
           >
-            <option value="auto">인코딩 자동 (CP949/Shift-JIS)</option>
-            <option value="EUC-KR">CP949 (한국어)</option>
-            <option value="MS932">Shift-JIS (일본어)</option>
+            <option value="auto">인코딩 자동</option>
+            <option value="EUC-KR">CP949 · 한국어</option>
+            <option value="MS932">Shift-JIS · 일본어</option>
             <option value="UTF-8">UTF-8</option>
           </select>
           <button
             type="button"
             disabled={loading}
             onClick={() => void handleImportZip()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+            className="inline-flex h-10 w-full min-w-0 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 sm:w-auto"
           >
-            <FileArchive className="h-3.5 w-3.5" />
-            ZIP 가져오기
+            <FileArchive className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">ZIP 가져오기</span>
           </button>
           <button
             type="button"
             disabled={loading}
             onClick={() => void handlePickFiles()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 py-2 text-xs font-semibold text-zinc-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+            className="inline-flex h-10 w-full min-w-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 text-xs font-semibold text-zinc-800 sm:w-auto dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
           >
-            <FolderOpen className="h-3.5 w-3.5" />
-            파일 추가
+            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">파일 추가</span>
           </button>
           <button
             type="button"
             disabled={loading}
             onClick={() => void refreshVault()}
             aria-label="새로고침"
-            className="rounded-xl border border-zinc-200 p-2 text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+            className="inline-flex h-10 w-full min-w-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-200 px-3 text-xs font-semibold text-zinc-600 sm:w-auto dark:border-zinc-700 dark:text-zinc-300"
           >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
+            <span className="truncate">새로고침</span>
           </button>
         </div>
       </div>
@@ -221,12 +232,11 @@ export const MediaPlayerFallbackView: React.FC<MediaPlayerFallbackViewProps> = (
         <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300 py-16 text-center dark:border-zinc-800">
           <Film className="h-10 w-10 text-zinc-400" />
           <p className="mt-3 text-sm font-semibold text-zinc-700 dark:text-zinc-300">
-            비공개 미디어 보관함이 비어 있습니다
+            보관된 미디어가 없습니다
           </p>
-          <p className="mt-1 max-w-md text-xs text-zinc-500 dark:text-zinc-400">
-            영상·보이스팩 .zip 압축 파일을 가져오면 CP949/Shift-JIS 파일명을 자동 복구하여 일반 갤러리에 노출되지 않는
-            비공개 보관함에 저장합니다. 재생목록·자막 엔진 상세 설정은 <code>rona-mod-media</code> 모듈을 활성화해
-            사용하세요.
+          <p className="mt-1 max-w-md px-4 text-xs text-zinc-500 dark:text-zinc-400">
+            ZIP 가져오기나 파일 추가로 영상과 보이스팩을 저장할 수 있습니다. 재생목록과 실시간 자막 설정은{' '}
+            <code>rona-mod-media</code> 모듈에서 지원합니다.
           </p>
         </div>
       ) : (
@@ -325,7 +335,7 @@ export const MediaPlayerFallbackView: React.FC<MediaPlayerFallbackViewProps> = (
           {pendingZipCleanup?.recommendMessage}
         </p>
         {pendingZipCleanup?.sourceZipName && (
-          <p className="mt-2 rounded-lg bg-zinc-800 px-3 py-2 font-mono text-xs text-zinc-200">
+          <p className="mt-2 break-all rounded-lg bg-zinc-800 px-3 py-2 font-mono text-xs text-zinc-200">
             {pendingZipCleanup.sourceZipName} (
             {formatBytes(pendingZipCleanup.sourceZipSizeBytes || 0)})
           </p>

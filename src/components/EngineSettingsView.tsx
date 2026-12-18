@@ -4672,7 +4672,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               <div className="space-y-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <div className="space-y-1">
-                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">너비 (W)</label>
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">가로</label>
                     <NumericInput
                       value={settings.imgWidth}
                       min={256}
@@ -4683,7 +4683,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">높이 (H)</label>
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">세로</label>
                     <NumericInput
                       value={settings.imgHeight}
                       min={256}
@@ -4694,7 +4694,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">스텝 (Steps)</label>
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">스텝</label>
                     <NumericInput
                       value={settings.imgSteps}
                       min={1}
@@ -4720,7 +4720,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div className="space-y-1">
                     <label className="block text-[11px] text-slate-600 dark:text-slate-300">
-                      샘플러 (Sampler)
+                      샘플러
                     </label>
                     {(() => {
                       const samplerOpts =
@@ -4761,7 +4761,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   </div>
                   <div className="space-y-1">
                     <label className="block text-[11px] text-slate-600 dark:text-slate-300">
-                      스케줄러 (Scheduler)
+                      스케줄러
                     </label>
                     {(() => {
                       const schedulerOpts =

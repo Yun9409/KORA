@@ -440,7 +440,7 @@ export const PresetManagerView: React.FC<PresetManagerViewProps> = ({
             <div className="kora-glass-tile rounded-xl p-3 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  컨텍스트 한도 (Context Size)
+                  컨텍스트 한도
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   1024 ~ 131072 토큰
@@ -458,7 +458,7 @@ export const PresetManagerView: React.FC<PresetManagerViewProps> = ({
             <div className="kora-glass-tile rounded-xl p-3 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  기본 최대 출력 토큰 (Max Tokens)
+                  기본 최대 출력 토큰
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   64 ~ 32768 토큰
@@ -734,7 +734,7 @@ export const PresetManagerView: React.FC<PresetManagerViewProps> = ({
                 <div className="space-y-4">
                   <div className="space-y-1">
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      시스템 템플릿 (System Prompt)
+                      시스템 템플릿
                     </label>
                     <textarea
                       rows={5}
@@ -772,7 +772,7 @@ export const PresetManagerView: React.FC<PresetManagerViewProps> = ({
 
                   <div className="space-y-1">
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      글로벌 노트 · 포스트 히스토리 (Post-History)
+                      글로벌 노트 · 대화 후 지시
                     </label>
                     <textarea
                       rows={3}

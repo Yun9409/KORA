@@ -49,7 +49,7 @@ export const PromptPrefixPresetBar: React.FC<PromptPrefixPresetBarProps> = ({
             compact ? 'text-[11px]' : 'text-xs'
           }`}
         >
-          프롬프트 접두사 (Prompt Prefix)
+          프롬프트 접두사
         </label>
         <div className="flex items-center gap-1.5">
           <button

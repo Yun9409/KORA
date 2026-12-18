@@ -2234,7 +2234,7 @@ export function createRonaHostBridge(
 
         case 'media.importZip': {
           if (!isNativeAndroidApp()) {
-            throw new Error('비공개 ZIP 미디어 보관함 가져오기는 Android 앱 환경에서 지원됩니다.');
+            throw new Error('ZIP 미디어 가져오기는 Android 앱 환경에서 지원됩니다.');
           }
           const charset = typeof params.charset === 'string' ? params.charset : 'auto';
           const res = await KoraOnDevice.importMediaVaultZip({ charset });

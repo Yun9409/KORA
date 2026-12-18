@@ -792,7 +792,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
               })()}
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-              기본값이 아닌 활성 항목만 Lana 이미지 생성 파이프라인에 전달됩니다.
+              기본값이 아닌 항목만 이미지 생성에 적용됩니다.
             </p>
           </div>
           <button
@@ -881,7 +881,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
             {draft.kind !== 'api' && (
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  모델 구분 태그 (base / sft)
+                  모델 구분 태그
                 </label>
                 <div className="grid grid-cols-3 gap-1">
                   {(

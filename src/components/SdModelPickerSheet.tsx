@@ -1033,9 +1033,7 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                 <>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      {addKind === 'dit'
-                        ? 'Diffusion 모델 파일 (선택 시 KORA 비공개 보관함으로 복사)'
-                        : 'Checkpoint 파일 (선택 시 KORA 비공개 보관함으로 복사)'}
+                      {addKind === 'dit' ? 'Diffusion 모델 파일' : 'Checkpoint 파일'}
                     </label>
                     <div className="flex items-center gap-1.5">
                       <ViewportComboInput
@@ -1165,10 +1163,10 @@ export const SdModelPickerSheet: React.FC<SdModelPickerSheetProps> = ({
                   <div className="space-y-1.5">
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        런타임 로드 정밀도 (Weight type)
+                        로드 정밀도
                       </label>
                       <ViewportSelect
-                        ariaLabel="런타임 로드 정밀도 (Weight type)"
+                        ariaLabel="로드 정밀도"
                         value={addWeightType}
                         options={SD_WEIGHT_TYPE_PILLS.map((wt) => ({
                           value: wt,

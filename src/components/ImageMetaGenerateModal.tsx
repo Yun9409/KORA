@@ -405,7 +405,7 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
             <div>
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                너비 (Width)
+                가로
               </label>
               <input
                 type="number"
@@ -419,7 +419,7 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
             </div>
             <div>
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                높이 (Height)
+                세로
               </label>
               <input
                 type="number"
@@ -501,7 +501,7 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
           {/* Seed */}
           <div>
             <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-              Seed (비워두면 랜덤 생성)
+              시드
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -509,8 +509,8 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
                 inputMode="numeric"
                 value={seedText}
                 onChange={(e) => setSeedText(e.target.value.replace(/[^0-9]/g, ''))}
-                placeholder="랜덤 (-1)"
-                className="kora-input flex-1 h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
+                placeholder="-1 랜덤"
+                className="kora-input flex-1 min-w-0 h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
               />
               <button
                 type="button"
