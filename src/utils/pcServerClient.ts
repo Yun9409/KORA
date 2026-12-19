@@ -98,9 +98,11 @@ export interface PcServerEngineSettingsResponse {
   llm_default: PcServerLlmPreset;
   sd_models: Record<string, PcServerSdPreset>;
   llm_models: Record<string, PcServerLlmPreset>;
+  ontologyAdviceEnabled?: boolean;
   server: {
     llm_idle_timeout_sec: number;
     sd_unload_grace_sec: number;
+    ontologyAdviceEnabled?: boolean;
   };
   recommended?: { llm: PcServerLlmPreset; sd: PcServerSdPreset };
   cpu?: { recommendedThreads: number; recommendedThreadsBatch: number; model: string };
@@ -128,9 +130,11 @@ export interface PcServerEngineSettingsPatch {
   resetLlmModel?: boolean;
   sd?: Partial<PcServerSdEngineSettings>;
   llm?: Partial<PcServerLlmEngineSettings>;
+  ontologyAdviceEnabled?: boolean;
   server?: Partial<{
     llm_idle_timeout_sec: number;
     sd_unload_grace_sec: number;
+    ontologyAdviceEnabled: boolean;
   }>;
 }
 
@@ -165,6 +169,90 @@ export interface PcServerStatus {
     sd: { running: boolean; modelName: string };
   };
   models: { counts: Record<string, number> };
+  settings?: {
+    llmIdleTimeoutSec?: number;
+    sdUnloadGraceSec?: number;
+    authEnabled?: boolean;
+    ontologyAdviceEnabled?: boolean;
+  };
+}
+
+export type PcServerUpdateStage =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'applying'
+  | 'error';
+
+export interface PcServerUpdateState {
+  status: PcServerUpdateStage;
+  platformSupported: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  tagName: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  releaseNotes: string;
+  assetName: string | null;
+  assetSize: number;
+  downloadUrl: string | null;
+  expectedSha256: string | null;
+  actualSha256: string | null;
+  downloadedReady: boolean;
+  progressPercent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+  error: string | null;
+  checkedAt: string | null;
+  preservedPaths?: string[];
+}
+
+export interface PcServerActiveWork {
+  busy: boolean;
+  llmBusy: boolean;
+  sdBusy: boolean;
+  state: string;
+  stateLabel: string;
+  activeLlmRequests: number;
+  sdQueued: number;
+  sdRunning: number;
+  reason: string;
+}
+
+export interface PcServerUpdateResponse {
+  ok: boolean;
+  busy?: boolean;
+  update: PcServerUpdateState;
+  activeWork?: PcServerActiveWork;
+  preservedPaths?: string[];
+  error?: { message?: string; code?: string; type?: string };
+}
+
+export class PcServerUpdateError extends Error {
+  status: number;
+  code: 'AUTH' | 'BUSY' | 'NOT_SUPPORTED' | 'VERIFICATION' | 'NETWORK' | 'TIMEOUT' | 'UNKNOWN';
+  activeWork?: PcServerActiveWork;
+
+  constructor(
+    message: string,
+    opts: {
+      status?: number;
+      code?: PcServerUpdateError['code'];
+      activeWork?: PcServerActiveWork;
+    } = {}
+  ) {
+    super(message);
+    this.name = 'PcServerUpdateError';
+    this.status = opts.status ?? 0;
+    this.code = opts.code ?? 'UNKNOWN';
+    this.activeWork = opts.activeWork;
+  }
 }
 
 export interface PcServerProbeResult {
@@ -457,6 +545,9 @@ export function toServerStatusSnapshot(
       sdRunning: status.engine.sd.running,
       llmModelName: status.engine.llm.modelName,
     },
+    ...(typeof status.settings?.ontologyAdviceEnabled === 'boolean'
+      ? { ontologyAdviceEnabled: status.settings.ontologyAdviceEnabled }
+      : {}),
   };
 }
 
@@ -903,5 +994,153 @@ export async function generatePcServerImage(
   } finally {
     outer?.removeEventListener('abort', onOuterAbort);
     if (activeImageAbort === ctrl) activeImageAbort = null;
+  }
+}
+
+// ───────────── 원격 PC 서버 업데이트 ─────────────
+
+function classifyUpdateError(
+  status: number,
+  body: PcServerUpdateResponse | { error?: { message?: string; code?: string } } | null,
+  fallbackMessage: string
+): PcServerUpdateError {
+  const msg = body?.error?.message || fallbackMessage;
+  if (status === 401 || status === 403) {
+    return new PcServerUpdateError('PC 서버 인증에 실패했습니다. 설정에서 토큰을 확인한 뒤 다시 시도해 주세요.', {
+      status,
+      code: 'AUTH',
+    });
+  }
+  if (status === 409 || body?.error?.code === 'ENGINE_BUSY' || (body && 'busy' in body && body.busy)) {
+    const activeWork = body && 'activeWork' in body ? body.activeWork : undefined;
+    return new PcServerUpdateError(
+      msg || '현재 PC 서버에서 작업이 진행 중입니다. 작업이 끝난 뒤 다시 시도해 주세요.',
+      { status: 409, code: 'BUSY', activeWork }
+    );
+  }
+  if (status === 404) {
+    return new PcServerUpdateError('현재 연결된 PC 서버는 원격 업데이트 기능을 지원하지 않습니다. PC에서 최신 버전으로 먼저 갱신해 주세요.', {
+      status,
+      code: 'NOT_SUPPORTED',
+    });
+  }
+  if (/sha256|무결성|체크섬/i.test(msg)) {
+    return new PcServerUpdateError(msg, { status, code: 'VERIFICATION' });
+  }
+  return new PcServerUpdateError(msg, { status, code: 'UNKNOWN' });
+}
+
+async function pcUpdateJson(
+  settings: PcSettings,
+  path: string,
+  init: RequestInit & { timeoutMs?: number } = {}
+): Promise<PcServerUpdateResponse> {
+  let res: Response;
+  try {
+    res = await pcFetch(settings, path, init);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    const msg = err instanceof Error ? err.message : 'PC 서버에 연결하지 못했습니다.';
+    const isTimeout = /시간이 초과|timeout/i.test(msg);
+    throw new PcServerUpdateError(msg, { code: isTimeout ? 'TIMEOUT' : 'NETWORK' });
+  }
+  let parsed: PcServerUpdateResponse | null = null;
+  try {
+    parsed = (await res.json()) as PcServerUpdateResponse;
+  } catch {
+    parsed = null;
+  }
+  if (!res.ok) {
+    throw classifyUpdateError(res.status, parsed, `PC 서버 업데이트 요청에 실패했습니다. (HTTP ${res.status})`);
+  }
+  if (!parsed || !parsed.update) {
+    throw new PcServerUpdateError('PC 서버의 업데이트 응답 형식을 읽지 못했습니다.', { status: res.status });
+  }
+  return parsed;
+}
+
+export function fetchPcServerUpdateStatus(
+  settings: PcSettings,
+  signal?: AbortSignal
+): Promise<PcServerUpdateResponse> {
+  return pcUpdateJson(settings, '/api/update/status', { signal, timeoutMs: 12000 });
+}
+
+export function checkPcServerUpdate(
+  settings: PcSettings,
+  signal?: AbortSignal
+): Promise<PcServerUpdateResponse> {
+  return pcUpdateJson(settings, '/api/update/check', {
+    method: 'POST',
+    body: '{}',
+    signal,
+    timeoutMs: 25000,
+  });
+}
+
+export function startPcServerRemoteUpdate(
+  settings: PcSettings,
+  opts: { autoApply?: boolean; signal?: AbortSignal } = {}
+): Promise<PcServerUpdateResponse> {
+  return pcUpdateJson(settings, '/api/update/download', {
+    method: 'POST',
+    body: JSON.stringify({ autoApply: opts.autoApply !== false }),
+    signal: opts.signal,
+    timeoutMs: 25000,
+  });
+}
+
+export function applyPcServerRemoteUpdate(
+  settings: PcSettings,
+  signal?: AbortSignal
+): Promise<PcServerUpdateResponse> {
+  return pcUpdateJson(settings, '/api/update/apply', {
+    method: 'POST',
+    body: '{}',
+    signal,
+    timeoutMs: 20000,
+  });
+}
+
+export async function waitForPcServerReconnect(
+  settings: PcSettings,
+  opts: {
+    previousVersion?: string;
+    targetVersion?: string | null;
+    timeoutMs?: number;
+    intervalMs?: number;
+    signal?: AbortSignal;
+    onTick?: (elapsedMs: number) => void;
+  } = {}
+): Promise<{ status: PcServerStatus; versionChanged: boolean }> {
+  const timeoutMs = opts.timeoutMs ?? 120000;
+  const intervalMs = opts.intervalMs ?? 2000;
+  const startedAt = Date.now();
+  let sawDisconnect = false;
+
+  for (;;) {
+    if (opts.signal?.aborted) throw createAbortError();
+    const elapsed = Date.now() - startedAt;
+    opts.onTick?.(elapsed);
+    if (elapsed > timeoutMs) {
+      throw new PcServerUpdateError(
+        'PC 서버가 재시작된 뒤 다시 연결되지 않았습니다. PC에서 서버 실행 상태를 확인한 뒤 다시 시도해 주세요.',
+        { code: 'TIMEOUT' }
+      );
+    }
+    try {
+      const status = await fetchPcServerStatus(settings, opts.signal);
+      const versionChanged = Boolean(
+        (opts.targetVersion && status.version === opts.targetVersion) ||
+          (opts.previousVersion && status.version && status.version !== opts.previousVersion)
+      );
+      if (versionChanged || (sawDisconnect && elapsed >= 3000)) {
+        return { status, versionChanged };
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      sawDisconnect = true;
+    }
+    await sleep(intervalMs);
   }
 }

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ExternalLink, Globe, Images, RefreshCw, Square } from 'lucide-react';
 import {
   exportActiveKoreanTagCsv,
@@ -94,6 +95,7 @@ interface CustomPackRunnerProps {
   onOpenMiniApp?: (extensionId: string) => boolean;
   onImmersiveChange?: (active: boolean) => void;
   slotOverride?: SlotOverrideContext;
+  headerActionsHost?: HTMLElement | null;
 }
 
 export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
@@ -115,6 +117,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   onOpenMiniApp,
   onImmersiveChange,
   slotOverride,
+  headerActionsHost,
 }) => {
   const isNative = isNativeAndroidApp();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -640,19 +643,59 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     );
   }
 
+  const useIntegratedHeaderActions = Boolean(slotOverride && headerActionsHost);
+
+  const integratedHeaderButtons =
+    useIntegratedHeaderActions && !gameStage && headerActionsHost
+      ? createPortal(
+          <>
+            {pack.kind === 'custom_webapp' && bridgeActivity.active && (
+              <button
+                type="button"
+                onClick={() => bridgeRef.current?.abortAll()}
+                className="kora-press h-9 px-2.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                title="진행 중인 요청 중단"
+              >
+                <Square className="w-3 h-3 fill-current shrink-0" />
+                <span className="max-w-[84px] truncate">{bridgeActivity.label || '중단'}</span>
+              </button>
+            )}
+            {pack.kind === 'custom_webapp' && (
+              <button
+                type="button"
+                onClick={() => setGalleryPickerReq({})}
+                className="kora-press touch-target rounded-full text-slate-600 dark:text-[#C4C7C5] hover:bg-black/5 dark:hover:bg-white/[0.06] flex items-center justify-center shrink-0"
+                title="RONA 통합 갤러리 열기"
+                aria-label="통합 갤러리 열기"
+              >
+                <Images className="w-[18px] h-[18px]" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="kora-press touch-target rounded-full text-slate-600 dark:text-[#C4C7C5] hover:bg-black/5 dark:hover:bg-white/[0.06] flex items-center justify-center shrink-0"
+              title="새로고침"
+              aria-label="새로고침"
+            >
+              <RefreshCw className="w-[18px] h-[18px]" />
+            </button>
+          </>,
+          headerActionsHost
+        )
+      : null;
+
   return (
     <div className="kora-studio-canvas relative flex-1 flex flex-col min-h-0 w-full overflow-hidden">
-      {/* Slim Utility Bar (hidden during immersive game session) */}
-      {!gameStage && (
+      {integratedHeaderButtons}
+
+      {/* Slim Utility Bar (only for standalone custom packs without integrated host header) */}
+      {!gameStage && !useIntegratedHeaderActions && (
         <div className="kora-header shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
           <div className="flex items-center gap-2 min-w-0">
             <Globe className="w-3.5 h-3.5 text-[var(--kora-accent)] shrink-0" />
             <span className="text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
-              {slotOverride
-                ? `${pack.name} · 모듈 v${slotOverride.version}`
-                : pack.kind === 'custom_endpoint'
-                  ? normalizedUrl
-                  : pack.subtitle}
+              {pack.kind === 'custom_endpoint' ? normalizedUrl : pack.subtitle || pack.name}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">

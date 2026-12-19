@@ -395,6 +395,17 @@ export function buildRonaBootstrapScript(options: {
       searchTags: function (query, limit) { return sendRpc('images.searchTags', { query: query || '', limit: limit || 24 }); },
       testBackend: function (backend) { return sendRpc('images.testBackend', { backend: backend || null }); }
     },
+    videos: {
+      getCapabilities: function () { return sendRpc('videos.getCapabilities'); },
+      generate: function (req) {
+        var clean = Object.assign({}, req || {});
+        var sig = clean.signal;
+        delete clean.signal;
+        delete clean.onProgress;
+        return sendRpc('videos.generate', clean, sig);
+      },
+      cancel: function () { return sendRpc('videos.cancel'); }
+    },
     gallery: {
       list: function (opts) { return sendRpc('gallery.list', opts || {}); },
       save: function (input) { return sendRpc('gallery.save', input || {}); },

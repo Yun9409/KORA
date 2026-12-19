@@ -370,6 +370,7 @@ export default function App() {
   const [pcWarningToast, setPcWarningToast] =
     useState<PcServerWarningEventDetail | null>(null);
   const pcWarningTimerRef = useRef<number | null>(null);
+  const [headerActionsEl, setHeaderActionsEl] = useState<HTMLDivElement | null>(null);
 
   const clearPcWarningTimer = useCallback(() => {
     if (pcWarningTimerRef.current !== null) {
@@ -2599,16 +2600,16 @@ export default function App() {
       <header className="kora-header relative shrink-0 pt-[var(--safe-top)] z-30">
         <div className="kora-header-inner h-[56px] flex items-center justify-between gap-3 px-3 sm:px-5 pl-[max(0.75rem,var(--safe-left))] pr-[max(0.75rem,var(--safe-right))]">
           {/* Left: Hamburger Drawer Trigger (Home) or Back Button (Sub-views) */}
-          <div className="flex items-center gap-2 min-w-0">
+          <div className={`flex items-center gap-2 min-w-0 ${activeTab !== 'home' ? 'flex-1' : ''}`}>
             {activeTab !== 'home' ? (
               <button
                 type="button"
                 onClick={() => stepBackNavigation('ui')}
-                className="kora-press min-h-[44px] px-2 -ml-1 rounded-full flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-[#E3E3E3] hover:bg-black/5 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
+                className="kora-press min-h-[44px] max-w-full min-w-0 px-2 -ml-1 rounded-full flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-[#E3E3E3] hover:bg-black/5 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap"
                 aria-label={t('nav.back')}
               >
-                <ArrowLeft className="w-5 h-5" />
-                <span className="truncate max-w-[200px] sm:max-w-[320px] text-[15px]">
+                <ArrowLeft className="w-5 h-5 shrink-0" />
+                <span className="truncate text-[15px]">
                   {currentHeaderTitle}
                 </span>
               </button>
@@ -2616,7 +2617,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setDrawerOpen(true)}
-                className="kora-press touch-target -ml-1 rounded-full flex items-center justify-center text-slate-800 dark:text-[#E3E3E3] hover:bg-black/5 dark:hover:bg-white/[0.06] transition-colors"
+                className="kora-press touch-target -ml-1 rounded-full flex items-center justify-center text-slate-800 dark:text-[#E3E3E3] hover:bg-black/5 dark:hover:bg-white/[0.06] transition-colors shrink-0"
                 aria-label="메뉴 열기"
               >
                 <Menu className="w-5 h-5" />
@@ -2638,8 +2639,9 @@ export default function App() {
             </button>
           )}
 
-          {/* Right: Quick Settings (Home) + Theme Switch Button */}
+          {/* Right: Module Actions (left of Theme Switch) + Quick Settings (Home) + Theme Switch Button */}
           <div className="flex items-center gap-0.5 shrink-0">
+            <div ref={setHeaderActionsEl} className="flex items-center gap-0.5 shrink-0" />
             {activeTab === 'home' && (
               <button
                 type="button"
@@ -3010,6 +3012,7 @@ export default function App() {
                   onOpenModelHub={openModelHubWithContext}
                   onNavigate={(target) => navigateToTab(target)}
                   onOpenMiniApp={handleOpenMiniAppById}
+                  headerActionsHost={headerActionsEl}
                   slotOverride={{
                     slot: 'lana',
                     moduleId: activeLanaSlotMod.moduleId,
@@ -3143,6 +3146,7 @@ export default function App() {
                   onNavigate={(target) => navigateToTab(target)}
                   onOpenMiniApp={handleOpenMiniAppById}
                   onImmersiveChange={setImmersiveGameActive}
+                  headerActionsHost={headerActionsEl}
                   slotOverride={{
                     slot: 'game-player',
                     moduleId: activeGameSlotMod.moduleId,
@@ -3208,6 +3212,7 @@ export default function App() {
                   onOpenModelHub={openModelHubWithContext}
                   onNavigate={(target) => navigateToTab(target)}
                   onOpenMiniApp={handleOpenMiniAppById}
+                  headerActionsHost={headerActionsEl}
                   slotOverride={{
                     slot: 'encoding-fix',
                     moduleId: activeEncodingSlotMod.moduleId,
@@ -3272,6 +3277,7 @@ export default function App() {
                   onOpenModelHub={openModelHubWithContext}
                   onNavigate={(target) => navigateToTab(target)}
                   onOpenMiniApp={handleOpenMiniAppById}
+                  headerActionsHost={headerActionsEl}
                   slotOverride={{
                     slot: 'media-player',
                     moduleId: activeMediaSlotMod.moduleId,

@@ -263,6 +263,71 @@ export interface RonaImageGenerateResponse {
   elapsedMs?: number;
 }
 
+export type RonaVideoExecutionMode = 'local' | 'server' | 'external_api';
+export type RonaVideoInputMode = 't2v' | 'i2v';
+export type RonaVideoFramingMode = 'contain_pad' | 'crop_frame' | 'match_source';
+
+export interface RonaVideoFramingConfig {
+  fitMode: RonaVideoFramingMode;
+  padColor?: string;
+  panX?: number;
+  panY?: number;
+  zoom?: number;
+  sourceWidth?: number;
+  sourceHeight?: number;
+}
+
+export interface RonaVideoBackendCapability {
+  mode: RonaVideoExecutionMode;
+  label: string;
+  ready: boolean;
+  status: 'not_connected' | 'model_missing' | 'preparing' | 'ready';
+  message: string;
+  detectedModels?: string[];
+}
+
+export interface RonaVideoCapabilitiesSnapshot {
+  backends: RonaVideoBackendCapability[];
+}
+
+export interface RonaVideoProgress {
+  phase: string;
+  percent?: number;
+  elapsedMs?: number;
+}
+
+export interface RonaVideoGenerateRequest {
+  mode: RonaVideoExecutionMode;
+  inputMode: RonaVideoInputMode;
+  prompt: string;
+  negativePrompt?: string;
+  modelPreset?: string;
+  width: number;
+  height: number;
+  durationSec: number;
+  fps: number;
+  steps?: number;
+  cfgScale?: number;
+  seed?: number;
+  initImageDataUrl?: string;
+  framing?: RonaVideoFramingConfig;
+  externalApi?: { endpointUrl?: string; model?: string };
+  signal?: AbortSignal;
+  onProgress?: (progress: RonaVideoProgress) => void;
+}
+
+export interface RonaVideoGenerateResponse {
+  ok: boolean;
+  ready: boolean;
+  status: 'not_connected' | 'model_missing' | 'preparing' | 'done' | 'error';
+  mode: RonaVideoExecutionMode;
+  message: string;
+  videoUrl?: string;
+  seed?: number;
+  model?: string;
+  elapsedMs?: number;
+}
+
 export type RonaServerModelCategory =
   | 'llm'
   | 'checkpoints'
@@ -300,6 +365,7 @@ export interface RonaServerStatusSnapshot {
   cuda?: { source: 'system' | 'bundled' | 'none' | string; path: string; version: string };
   models?: { counts: Record<string, number> };
   engine?: { llmRunning: boolean; sdRunning: boolean; llmModelName?: string };
+  ontologyAdviceEnabled?: boolean;
   error?: string;
 }
 
@@ -380,6 +446,7 @@ export interface RonaSdStudioSnapshot {
   serverSelectedLoras?: RonaLoraInput[];
   serverModels?: RonaServerModelsCatalog;
   serverStatus?: RonaServerStatusSnapshot;
+  ontologyAdviceEnabled?: boolean;
   vramBudgetMb?: number;
   vaeTiling?: string;
   flashAttn?: string;
@@ -783,6 +850,11 @@ export interface RonaSdk {
     updateStudioState: (patch: Record<string, unknown>) => Promise<RonaSdStudioSnapshot>;
     searchTags: (query: string, limit?: number) => Promise<RonaTagSuggestion[]>;
     testBackend: (backend?: string) => Promise<{ ok: boolean; message: string; models?: string[] }>;
+  };
+  videos?: {
+    getCapabilities: () => Promise<RonaVideoCapabilitiesSnapshot>;
+    generate: (req: RonaVideoGenerateRequest) => Promise<RonaVideoGenerateResponse>;
+    cancel: () => Promise<void>;
   };
   gallery: {
     list: (opts?: { limit?: number; offset?: number }) => Promise<RonaGalleryItem[]>;

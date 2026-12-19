@@ -104,6 +104,7 @@ import {
   resolvePcServerBase,
   savePcServerPresets,
   unloadPcServerEngine,
+  updatePcServerEngineSettings,
 } from '../utils/pcServerClient';
 import {
   callIpc,
@@ -147,6 +148,10 @@ import {
   type RonaServerModelsCatalog,
   type RonaServerStatusSnapshot,
   type RonaServiceDescriptor,
+  type RonaVideoBackendCapability,
+  type RonaVideoCapabilitiesSnapshot,
+  type RonaVideoExecutionMode,
+  type RonaVideoGenerateResponse,
   type RonaWireAssetReq,
   type RonaWireRpcRequest,
 } from './ronaSdkTypes';
@@ -504,6 +509,10 @@ async function buildSdStudioSnapshot(settings: EngineSettings): Promise<RonaSdSt
     serverSelectedLlmEncoderId: settings.pcServerSdLlmEncoderId || '',
     ...(serverModels ? { serverModels } : {}),
     ...(serverStatus ? { serverStatus } : {}),
+    ontologyAdviceEnabled:
+      typeof serverStatus?.ontologyAdviceEnabled === 'boolean'
+        ? serverStatus.ontologyAdviceEnabled
+        : true,
   };
 }
 
@@ -1331,6 +1340,11 @@ export function createRonaHostBridge(
             if (Object.keys(sdBody).length > 0) {
               void savePcServerPresets(base, { sd_default: sdBody as never }).catch(() => undefined);
             }
+            if (typeof params.ontologyAdviceEnabled === 'boolean' && hasPcServerConfigured(base)) {
+              await updatePcServerEngineSettings(base, {
+                server: { ontologyAdviceEnabled: params.ontologyAdviceEnabled },
+              }).catch(() => undefined);
+            }
           }
 
           const activeStudio = patch.sdStudio ? resolveSdStudioSettings(patch.sdStudio) : studio;
@@ -1502,6 +1516,115 @@ export function createRonaHostBridge(
           });
 
           sendOk(responsePayload);
+          return;
+        }
+
+        // ==================== Unified Video Generation Contract ====================
+
+        case 'videos.getCapabilities': {
+          const s = options.getSettings();
+          const hasServer = hasPcServerConfigured(s);
+          const serverSnap = hasServer ? await getPcServerStatusSnapshot(s).catch(() => null) : null;
+          const serverReachable = Boolean(serverSnap?.reachable);
+          const hasHexagonHint = isNativeAndroidApp();
+          const backends: RonaVideoBackendCapability[] = [
+            {
+              mode: 'local',
+              label: '로컬 엔진',
+              ready: false,
+              status: hasHexagonHint ? 'model_missing' : 'not_connected',
+              message: hasHexagonHint
+                ? '로컬 영상 생성 모델이 아직 설치되지 않았습니다. 지원 모델이 준비되면 기기 내에서 바로 실행할 수 있습니다.'
+                : '로컬 영상 생성은 Android 기기 환경에서 지원됩니다.',
+              detectedModels: [],
+            },
+            {
+              mode: 'server',
+              label: 'PC 서버',
+              ready: false,
+              status: serverReachable ? 'preparing' : 'not_connected',
+              message: serverReachable
+                ? 'PC 서버는 연결되어 있으나 영상 생성 백엔드가 아직 준비 중입니다.'
+                : 'PC 서버에 연결되어 있지 않습니다. 설정에서 PC 서버를 먼저 연결해 주세요.',
+              detectedModels: [],
+            },
+            {
+              mode: 'external_api',
+              label: '외부 API',
+              ready: false,
+              status: 'not_connected',
+              message: '외부 영상 생성 API가 아직 연결되지 않았습니다.',
+              detectedModels: [],
+            },
+          ];
+          const snapshot: RonaVideoCapabilitiesSnapshot = { backends };
+          sendOk(snapshot);
+          return;
+        }
+
+        case 'videos.generate': {
+          const rawMode = params.mode;
+          const mode: RonaVideoExecutionMode =
+            rawMode === 'local' || rawMode === 'server' || rawMode === 'external_api'
+              ? rawMode
+              : 'local';
+          const inputMode = params.inputMode === 'i2v' ? 'i2v' : 't2v';
+          const prompt = typeof params.prompt === 'string' ? params.prompt.trim() : '';
+          if (inputMode === 't2v' && !prompt) {
+            const emptyRes: RonaVideoGenerateResponse = {
+              ok: false,
+              ready: false,
+              status: 'error',
+              mode,
+              message: '영상 프롬프트를 입력해 주세요.',
+            };
+            sendOk(emptyRes);
+            return;
+          }
+          if (inputMode === 'i2v' && (typeof params.initImageDataUrl !== 'string' || !params.initImageDataUrl.trim())) {
+            const noImgRes: RonaVideoGenerateResponse = {
+              ok: false,
+              ready: false,
+              status: 'error',
+              mode,
+              message: '이미지 기반 영상 생성을 위해 참조 이미지를 먼저 선택해 주세요.',
+            };
+            sendOk(noImgRes);
+            return;
+          }
+          const s = options.getSettings();
+          let status: RonaVideoGenerateResponse['status'] = 'not_connected';
+          let message = '';
+          if (mode === 'local') {
+            status = isNativeAndroidApp() ? 'model_missing' : 'not_connected';
+            message = isNativeAndroidApp()
+              ? '로컬 영상 모델이 아직 연결되지 않아 영상을 생성할 수 없습니다. 지원 모델이 준비되면 이 화면에서 바로 생성할 수 있습니다.'
+              : '로컬 영상 생성은 Android 기기 환경에서 지원됩니다.';
+          } else if (mode === 'server') {
+            const reachable = hasPcServerConfigured(s)
+              ? Boolean((await getPcServerStatusSnapshot(s).catch(() => null))?.reachable)
+              : false;
+            status = reachable ? 'preparing' : 'not_connected';
+            message = reachable
+              ? 'PC 서버 영상 생성 백엔드가 아직 준비 중이어서 현재는 생성을 시작할 수 없습니다.'
+              : 'PC 서버에 연결되어 있지 않습니다. 설정에서 PC 서버 연결을 확인해 주세요.';
+          } else {
+            status = 'not_connected';
+            message = '외부 영상 API가 아직 연결되지 않아 생성을 시작할 수 없습니다.';
+          }
+          const resPayload: RonaVideoGenerateResponse = {
+            ok: false,
+            ready: false,
+            status,
+            mode,
+            message,
+          };
+          sendOk(resPayload);
+          return;
+        }
+
+        case 'videos.cancel': {
+          sendOk(null);
           return;
         }
 

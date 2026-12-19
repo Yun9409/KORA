@@ -46,6 +46,7 @@ import {
 import { motion } from 'motion/react';
 import { animate } from 'animejs';
 import { PcServerSettingsPanel } from './PcServerSettingsPanel';
+import { PcServerRemoteUpdateCard } from './PcServerRemoteUpdateCard';
 import {
   getEffectiveImageBackend,
   hasPcServerConfigured,
@@ -1862,6 +1863,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               )}
             </div>
           </CollapsibleBlock>
+        )}
+
+        {/* SYSTEM TAB — Conditional Remote PC Server Update Card (only when PC server is connected) */}
+        {activeSection === 'general' && (
+          <PcServerRemoteUpdateCard settings={settings} />
         )}
 
         {/* SYSTEM TAB — Core App, Theme (System/Light/Dark) & Language Preferences */}
