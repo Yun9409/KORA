@@ -51,7 +51,14 @@ import {
   stopMlKitStt,
   stopMlKitTts,
 } from '../utils/mlKitGenAiService';
-import type { ModelHubLaunchContext } from '../utils/modelHubAndComfy';
+import {
+  parseModelHubLaunchParams,
+  type ModelHubLaunchContext,
+} from '../utils/modelHubAndComfy';
+import {
+  detectInstalledVideoModelKeys,
+  RECOMMENDED_VIDEO_MODELS,
+} from '../utils/videoModelCatalog';
 import {
   isNativeAndroidApp,
   KoraOnDevice,
@@ -1523,20 +1530,49 @@ export function createRonaHostBridge(
 
         case 'videos.getCapabilities': {
           const s = options.getSettings();
+          const sdStudio = resolveSdStudioSettings(s.sdStudio);
+          const localCandidates: string[] = [];
+          for (const m of sdStudio.models || []) {
+            if (m.name) localCandidates.push(m.name);
+            if (m.checkpointPath) localCandidates.push(m.checkpointPath);
+            if (m.diffusionModelPath) localCandidates.push(m.diffusionModelPath);
+          }
+          for (const m of options.getModels() || []) {
+            if (m.name) localCandidates.push(m.name);
+            if (m.fileName) localCandidates.push(m.fileName);
+            if (m.filePath) localCandidates.push(m.filePath);
+          }
+          const localDetectedModels = detectInstalledVideoModelKeys(localCandidates);
           const hasServer = hasPcServerConfigured(s);
           const serverSnap = hasServer ? await getPcServerStatusSnapshot(s).catch(() => null) : null;
           const serverReachable = Boolean(serverSnap?.reachable);
+          const serverModelsCatalog = serverReachable
+            ? await fetchPcServerModels(s, false).catch(() => null)
+            : null;
+          const serverCandidates = (serverModelsCatalog?.models || []).flatMap((m) => [
+            m.id,
+            m.filename,
+            m.displayName,
+            m.relativePath,
+          ]);
+          const serverDetectedModels = detectInstalledVideoModelKeys(serverCandidates);
           const hasHexagonHint = isNativeAndroidApp();
           const backends: RonaVideoBackendCapability[] = [
             {
               mode: 'local',
               label: '로컬 엔진',
               ready: false,
-              status: hasHexagonHint ? 'model_missing' : 'not_connected',
-              message: hasHexagonHint
-                ? '로컬 영상 생성 모델이 아직 설치되지 않았습니다. 지원 모델이 준비되면 기기 내에서 바로 실행할 수 있습니다.'
-                : '로컬 영상 생성은 Android 기기 환경에서 지원됩니다.',
-              detectedModels: [],
+              status: localDetectedModels.length > 0
+                ? 'preparing'
+                : hasHexagonHint
+                  ? 'model_missing'
+                  : 'not_connected',
+              message: localDetectedModels.length > 0
+                ? '로컬 영상 모델 파일은 감지되었으나 모바일 영상 실행 연동이 아직 준비 중입니다.'
+                : hasHexagonHint
+                  ? '설치된 로컬 영상 모델이 없습니다. 아래 추천 모델을 모델허브에서 받아 준비할 수 있습니다.'
+                  : '로컬 영상 생성은 Android 기기 환경에서 지원됩니다.',
+              detectedModels: localDetectedModels,
             },
             {
               mode: 'server',
@@ -1544,9 +1580,11 @@ export function createRonaHostBridge(
               ready: false,
               status: serverReachable ? 'preparing' : 'not_connected',
               message: serverReachable
-                ? 'PC 서버는 연결되어 있으나 영상 생성 백엔드가 아직 준비 중입니다.'
+                ? serverDetectedModels.length > 0
+                  ? 'PC 서버에 영상 모델 파일이 감지되었으나 영상 생성 백엔드가 아직 준비 중입니다.'
+                  : 'PC 서버는 연결되어 있으나 설치된 영상 모델과 영상 실행 백엔드가 아직 준비 중입니다.'
                 : 'PC 서버에 연결되어 있지 않습니다. 설정에서 PC 서버를 먼저 연결해 주세요.',
-              detectedModels: [],
+              detectedModels: serverDetectedModels,
             },
             {
               mode: 'external_api',
@@ -1557,7 +1595,10 @@ export function createRonaHostBridge(
               detectedModels: [],
             },
           ];
-          const snapshot: RonaVideoCapabilitiesSnapshot = { backends };
+          const snapshot: RonaVideoCapabilitiesSnapshot = {
+            backends,
+            recommendedModels: [...RECOMMENDED_VIDEO_MODELS],
+          };
           sendOk(snapshot);
           return;
         }
@@ -1569,6 +1610,7 @@ export function createRonaHostBridge(
               ? rawMode
               : 'local';
           const inputMode = params.inputMode === 'i2v' ? 'i2v' : 't2v';
+          const modelPreset = typeof params.modelPreset === 'string' ? params.modelPreset.trim() : '';
           const prompt = typeof params.prompt === 'string' ? params.prompt.trim() : '';
           if (inputMode === 't2v' && !prompt) {
             const emptyRes: RonaVideoGenerateResponse = {
@@ -1596,10 +1638,22 @@ export function createRonaHostBridge(
           let status: RonaVideoGenerateResponse['status'] = 'not_connected';
           let message = '';
           if (mode === 'local') {
-            status = isNativeAndroidApp() ? 'model_missing' : 'not_connected';
-            message = isNativeAndroidApp()
-              ? '로컬 영상 모델이 아직 연결되지 않아 영상을 생성할 수 없습니다. 지원 모델이 준비되면 이 화면에서 바로 생성할 수 있습니다.'
-              : '로컬 영상 생성은 Android 기기 환경에서 지원됩니다.';
+            if (!isNativeAndroidApp()) {
+              status = 'not_connected';
+              message = '로컬 영상 생성은 Android 기기 환경에서 지원됩니다.';
+            } else if (modelPreset === 'neodragon') {
+              status = 'preparing';
+              message = 'Neodragon은 모바일 NPU용 가중치와 어댑터를 준비 중이어서 아직 생성을 시작할 수 없습니다.';
+            } else if (modelPreset === 'minimax_h3') {
+              status = 'model_missing';
+              message = 'MiniMax-H3 모델이 설치되지 않았거나 로컬 실행이 준비 중입니다. 초대용량 모델이므로 PC 서버나 외부 API 병행을 권장합니다.';
+            } else if (modelPreset === 'wan22_14b') {
+              status = 'model_missing';
+              message = 'Wan 2.2 14B 모델이 설치되지 않았습니다. 대용량 고사양 모델이므로 폰 로컬 대신 PC 서버 실행을 권장합니다.';
+            } else {
+              status = 'model_missing';
+              message = '선택한 로컬 영상 모델이 아직 설치되지 않았거나 실행 연동이 준비 중입니다. 모델허브에서 추천 GGUF 모델을 먼저 확인해 주세요.';
+            }
           } else if (mode === 'server') {
             const reachable = hasPcServerConfigured(s)
               ? Boolean((await getPcServerStatusSnapshot(s).catch(() => null))?.reachable)
@@ -2371,18 +2425,7 @@ export function createRonaHostBridge(
 
         case 'models.openModelHub': {
           if (options.onOpenModelHub) {
-            const rawMode = params.mode;
-            options.onOpenModelHub({
-              tab: params.tab === 'civitai' || params.tab === 'manage' ? params.tab : 'huggingface',
-              mode:
-                rawMode === 'llm' ||
-                rawMode === 'lora' ||
-                rawMode === 'vae' ||
-                rawMode === 'encoder' ||
-                rawMode === 'draft'
-                  ? rawMode
-                  : 'image',
-            });
+            options.onOpenModelHub(parseModelHubLaunchParams(params));
           } else {
             options.onNavigate?.('model_hub');
           }

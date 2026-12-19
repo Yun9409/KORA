@@ -10,6 +10,7 @@ import {
   ExternalLink,
   EyeOff,
   FileText,
+  Film,
   Image as ImageIcon,
   KeyRound,
   Layers,
@@ -35,8 +36,11 @@ import {
   fetchHuggingFaceRepoFiles,
   formatHubBytesLabel,
   groupCivitaiBaseModels,
+  hasGgufHint,
+  inferVideoTaskBadges,
   isGatedAccessErrorMessage,
   loadMergedCivitaiBaseModels,
+  RECOMMENDED_VIDEO_MODELS,
   sanitizeModelHubHtml,
   searchCivitaiModelsPage,
   searchHuggingFaceModelsPage,
@@ -131,6 +135,7 @@ const VALID_HF_FILTERS = new Set<HuggingFaceSearchFilter>([
   'gguf',
   'litert',
   'sd_dit',
+  'video',
   'lora',
   'vae',
   'encoder',
@@ -232,7 +237,8 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     initialContext?.tab === 'huggingface' ? initialContext.query || '' : ''
   );
   const [hfFilter, setHfFilter] = useState<HuggingFaceSearchFilter>(
-    initialContext?.hfFilter || savedPrefs.hfFilter
+    initialContext?.hfFilter ||
+      (initialContext?.mode === 'video' ? 'video' : savedPrefs.hfFilter)
   );
   const [hfSort, setHfSort] = useState<HuggingFaceSortOption>(
     initialContext?.hfSort || savedPrefs.hfSort
@@ -895,7 +901,9 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     }
     setDraftModeActive(initialContext.mode === 'draft');
     setCivitaiNsfw(latestPrefs.civitaiNsfw);
-    if (initialContext.hfFilter) setHfFilter(initialContext.hfFilter);
+    const resolvedHfFilter =
+      initialContext.hfFilter || (initialContext.mode === 'video' ? 'video' : undefined);
+    if (resolvedHfFilter) setHfFilter(resolvedHfFilter);
     if (initialContext.hfSort) setHfSort(initialContext.hfSort);
     if (initialContext.civitaiType) setCivitaiType(initialContext.civitaiType);
     if (initialContext.civitaiBase) setCivitaiBase(initialContext.civitaiBase);
@@ -918,8 +926,9 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       });
     } else {
       const q = initialContext.query ?? '';
-      const f = initialContext.hfFilter || latestPrefs.hfFilter;
+      const f = resolvedHfFilter || latestPrefs.hfFilter;
       const s = initialContext.hfSort || latestPrefs.hfSort;
+      setHfFilter(f);
       setHfQuery(q);
       void runHuggingFaceSearch(f, q, s);
     }
@@ -1328,7 +1337,11 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void runHuggingFaceSearch();
                 }}
-                placeholder="HuggingFace 모델 검색 (예: qwen3, gemma, litert-community, flux, illustrious, moss)..."
+                placeholder={
+                  hfFilter === 'video'
+                    ? '영상 모델 검색 (예: Wan2.2-TI2V-5B-GGUF, MiniMax-H3, ltx-video)...'
+                    : 'HuggingFace 모델 검색 (예: qwen3, gemma, flux, wan2.2, minimax-h3)...'
+                }
                 aria-label="HuggingFace 모델 검색"
                 className="kora-input flex-1 min-w-[180px] h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
               />
@@ -1351,6 +1364,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                   { id: 'gguf', label: 'LLM (GGUF)' },
                   { id: 'litert', label: 'LiteRT' },
                   { id: 'sd_dit', label: '이미지 본체 (SD/DiT)' },
+                  { id: 'video', label: '영상' },
                   { id: 'lora', label: 'LoRA' },
                   { id: 'vae', label: 'VAE' },
                   { id: 'encoder', label: '텍스트 인코더' },
@@ -1461,7 +1475,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           </div>
 
           {/* Optional Curated On-Device Quick Packages */}
-          {showCurated && !['sd_dit', 'lora', 'vae', 'encoder'].includes(hfFilter) && (
+          {showCurated && !['sd_dit', 'video', 'lora', 'vae', 'encoder'].includes(hfFilter) && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {CURATED_ONDEVICE_PACKAGES.map((item) => {
                 const installed = isFileInstalled(item.fileName, 'llm_vault', 'llm');
@@ -1505,6 +1519,84 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
             </div>
           )}
 
+          {/* Recommended Video Models Quick Browse */}
+          {hfFilter === 'video' && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 px-0.5 min-w-0">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 min-w-0 truncate">
+                  <Film className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                  <span className="truncate">추천 영상 모델</span>
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 whitespace-nowrap">
+                  누르면 바로 검색
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {RECOMMENDED_VIDEO_MODELS.map((item) => {
+                  const isActiveSearch =
+                    hfQuery.trim().toLowerCase() === item.searchQuery.toLowerCase();
+                  return (
+                    <div
+                      key={item.id}
+                      className={`kora-surface rounded-2xl p-3 flex flex-col justify-between gap-2 min-w-0 ${
+                        isActiveSearch ? 'ring-1 ring-[#3B9EFF]' : ''
+                      }`}
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {item.title}
+                            </p>
+                            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 break-all">
+                              {item.repoId}
+                            </p>
+                          </div>
+                          {item.isGguf && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0 whitespace-nowrap">
+                              GGUF
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-[10px] font-semibold">
+                            {item.taskBadge}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${
+                              item.envTier === 'mobile_local'
+                                ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {item.envBadge}
+                          </span>
+                          <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                            {item.approxSizeLabel}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed break-words">
+                          {item.summary}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHfQuery(item.searchQuery);
+                          void runHuggingFaceSearch('video', item.searchQuery, hfSort);
+                        }}
+                        className="kora-btn-glass h-9 w-full px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Search className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                        <span className="truncate">저장소 찾기</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* HuggingFace Repo Search Results */}
           <div className="space-y-2.5">
             {hfSearching && hfRepos.length === 0 && (
@@ -1521,6 +1613,11 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               const isLoadingDetail = Boolean(loadingHfDetailRepo[repo.repoId]);
               const hfDetailErr = hfDetailErrorByRepo[repo.repoId];
               const files = hfFilesByRepo[`${repo.repoId}::${hfFilter}`] || [];
+              const videoTaskBadges =
+                repo.videoTaskBadges && repo.videoTaskBadges.length > 0
+                  ? repo.videoTaskBadges
+                  : inferVideoTaskBadges(repo);
+              const isGgufRepo = hasGgufHint(repo);
               return (
                 <div key={repo.repoId} className="kora-surface rounded-2xl overflow-hidden">
                   <div className="w-full p-3.5 flex items-center justify-between gap-2 hover:bg-white/25 dark:hover:bg-white/[0.04]">
@@ -1529,8 +1626,8 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                       onClick={() => void handleExpandHfRepo(repo)}
                       className="min-w-0 flex-1 text-left space-y-1"
                     >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="text-xs sm:text-[13px] font-bold font-mono text-slate-900 dark:text-white truncate">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <p className="text-xs sm:text-[13px] font-bold font-mono text-slate-900 dark:text-white truncate max-w-full">
                           {repo.repoId}
                         </p>
                         {Boolean(repo.gated) && (
@@ -1539,15 +1636,34 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                             Gated
                           </span>
                         )}
+                        {videoTaskBadges.map((task) => (
+                          <span
+                            key={task}
+                            className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[10px] font-semibold"
+                          >
+                            {task}
+                          </span>
+                        ))}
+                        {isGgufRepo && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                            GGUF
+                          </span>
+                        )}
                         {repo.pipelineTag && (
                           <span className="px-1.5 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-[10px] font-mono">
                             {repo.pipelineTag}
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
                         다운로드 {repo.downloads.toLocaleString()} · 좋아요{' '}
                         {repo.likes.toLocaleString()}
+                        {typeof repo.fileCount === 'number' && repo.fileCount > 0
+                          ? ` · 파일 ${repo.fileCount}개`
+                          : ''}
+                        {typeof repo.approxSizeBytes === 'number' && repo.approxSizeBytes > 0
+                          ? ` · ${formatHubBytesLabel(repo.approxSizeBytes)}`
+                          : ''}
                         {repo.lastModified ? ` · ${repo.lastModified}` : ''}
                       </p>
                     </button>

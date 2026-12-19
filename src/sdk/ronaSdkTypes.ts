@@ -286,8 +286,25 @@ export interface RonaVideoBackendCapability {
   detectedModels?: string[];
 }
 
+export interface RonaVideoRecommendedModel {
+  id: string;
+  repoId: string;
+  modelKey: 'neodragon' | 'wan22_5b' | 'wan22_14b' | 'minimax_h3';
+  title: string;
+  searchQuery: string;
+  taskBadge: 'T2V+I2V' | 'I2V' | 'T2V' | 'V2V' | '영상+오디오';
+  pipelineTags: Array<'text-to-video' | 'image-to-video' | 'video-to-video'>;
+  envBadge: string;
+  envTier: 'mobile_local' | 'pc_high_spec';
+  isGguf: boolean;
+  approxSizeLabel: string;
+  summary: string;
+  specCaution: string;
+}
+
 export interface RonaVideoCapabilitiesSnapshot {
   backends: RonaVideoBackendCapability[];
+  recommendedModels?: RonaVideoRecommendedModel[];
 }
 
 export interface RonaVideoProgress {
@@ -919,7 +936,12 @@ export interface RonaSdk {
     stopSdEngine: () => Promise<void>;
     getSdLogs?: (opts?: { includeLogs?: boolean; maxLogLines?: number }) => Promise<RonaSdLogsSnapshot>;
     readLastSdLog?: () => Promise<RonaSdLastRunLog>;
-    openModelHub: (ctx?: { tab?: string; mode?: string; hfFilter?: string }) => Promise<void>;
+    openModelHub: (ctx?: {
+      tab?: string;
+      mode?: string;
+      hfFilter?: string;
+      query?: string;
+    }) => Promise<void>;
     listServerModels?: (opts?: { rescan?: boolean }) => Promise<RonaServerModelsCatalog>;
     getServerStatus?: () => Promise<RonaServerStatusSnapshot>;
     unloadServerEngine?: () => Promise<{ ok: boolean }>;
